@@ -239,6 +239,7 @@ flowchart TB
     tui --> app
     app --> engine
     app --> store
+    app -- "manages plugins" --> host
     engine --> store
     engine -- "requests scan units" --> host
   end
@@ -256,8 +257,8 @@ Arrows point at what a layer calls. Each plugin links one cloud SDK plus `plugin
 
 - **engine** owns scheduling, concurrency limits, time-outs, secret redaction and outcome classification. Providers only list, and each SDK retries its own throttled requests inside the plugin.
 - **store** is an interface with one implementation today. One writer goroutine commits once per scan unit. A scan unit is one collector run in one scope: collector, Sub Account, Region. Everything a unit produces is written in one transaction, so a unit is either all there or absent.
-- **plugin host** starts one provider process per scan and multiplexes requests over its stdin and stdout. A crashed plugin costs units that end as `Failed`, never a corrupt database. A plugin that stops answering is killed and restarted, and the units it held fail the same way.
-- **app** exposes use cases and a progress event stream. Neither front end holds SQL or talks to a plugin.
+- **plugin host** starts one provider process per scan and multiplexes requests over its stdin and stdout. A crashed plugin costs units that end as `Failed`, never a corrupt database. A plugin that stops answering is killed and restarted, and the units it held fail the same way. The host also installs, upgrades, removes and verifies plugins, and it starts a plugin outside a scan where a use case needs one, as install does to read the descriptor.
+- **app** exposes use cases and a progress event stream. Neither front end holds SQL or talks to a plugin. The app calls the plugin host for every use case that needs a plugin outside a scan. Among them are installing, upgrading and removing a plugin, the checks of `doctor`, and `import focus`. A scan reaches the host through the engine.
 
 **Installing and verifying a plugin.** A plugin has releases of its own, apart from the core's.
 
@@ -1383,7 +1384,7 @@ CREATE TABLE Change (
 **Storage and backends**
 
 - **Storage interface.** The engine and the app call a `Store` interface in domain terms: begin a scan, stage a unit's records, complete a unit, query. SQL exists only inside `store/sqlite`. The change rules are pure Go in `internal/change`, with no SQL and no scheduling. The engine calls them when a unit finishes, over batched reads from the store, and hands the changes to the store, which writes them in the unit's one transaction. A second backend therefore reimplements persistence and not the change rules.
-- **Conformance suite.** The golden change tests run against the interface. Any backend must pass them unchanged.
+- **Conformance suite.** The golden change tests run against the interface, as well as against `internal/change` alone. Any backend must pass them unchanged.
 - **A second DBMS later.** A PostgreSQL store would sit behind a build tag, which keeps it out of the default binary. Expect two costs: JSON queries and migrations are written per backend, and PostgreSQL folds unquoted identifiers to lower case, so the Pascal-case column IDs survive only if quoted. No ORM either way, because hand-written SQL keeps the dependency graph small.
 - **Driver.** `modernc.org/sqlite` is pure Go with no cgo and registers as `sqlite` with `database/sql` ([pkg.go.dev](https://pkg.go.dev/modernc.org/sqlite)). Cross-builds for Linux and macOS on both architectures stay one line each. Not checked: the driver's default sync level on Linux, and its issue tracker.
 - **Migrations.** Embedded SQL files keyed on `PRAGMA user_version`, forward only, each in one transaction. Only `db migrate` runs them. Other commands refuse an older file and say so. An older core refuses a newer file. Not verified: that a change to `user_version` rolls back with its transaction, which this design relies on.
@@ -2070,7 +2071,7 @@ The command replaces the running `disco` file with a newer release, after checki
 
 This section lists the kinds of test and what each one guards.
 
-- **Core.** A fake provider runs in-process. Golden tests for the change rules run through the `Store` conformance suite, and a second test rejects FOCUS synonyms in the schema.
+- **Core.** A fake provider runs in-process. Golden tests for the change rules run twice. They run against `internal/change` alone, with no store, because that package holds no SQL. They also run through the `Store` conformance suite, which every backend must pass, so that what a backend stores and reads back gives the same changes. A second test rejects FOCUS synonyms in the schema.
 - **Transports.** One conformance suite runs against every transport: ordering, concurrent streams, cancellation, backpressure, the record size cap, error codes, the complete claim, the record count and exit on stdin close. The transports are the in-process transport and JSON Lines. Another test walks the plugin module's types and rejects shapes protobuf cannot carry.
 - **Generator.** Golden output per snapshot of the provider's API definitions, so a model update shows up as a reviewable diff in generated code.
 - **Plugins.** A sandbox account per provider is scanned live by a scheduled job, and again by a run before each release. Pull-request CI tests the generated code on made-up data and needs no credentials. The sandbox keeps one resource the scanning role may list but not describe. Nothing from the sandbox is recorded or committed. Not chosen: recorded responses replayed in CI. What they alone would test is small: the SDK's own decoding of real answers, which is the provider's code, and real quirks, which are pinned as made-up test cases. Their cost is a tool to rewrite them, stale files, a weekly pull request and sandbox data in a public repository. The cost of having none: a break that only real answers show is found after merge, by the scheduled scan. Each quirk a live scan finds becomes a made-up test case.
@@ -2083,7 +2084,7 @@ This section lists the kinds of test and what each one guards.
 
 This section gives the order in which the parts are built, what the first release contains, and the check each step must pass. The order proves the change semantics on a fake provider before any cloud code exists.
 
-1. **The plugin module, the wire protocol and the core, against a fake provider plugin.** Golden tests for the change rules run through the `Store` conformance suite, partial units first. Scan locks are proven here too, and so is the transport conformance suite. A schema test rejects synonyms for FOCUS terms.
+1. **The plugin module, the wire protocol and the core, against a fake provider plugin.** Golden tests for the change rules run against `internal/change` alone and through the `Store` conformance suite, partial units first. Scan locks are proven here too, and so is the transport conformance suite. A schema test rejects synonyms for FOCUS terms.
 2. **Secret redaction.** Link Betterleaks, confirm it scans offline, measure what it adds, then build the redactor, the 8-bit checksum and `db redact`.
 3. **The generator and the AWS plugin, on six services:** IAM, EC2 and VPC, S3, RDS, Lambda and KMS.
    - The generator: measure how much of each collector is generated with no hand-written input, and turn every miss into a general rule or a declarative hint. A throwaway Python spike tested the generation rules on these six services against a sandbox account from December 3 to 12, 2026. It is in `poc/generator-spike/` of the handoff folder and written up in `docs/research/generator-spike.md`, and the Open questions section has its status.
@@ -2102,7 +2103,7 @@ Each step is done when its check passes. The table is the bar each step must pas
 
 | Step | Done when |
 | --- | --- |
-| 1 | The golden tests for the change rules, the canonical-form vectors and the generated diff test pass through the `Store` conformance suite. The transport suite passes in-process and over JSON Lines. A stream that ends without the claim, or with a wrong record count, deletes nothing. A test kills the plugin and the core at random points, hundreds of times; each time the file passes the integrity check and shows no half-written unit, and scan resume continues from it where it can. A million fake resources scan twice in flat memory. |
+| 1 | The golden tests for the change rules, the canonical-form vectors and the generated diff test pass through the `Store` conformance suite. The golden tests for the change rules also pass against `internal/change` alone. The transport suite passes in-process and over JSON Lines. A stream that ends without the claim, or with a wrong record count, deletes nothing. A test kills the plugin and the core at random points, hundreds of times; each time the file passes the integrity check and shows no half-written unit, and scan resume continues from it where it can. A million fake resources scan twice in flat memory. |
 | 2 | Betterleaks scans with the network unreachable. In a corpus of cloud-shaped JSON, every planted secret is redacted and no identifier is. `db redact` after a ruleset change logs no change, and leaves no planted secret in a stored version or a diff entry. The core's size is measured and its budget set. |
 | 3, the generator | On the six services, every Unproven row of the generation table is proven or replaced, no resource collector is written by hand, and every hint is of a kind listed under Expected hints and is used only where no general rule and no published provider metadata gives the fact. |
 | 3, the plugin | In the sandbox, no unit ends `Failed` under the printed policy, and the one resource the role cannot describe does not stop its unit: the call is listed as unread. A second scan of the unchanged account logs no change to a resource. A quota whose usage moved may log Modified, since usage is content. A scripted run of creates, edits, deletes, a replacement, a tag change and a list reorder logs exactly the changes expected. Binary budgets are set. |

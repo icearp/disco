@@ -54,9 +54,10 @@ included. A test written from the design is a second, independent statement of t
 - Replace only what the test cannot own: a cloud, the network, the clock. The core's
   tests use the fake provider, in-process, and need no credentials. A test that must
   kill or restart a plugin runs the same fake provider as a plugin executable.
-- Use the real SQLite store. Do not mock the `Store` interface to test the change rules;
-  they run through the `Store` conformance suite, so a second backend must pass the same
-  tests.
+- Use the real SQLite store. Do not mock the `Store` interface.
+- The golden tests for the change rules run twice. They run against `internal/change`
+  alone, which needs no store. They also run through the `Store` conformance suite, so
+  a second backend must pass the same tests.
 - One conformance suite runs against every transport. A new transport passes the same
   suite, unchanged.
 
