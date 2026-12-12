@@ -1,0 +1,4 @@
+# A developer who changes both modules makes a workspace file locally.
+# docs/architecture.md, under Repositories, says why none is committed.
+go.work
+go.work.sum

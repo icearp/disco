@@ -4,8 +4,8 @@
 records what changed between scans. It only reads: it never writes to a cloud.
 
 This repository is the core. It will build the `disco` executable: the command line, the
-terminal interface (TUI), the scan engine, secret redaction and the store. It will also
-hold `plugin/`, a Go module of its own that every provider plugin imports. Each service
+terminal interface (TUI), the scan engine, secret redaction and the store. It also holds
+`plugin/`, a Go module of its own that every provider plugin imports. Each service
 provider (AWS, Azure, Google Cloud) is a separate executable built in its own repository.
 
 ## The design decides
@@ -113,6 +113,7 @@ with `file:line` and the item it breaks. Do not fix it unasked.
 | `.claude/rules/go.instructions.md` | Go source | Doc comments, errors, contexts, concurrency, dependencies |
 | `.claude/rules/testing.instructions.md` | Tests | When the test comes first, what a test must prove, golden files, conformance suites, the fake provider |
 | `.claude/rules/error-messages.instructions.md` | Text shown to a user | What a message must say, and what it must never show |
+| `.claude/rules/ci.instructions.md` | `.github/`, `Makefile`, `.golangci.yml` | Where a check lives, pinned tools, what a workflow file may do |
 | `.claude/rules/tui.instructions.md` | `internal/tui/` | Bubble Tea: the update loop, drawing, text from the account, keys, colour, logs, tests |
 
 ## Branches, commits and pull requests
@@ -128,11 +129,15 @@ with `file:line` and the item it breaks. Do not fix it unasked.
   `chore:` for the rest.
 - Commit or push only when the project owner asks.
 - Before every commit, in this order:
-  1. The build, the linters and the tests pass. `golangci-lint` is clean, with a
-     complexity limit of 15 per function and no exemption outside test files, and
-     `govulncheck` reports nothing. The lint configuration and the pinned versions of
-     both tools arrive with the first branch; until they do, say that the check did not
-     run.
+  1. `make check` passes. It runs, in both Go modules: a check that `go.mod` is tidy
+     and that the modules match `go.sum`, `golangci-lint` with `.golangci.yml`, the
+     build, the tests with the race detector, and `govulncheck`. The `Makefile` pins the
+     version of each tool. The complexity limit is 15 per function, and nothing outside
+     test files is exempt: never silence `gocyclo`, `gocognit` or `funlen` with `nolint`.
+     Not in `make check`: three checks the design requires of CI, which are the licence
+     check, `whydeadcode` on each binary and the size budget. Until the licence check
+     is, check the licence of a new module by hand, as
+     `.claude/rules/go.instructions.md` says.
   2. An adversarial review, described below, has run on the diff. If the review leads
      to a change, run step 1 again before you commit.
 
