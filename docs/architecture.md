@@ -1,0 +1,2342 @@
+# Cloud asset discovery CLI: architecture
+
+`disco` is a small Go core (CLI, TUI, scan engine and SQLite store) that runs each service provider as a separate plugin executable, speaking JSON Lines over stdio. Each plugin is generated from its provider's SDK and API definitions.
+
+**How to read this doc.** It is the complete design for a new codebase, and none of it is built yet. Decisions lists the main design decisions, each with its reason where one was recorded; "Not recorded" marks a reason that nobody wrote down. The sections after it give the detail. Build order says what is built first, and Open questions lists what is not settled.
+
+- **Evidence labels.** "Measured on", with a date, is something that was run and counted. "Inferred", "Not verified", "Not measured", "Not tested" and "From memory" mark statements that nobody has checked: treat them as open. "Read second-hand" marks a page that an AI research agent read and reported on: the report was not checked against the page. "Read on", with a date and without "second-hand", says when a page was read and not how. "Candidate (not confirmed)" marks a proposal that the project owner has not confirmed.
+- **The research.** Write-ups behind many of the measurements are in `docs/research/` of this repository. They came from the handoff folder, the folder the design was researched in. That folder's measurement scripts (`scripts/`) and throwaway prototypes (`poc/`) are not in this repository, and none of that code is product code.
+- **The generator spike** is the prototype cited most often: Python in `poc/generator-spike/` that tests the rules for generating collectors against a sandbox, a disposable AWS account that holds test fixtures.
+- **The six services** are the first milestone: IAM, EC2 and VPC, S3, RDS, Lambda and KMS.
+- **The predecessor.** `github.com/icearp/disco-cli` is an earlier tool by the same owner. This design replaces it and ports none of its code.
+
+## Decisions
+
+Decisions summarises the main design decisions, each with its reason where one was recorded. A Why cell that says "Not recorded" marks a decision of the project owner for which this doc holds no reason. The later sections give the detail, and a row names the section where that helps.
+
+**Product and scope**
+
+| Topic | Decision | Why |
+| --- | --- | --- |
+| Name | The tool is `disco`. Provider plugins are `disco-aws`, `disco-azure` and so on. | Not recorded. |
+| Language | Standard Go. | TinyGo, the alternative, fails the tests of standard-library packages that the tool's dependencies sit on. The TinyGo note below this section's tables has the detail. |
+| Platforms | Linux and macOS, on x86-64 and ARM64. | Not recorded. |
+| License | MIT. | Not recorded. |
+| Module path | `github.com/icearp/disco`. | Not recorded. |
+| Repository visibility | The core's repository is private until shortly before the 0.1 release, then public. | Making a repository public is easy, and un-publishing a mistake is not. Costs while it is private: a plugin's repository needs `GOPRIVATE` set to fetch the contract module, and on GitHub's Free plan branch rules are not enforced on a private repository, so "pull requests only" holds by discipline. The plan limit was read second-hand on December 12, 2026 in GitHub's documentation. |
+| Change tracking | Detect and record only. The tool never writes to a cloud. | Not recorded. |
+| Scan boundary | Control-plane configuration only. | Not recorded. |
+| Identity | One identity per scan, resolved by the provider's SDK. | The plugin inherits the environment, so the SDK's default credential chain behaves as it does for the provider's own tools, and the core stores the resolved identity and never a credential. The reason for the limit of one identity per scan is not recorded. |
+| Scheduling | None built in. Cron or CI runs scans. | Not recorded. |
+| Scale target | About 1 million resources. | Not recorded. |
+| Scan time | No target yet. | The first real scans set a budget, which a CI benchmark then guards. |
+| First milestone | AWS in depth, on IAM, EC2 and VPC, S3, RDS, Lambda and KMS. These are "the six services" in the rows below. | Not recorded. |
+| First release | 0.1 is build steps 1 to 6, without the icons and D2 at the end of step 6: the CLI on AWS, the TUI and draw.io export. | Not recorded. Cost, compared with stopping at step 4: two more spikes, layout and draw.io export, on the path to the first release. |
+| Build steps | Each step under Build order is done when its check passes. | Not recorded. |
+| Schema promise | The documented views and the JSON output are stable within a major version, starting at 1.0. A 0.x release may change them and says so in its notes. Tables are internal. The view columns listed under The stable surface are the baseline for 0.x. | Not recorded. |
+
+**FOCUS and naming**
+
+| Topic | Decision | Why |
+| --- | --- | --- |
+| FOCUS | Where FOCUS, a billing specification, defines a term, disco uses that term. One such term is Sub Account: an AWS account, an Azure subscription or a Google Cloud project. There is no conformance claim and no `x_` prefix. | The aim is no second vocabulary for something FOCUS already names, not conformance. |
+| ServiceName | The service title in the provider's API model, until a FOCUS import supplies the billing name. | FOCUS defines a service as an offering that can be purchased, and SDKs are organized by API namespace. The model's title can differ from the billing name, and an import replaces it for the resources the export lists. |
+| ResourceType | Each provider's own type names. For AWS that is the CloudFormation type name; Resource identity names the two exceptions. | A billing export may carry a display name instead, so joins to billing data use `ResourceId`. For AWS, each collector is planned from a CloudFormation type, so nothing has to be matched. |
+| Billing data | Optional per provider and owned by its plugin. The plugin imports the provider's FOCUS export, as CSV or gzip CSV, for resource IDs only. There is no import where no export exists. | Billing is a second source to check coverage against: `coverage --billed` lists billed resources the inventory lacks. An export and an API can spell one resource differently, so the plugin canonicalizes billed IDs as it reads them. No cost figure is stored. |
+
+**Core, plugins and binaries**
+
+| Topic | Decision | Why |
+| --- | --- | --- |
+| Packaging | A small core plus one plugin executable per service provider, installed on demand. | The core links no cloud SDK, so its size stays flat as providers and services are added, and the disk holds only the providers a user scans. A crashed plugin costs failed units, never a corrupt database. |
+| Plugin protocol | JSON Lines over stdio, behind a transport seam. Protobuf over gRPC can be added later as an optional second transport, with no change to providers or to the default binaries. | JSON Lines keeps the contract module, `plugin`, standard-library-only and the binaries small, and anyone can read the wire. Most of each record is the provider's own JSON either way, so protobuf saves little space. Transports has the measurements. |
+| Releases | The core and each plugin are released and updated separately, each with its own version. | Not recorded. |
+| Contract version | The plugin contract has a version of its own, of two numbers, MAJOR.MINOR, in the field `ContractVersion`. A plugin reports it in its first answer. The core runs the plugin only when the major number matches. The minor number tells the core which optional parts a plugin has. The contract module's tags have three numbers, as Go requires, and the first two are the contract version. | The core and the plugins are released separately, so the contract carries a version of its own. |
+| Repositories | One repository per plugin, such as `icearp/disco-aws`, beside the core's `icearp/disco`. The contract package is a Go module of its own inside the core's repository, `github.com/icearp/disco/plugin`, with its own tags. | A plugin depends on the contract module at a tagged version and never on the core. |
+| Repository layout | The core's module sits at the root of its repository. Each plugin's repository holds its own generator, its hints (lines of data the generator reads) and its deny-lists (lists of calls a generated plugin leaves out). Nothing is shared between providers, apart from the contract module, until a second provider shows what is common. No `go.work` file is committed: a developer who changes both modules makes one locally, and CI makes one to test a contract change that is not tagged yet. | Reason not recorded for the layout. For `go.work`: Go's module reference calls committing it "generally inadvisable" ([Go](https://go.dev/ref/mod#workspaces)). Not verified against the source. |
+| Size goal | Installed size on disk: the core plus only the plugins a user installs. | Not recorded. |
+| Size budget | Each binary's first measured size plus 10%, enforced in CI. | A change that pushes a binary past its budget fails the build, and the budget is raised only on purpose. |
+| Storage | SQLite through a pure-Go driver, behind a storage interface. Another DBMS can follow behind a build tag. | The driver needs no cgo, so cross-builds for Linux and macOS on both architectures stay one line each. With the interface, a second backend reimplements persistence and not the change rules. The build tag keeps it out of the default binary. |
+| Configuration | Flags, `DISCO_` environment variables and a config file. The file is TOML at `$XDG_CONFIG_HOME/disco/config.toml`, and `--config PATH` names another. A flag wins over an environment variable, which wins over the file. The file never holds credentials. | Not recorded. |
+
+**Plugin trust and release integrity**
+
+| Topic | Decision | Why |
+| --- | --- | --- |
+| Plugin verification | Each plugin release publishes one signed manifest of its own. The core checks the signature with a public key it embeds, then checks the archive's SHA-256 against the manifest. The manifest also lists the SHA-256 of each platform's executable. The core keeps the manifest and its signature beside the installed plugin and checks both again each time it starts the plugin. The core holds no list of plugin releases. | Plugins are released apart from the core, so the core cannot carry their checksums and holds only the public keys. |
+| First-party | One rule: the core itself verified the plugin's signed manifest against a public key it embeds, and the executable matches the manifest. A plugin never declares itself first-party. There is no partner grade, no key of another publisher and no registry. | Not recorded. |
+| Unverified plugins | A plugin the core cannot verify as first-party is refused unless the user opts in. One yes-or-no setting covers all plugins and is off by default: `plugins.allow-unverified` in `config.toml`, the flag `--allow-unverified-plugins` or the environment variable `DISCO_ALLOW_UNVERIFIED_PLUGINS`. The flag or the environment variable turns it on for one run. An unverified plugin that runs prints one warning line that names it at each start. A refusal names the plugin, the reason and the setting. | Not recorded. Cost: with the setting on, a first-party plugin whose executable was replaced also runs, with only the warning. |
+| Finding a plugin | `service-provider install <key>` takes a first-party plugin from `icearp/disco-<key>`, through that repository's latest-release link. `install OWNER/REPO` takes a plugin from any GitHub repository. Such a plugin is unverified, and its install is refused before anything is downloaded unless unverified plugins are allowed. One plugin per key: an install is refused when an installed plugin already has the key. | Not recorded. |
+| Another publisher's release | It has the first-party form, without a signature the core can check. The core reads the key, the version and the contract version from `manifest.json`, checks the archive's SHA-256 against it, unpacks only the one executable and records the repository beside the plugin. A release with no manifest is refused. | The recorded repository tells `upgrade` and `doctor` the source. The hash check catches a broken download and nothing more, because the publisher writes the manifest. |
+| Manifest form | Files `manifest.json` and `manifest.json.sig`, as release assets and beside the installed plugin. Fields: `Name`, `Version`, `ContractVersion`, and `Archives` with `OS`, `Arch`, `FileName`, `SHA256` and `ExecutableSHA256` for each platform. The signature covers the exact bytes of `manifest.json`, in ASN.1 DER. Not verified: that AWS KMS returns the signature in that form. | Not recorded. |
+| Signing key | ECDSA with the P-384 curve and SHA-384. There are two keys, the current one and the next. Both private keys are AWS KMS keys and cannot be copied out. The release workflow holds no secret: it reaches the current key through GitHub's identity federation, and its role may not use the next key. The core embeds both public keys. | P-384 has three reasons: compliance rules that name NIST curves, key services that hold such keys, and two outside events that Threat model and release integrity describes, namely OpenSSH's change of its default key type on December 3, 2026 and a reported NSA advisory. Not verified: the advisory itself was not read. Because the core embeds the next key too, a key is retired by an ordinary core release. |
+| Signing account and next key | An AWS account of its own, used only for release signing, holds both KMS keys. The next key's policy names the project owner alone, requires multi-factor authentication and denies the release role. | Not recorded. Cost of one account: whoever takes it over can use both keys, where a key kept offline would have stayed out of reach. |
+| Key rotation | A key is rotated only when needed: after suspected misuse, or to change the algorithm. There is no schedule. After a rotation, a new core no longer embeds the retired key, so a plugin installed under it fails the check at start and is refused until it is upgraded. The message says the plugin was signed with a retired key and names the upgrade command. The steps are in the Signing key bullet under Threat model and release integrity. | Not recorded. |
+| Revocation | There is no revocation list. A stolen key is withdrawn by a core release that leaves it out. A bad release is deleted and superseded. Copies already installed keep running until the user upgrades. | A signed revocation list is more than the design needs. |
+| Plugin downgrade | The core refuses to replace an installed plugin with an older version unless `--allow-downgrade` is given with a named version. | Not recorded. |
+| Release integrity | Every release archive, of the core and of each plugin, carries signed build provenance: a GitHub artifact attestation through Sigstore. The core does not verify it. Each core release also publishes a checksum file of its archives, `SHA256SUMS`, which is not signed. macOS notarization is not bought. | The attestation needs no key for the project to keep. Measured on December 6, 2026 (`docs/research/plugin-signing.md`): verifying it in the core adds 12.7 MB to a 5.9 MB baseline. The checksum file is for Homebrew and for people. It is unsigned because a self-update command is the only thing that would read the signature, and 0.x has none. The reason for no notarization is not recorded. |
+| Self-update | 0.x has no self-update command. Homebrew, the install script and `go install` upgrade the core. Candidate (not confirmed): the design kept under Self-update (parked). | Not recorded. |
+| `doctor` and attestations | `doctor` does not run `gh`. It lists each installed plugin with its version and verification state, and prints the `gh attestation verify` line a user can run. | Not recorded. |
+| Toolchain | The Go version is pinned for release builds only. Developers and CI may use a newer one. | Not recorded. Cost: a size or pruning regression can first show at release time. |
+| Go version | Both modules of the core's repository, the core and `plugin/`, require Go 1.27 in their `go.mod`. A plugin therefore builds with Go 1.27 or newer. | Measured on December 12, 2026 from go.dev's download list: the stable releases are Go 1.27.5 and Go 1.26.12. Go supports a release "until there are two newer major releases" ([Go](https://go.dev/doc/devel/release), read second-hand on December 12, 2026). Measured on December 12, 2026 from the `go.mod` of each module's latest version on the Go module proxy: Bubble Tea v2.3.0, Lip Gloss v2.1.1 and the SQLite driver v1.64.0 each require Go 1.26.0. A new project has no users on an older toolchain to protect. Not chosen: Go 1.26, because the floor would have to be raised when Go 1.28 ships. |
+| Dependencies | `go.sum` pins every module. CI fails on a `govulncheck` finding and on a licence outside MIT, BSD, ISC, Apache-2.0 and MPL-2.0. The EPL-2.0 layout engine is the one named exception. | These checks limit the threat of a compromised dependency or build step, a row of the threat model. |
+
+**Generated provider code**
+
+| Topic | Decision | Why |
+| --- | --- | --- |
+| Provider code | Generated from each provider's SDK and API definitions, around a thin hand-written runtime per plugin. No resource collector is written by hand; the one hand-written collector is the quota collector for Service Quotas. An exception to a general rule is a declarative hint the generator reads, never code. | Coverage grows by regenerating and not by writing collectors, and the runtime does not grow with coverage. Service Quotas is one API that covers every service, so its collector does not grow with coverage either. |
+| Collectors | The generator emits a call stub: one Go function per SDK operation in use. A plan is the whole of what is known about one resource type, as data, and plans ship as data. A hand-written plan engine in the plugin's runtime runs them. | With a stub per operation, the linker still sees every SDK call. A plan can be read, compared and tested without building Go code. |
+| SDK response to `Properties` | Generated writers, one per response shape, under the API model's member names. | No reflection at run time. |
+| Shape of `Properties` | The listed item's members are on top. Each read's answer sits under a member named after its operation, for example `Properties.GetBucketPolicy.Policy`. Nothing is merged or renamed. | Not recorded. |
+| Generator language | Go. The reference for its rules is the generator spike, a throwaway Python prototype in `poc/generator-spike/` of the handoff folder. | Not recorded. |
+| Plan format and engine | Per provider for now, in the AWS plugin's repository. | Azure and Google Cloud may show what is common. Nothing is shared before then. |
+| Generated packages | One Go package per API service. | Not recorded. |
+| Calls that read a type | The list and read handler permissions in a type's CloudFormation schema are the source of the map from a resource type to the calls that read it. | Measured on December 4, 2026 in the generator spike (`docs/research/generator-spike.md`): the 190 CloudFormation types of the six services give 188 plans. 166 are planned with no miss and none with a miss. 1 is a known gap, 20 are contained parts that are not recorded, and 1 is the same resource as another type. |
+| Generation rules | The rules of the generator spike are the generation rules, and Collection strategy and coverage lists them. Whether a read's input accepts an ARN is read from the input's pattern in the API model alone, and a hint covers the rest. The hint kinds are those under Expected hints. Their names are working names and may change when the generator is rewritten in Go. | Not recorded. |
+| Hints | A hint is used only when required: where no general rule and no published provider metadata gives the fact. There is no limit on their number. A `list_input_value` hint may hold several sets of values, and a list input that takes a fact of the scan unit is a kind of its own, `list_input_from_scan_unit`. A scan unit is one collector run in one scope: collector, Sub Account, Region. | Generation is the rule, and a hint is the exception where a general rule cannot do the job. The reason for having no limit is not recorded. |
+| CDK service-spec database | A cross-check only. The hints whose value it holds stay, as a stated exception to the rule on hints. | Each hint is one line, only CDK's own build publishes the ARN templates, and one template of 56 differs from AWS's IAM Service Reference. Measured on December 7, 2026 (`scripts/cdk_vs_hints.py` in the handoff folder): the database holds the value of 8 of the spike's 54 hints. |
+| Regions without a service | Candidate (not confirmed): Capabilities by Region and the SSM public parameters, as sources for skipping a scan unit in a Region that lacks the service. The choice is made when the plugin runtime is built. | Capabilities by Region has no China or ISO Region, so both stay candidates. |
+| Scan sources | For AWS, a scan calls each service's own API directly, and only generation may depend on a few shared APIs. That rules out Cloud Control, Resource Explorer and every other aggregating index as an AWS scan source. Generated collectors cover the long tail. Each other provider's plugin sets its own rules when it starts, including whether it scans from its provider's index, such as Azure Resource Graph or Cloud Asset Inventory. | Not recorded. Cost: a plugin that scans from an index would need change rule 7, which is unused today, back in the core, and that changes the change rules after a release. |
+| Embedded policy documents | Decoded in the plugin, where the API model or a hint names a member that holds JSON inside a string. | So that a diff has paths. |
+| S3 scope | Buckets are scanned per Region: `ListBuckets` filtered by `BucketRegion`, by a hint. A Multi-Region Access Point is scanned per Sub Account in one fixed Region, us-west-2, by a hint. | Measured on December 3, 2026: without the filter, `ListBuckets` returned the same buckets in both Regions scanned. No source states the Region that answers for Multi-Region Access Points. |
+| Lambda versions | The listed version `$LATEST.PUBLISHED` is recorded as an `AWS::Lambda::Version`. Plain `$LATEST` is not. | Measured on December 5, 2026 in the sandbox: `$LATEST.PUBLISHED` has its own ARN, scaling configuration and resource policy, and keeps the published configuration when the function changes. `$LATEST` equals the function's own listed item in every field but the ARN, so it is the function itself. |
+
+**Resource identity and ownership**
+
+| Topic | Decision | Why |
+| --- | --- | --- |
+| ResourceId | One string for every resource: the provider's own fully qualified ID, else a derived ID. A derived ID encodes the type, a key and the parent's ResourceId behind the reserved prefix `disco:`, as `disco:<ResourceType>[;<field>=<value>...]@<ParentResourceId>`. `ParentResourceId` holds the parent. Not tested: the grammar on a second provider. | The prefix keeps a derived ID from passing for a provider ID. With `ParentResourceId`, nothing parses the string to find the parent. Known cost: a derived ID is not assigned by the provider, which departs from the FOCUS definition of the column. |
+| Derived ID code | The encoder lives in the `plugin` module. Product code has no decoder; tests have one. | The core and every plugin build the same string. `ParentResourceId` and `Properties` already hold the parts, so nothing needs to decode. |
+| The account's ResourceId | On AWS, the root ARN `arn:aws:iam::<account>:root`. | Not recorded. The account is the parent of an account-level setting that has no ARN and no parent. |
+| Parts of a resource | A type with no ID of its own is a part of its parent. A part contained in its parent's record is not recorded. A part with a call of its own is recorded as a child resource. | Not recorded. |
+| Parent of several types | A child may name several parent types. Each child resource still has exactly one parent resource, held in `ParentResourceId`. Only that parent's type varies. | Some provider calls attach a thing to a resource of any of several kinds. |
+| Parent of a child | The plugin fills `ParentResourceId` for every resource that its collector lists under a parent, whether the ResourceId is a derived ID or the provider's own. | The core never parses a ResourceId, and two change rules read the column: a child follows a `Replaced` parent, and `Moved` compares it. The plan knows the parent already, because the list call takes it as input. |
+| Hierarchy inside a provider's ID | The plugin emits a relationship for a parent that a provider's own ID encodes and that the collector does not list the resource under, as an Azure ID does. The relationship is `References` for now, as every relationship is. | The core never parses a ResourceId. |
+| Reused names | A resource created again under a reused name is a new resource and is logged as `Replaced`. A child follows its parent. | Names get reused, and identity should not silently carry over. |
+| Replacement detection | The provider's unique ID decides, else the creation time. The column and record field `CreatedTime` holds the creation time the provider reports, and the core compares it where there is no unique ID. The plugin's catalog, the list of everything a build can collect, says per type what shows a replacement, in `Collector.Replacement`: `UniqueId`, `CreatedTime` or `None`. | Some types have neither a unique ID nor a creation time, and a replacement of such a type cannot be seen. |
+| Renames and moves | The same unique ID under a new ResourceId is `Renamed` when Sub Account, Region and parent are unchanged, and `Moved` when any of them differs. The children of a renamed or moved parent follow it, as `Renamed` or `Moved`. A resource renamed and edited in one scan gets two change rows: the rename, then the modification. | It is one resource whose ResourceId changed, so the log holds one change with both IDs, not a `Deleted` and a `Created`. |
+| Rename storage | A rename writes a new `Resource` row, linked to the old one by the column `PreviousResourceKey`. The old row is closed by its `DeletedScanId`. The change log gets one `Renamed` row that holds both IDs, and no `Deleted` or `Created` row. | Not recorded. |
+| Ownership | A list call that returns a public catalogue is restricted, by a hint, to the account's own resources. Any other item the account does not own is recorded only when it is in use: something in the account refers to it, or it acts in the account. An item that is only a possible value for another resource's property is not recorded. So AWS-managed IAM policies are recorded only where attached, and the RDS engine versions AWS offers are not recorded. The account's own custom engine versions are recorded by a hint that keeps an engine version only when it carries `DBEngineVersionArn`. Not proven: that hint. The sandbox has no custom engine version, and none is made to test it. | Not recorded. Measured on December 4, 2026: restricted to the account's own, the snapshot list returned 0 items in under a second, where it had returned 96,324 in 59 seconds. |
+| `ManagedBy` | Three values: empty for the account's own, `ServiceProvider` for a provider-owned item in use, and `OtherAccount` for an item of another customer's account. The owner's ID stays in `Properties`. | Not recorded. |
+| Owner columns | The record has two fields and the store two columns. `OwnerAccountId` is filled only when another 12-digit account owns the item. It is empty for the account's own items and for an owner that is not an account ID, such as `AWS`. `OwnerAccountName` holds the name that the list of known AWS accounts gives that account. Where the owner is an account disco has scanned, a reader sees that account's `SubAccountName`, looked up when the resource is shown, even when the list has a name. An owner that is neither listed nor scanned shows its ID and no name. A mark or a name that changes for an unchanged resource is updated in place and is not a recorded change. | Not recorded. |
+| Known AWS accounts | A community list, [Known AWS accounts](https://github.com/fwdcloudsec/known_aws_accounts), says whether an owning account is AWS's own. The generator reads every entry, not only those marked as AWS's own, and leaves out the entries the list has switched off. The plugin embeds the list as one table for the provider. An owner the list marks as AWS's own gives `ServiceProvider`. A vendor's account from the list stays `OtherAccount`. The list is the only source of the mark: the owner alias that EC2 returns is left out. | Measured on December 9, 2026: EC2 reports the alias `amazon` on a snapshot whose owner the list names Canonical. The reason for taking the mark from this list is not recorded. Inferred cost: an account AWS runs that the list lacks is marked `OtherAccount` and no hint can correct it, and a wrong mark in the list becomes a wrong `ServiceProvider`. |
+| Upkeep of the accounts list | The pin moves at each plugin release, and the diff is not reviewed. The list is taken as it is, with no corrections in disco. | Not recorded. Inferred cost: a wrong entry is found only by the list's maintainers or by a reader. |
+| Owner of an item with no owner field | A hint per type says that the account part of the item's ARN names the owner. | Not recorded. |
+| When a provider-owned item is in use | Where a hint narrows the list call, the item is kept without a reference check. IAM policies keep their list filter, `OnlyAttached`. Where the list call has no filter for it, a provider-owned item is kept only when a recorded resource refers to it, and a reference counts only as a whole value. | Not recorded. Cost: a reference that disco misses drops an item that is in use. Measured on December 6, 2026: `OnlyAttached` also returns a policy used only as a permissions boundary. |
+| An item another record names | Where a hint keeps a list call to the account's own, an item that another record names is read by its ID. It is a general rule with no hint. A named ID that answers as not found is not an error; it is only counted. | The API model shows that the list call takes a list of the type's IDs, so no hint is needed. Measured on December 9, 2026 in the sandbox: the read by ID returned a publisher's snapshot with its owner's ID and name, and EC2 gives one code for a deleted snapshot and for a snapshot the caller may not see, so the two cannot be told apart. |
+
+**Scans and changes**
+
+| Topic | Decision | Why |
+| --- | --- | --- |
+| Child types and scan units | A child type is its own scan unit. It runs after its parent types' units, and it is `Complete` only if every parent unit was `Complete`. | Not recorded. |
+| Collector levels | A collector runs once per Sub Account or once per Region. There is no per-partition level. | Not recorded. |
+| Completeness | A unit is complete only when its end line claims it, with a record count the core checks. A failed call about one resource never ends the listing: its result is left out, and a denied call is listed as unread. | A scan may infer a deletion only inside a unit that finished completely. The list call alone decides which resources exist. |
+| A unit cut short | A unit that timed out or was cancelled after records arrived is `Partial`, not `Failed`. | It follows the general rule: any error after records have arrived gives `Partial`. |
+| Unit retries | A unit that failed for a reason that may pass is retried once, at the end of the scan. | Not recorded. |
+| Expired credentials | The scan stops with exit code 5. Finished units are kept, and `scan resume` continues after signing in again. | Not recorded. |
+| Scan resume | `scan resume` exists, as best effort. | Not recorded. |
+| Concurrent scans | Locked per Sub Account. Scans of different Sub Accounts may write one file at once. | SQLite serializes the commits, and each commit is one scan unit. |
+| API pressure | Fast by default: high concurrency, backing off only when throttled. The flag `--concurrency` lowers it. | Not recorded. Cost: a scan can use up request allowance that the account's other tooling needs while it runs. |
+| Relationships | Each resource version records its own edges. A relationship cannot change without a new version. | The difference between two versions then lists edges added and removed beside property changes. |
+| Collector upgrades | Two versions from different collector versions are compared on the fields both emit. A shape-only change is logged as `Rebaselined` and hidden by default. Change rule 8 has the rule, with its handling of volatile paths, new secret paths and reference paths. | A plugin upgrade then cannot flood the change log. |
+| Quota usage and volatile members | `QuotaUsage` is content: a usage that moved logs `Modified`. A resource's own volatile members are refreshed in place on each scan, with no new version and no change. | Not recorded. Cost: a change on most scans for a quota in active use. |
+| Null members | Null members are kept, stored and hashed as the provider sent them. The other rules are under Canonical form, paths and diffs. | Not recorded. Cost: a false change wherever a provider sometimes sends null and sometimes leaves the member out. Tested on December 12, 2026 on made-up answers (`poc/go-sdk-probe`, a throwaway Go program in the handoff folder): this cannot arise in the AWS plugin, because the Go SDK gives nil for a null member and for an absent one, and the generated code leaves a nil member out. |
+| List order | The core stores each list as the provider returned it. For the hash it sorts every list, duplicates kept, except the lists a provider plugin declares ordered. The sort runs after redaction. | The order a provider happens to return then never causes a change. The sort runs last, so it sees only redacted values and no volatile member. |
+| Paths | JMESPath syntax for every path: collector fields, edge paths and diff entries. | One grammar serves every path, and it is the syntax that `aws --query` and `az --query` already use. |
+| Diffs | Before and after: each entry holds a path, the old value and the new value. | Entries hold whole, redacted values, so a diff still reads after `db prune` has dropped the versions it came from. |
+| `MaxRecordBytes` | Not set. Candidate (not confirmed): 16 MiB. | The limit waits for measurements of the largest records. |
+
+**Secrets and data safety**
+
+| Topic | Decision | Why |
+| --- | --- | --- |
+| Secrets | Betterleaks, a secret scanner, is linked into the core. It redacts secret values only, and redacts when in doubt. | Betterleaks embeds as a Go library and is the MIT-licensed successor to Gitleaks, which now receives security patches only. The core redacts before anything is hashed or written. |
+| Secret checksum | Unkeyed and 8 bits: SHA-256 over one fixed prefix plus the secret. | A reused secret always gives the same 8 bits; otherwise each extra copy would leak 8 more. There is no key to manage. With 8 bits, about 3,900 candidates survive a million-word dictionary, and each must be tried online. |
+| Secret reads | A reviewed deny-list holds only two classes of read: an operation that mints a new secret on each call, and an operation whose answer is a stored secret's value where another planned call already shows that the secret changed. Every other read is called, and its secret paths are redacted to the marker with the checksum. The secret paths are those the API model marks sensitive: the model's marks are followed in all places, and no hint adds or clears one. `lambda:GetFunction` is called for a function's tags, and the time-limited link to the code that it returns is not saved. | A changed secret then shows as a change. A minted secret's checksum would differ on every scan, so it carries no signal, and the call leaves a live credential behind. For the second class, the scan role would need a grant that redaction does not limit, for no added signal. |
+| Reads that write | A second reviewed deny-list names the read operations known to change the account. Generated plugins do not call them, with one exception: an entry may name a service-linked role, and is then called only when that role already exists. The scan output warns when a service-linked role is created during a scan. Such a role is found by its path `/aws-service-role/` and a creation time inside the scan window. | The flags of AWS's IAM Service Reference, which filter out write actions, miss these operations. |
+| File at rest | disco does not encrypt the inventory file: mode 0600, plus the machine's disk encryption. | Not recorded. |
+| Durability | SQLite's `synchronous=NORMAL`, with a full sync at each checkpoint on macOS. | SQLite's documentation says that with `NORMAL` a power cut cannot corrupt the file but may roll back the last commits. A unit lost that way is scanned again. On macOS an ordinary sync does not reach the drive. Inferred, not tested: the file stays sound on macOS with the full sync at checkpoints only. |
+| Crash safety | The crash-safety measures listed under Operations. | They keep a crash from leaving corrupt or half-written data. |
+| Network filesystem | No detection. The documentation says not to keep the database on a network filesystem. | SQLite's write-ahead log does not work there. The reason for not detecting one is not recorded. |
+
+**Testing and diagrams**
+
+| Topic | Decision | Why |
+| --- | --- | --- |
+| Testing | A sandbox account per provider, scanned live by a scheduled job and before each release. Nothing from the sandbox is committed, so no recorded responses are replayed in CI. | What recordings alone would test is small: the SDK's own decoding of real answers, and real quirks, which made-up test cases already pin. Their cost is a tool to rewrite them, stale files, a weekly pull request and sandbox data in a public repository. Cost of having none: a break that only real answers show is found after merge, by the scheduled scan. |
+| Diagrams | The CLI exports relationships as draw.io files: rich, laid out to need little rearranging, with colors and shapes supplied by each provider plugin. D2 is the planned second format. | draw.io is the one common format that stores positions, editable shapes and per-shape data in the same file. The theme comes from the plugin because future providers are unknown. |
+| Icons | Colors and shapes in 0.1. Icons are optional: by URL later, and embedded only after a legal read. Candidate (not confirmed): the details of icon delivery. | Provider icons are not under the MIT license. By URL, the user's machine fetches the provider's package and disco redistributes nothing. Embedded, the plugin redistributes the files, which the provider's terms must allow. |
+| Layout | 0.1 ships whichever layout wins the layout spike. An EPL-2.0 engine is allowed in 0.x, and a legal read is needed before 1.0. Candidate (not confirmed): the layout engine. | Both candidate engines are EPL-licensed and the release is MIT. 0.1 does not wait for the legal read. |
+| TUI diagram | A simple diagram for one resource to a chosen depth, on Lip Gloss's canvas and layers. Boxes when the pane is wide, a tree when it is narrow. More than 8 neighbors of one type fold into one counted node. | A PoC picked the canvas: the alternative, mermaid-ascii, failed on correctness, with lines that mislead and a crash on a self-reference. Past depth 1 the boxes do not fit 80 columns with edge labels, and the tree drew the same neighborhood in 58 columns. |
+| `diagram` command | Its flags are those under Diagram export, without `--icons` and `--icons-from`. | Those two flags are designed when icons are. |
+
+**TinyGo: no, on current evidence.** The tool builds with standard Go. TinyGo was considered only as a route to a smaller binary, which the Binary size section pursues directly. TinyGo's own compatibility table for linux/amd64 shows `net` and `net/http` passing their standard-library tests. It shows `reflect`, `encoding/json`, `encoding/xml`, `crypto/x509`, `crypto/sha256`, `database/sql`, `os/signal` and `syscall` as importable but failing theirs ([TinyGo](https://tinygo.org/lang-support/stdlib)). Cloud SDKs, a SQLite driver and a terminal UI sit on exactly those packages.
+
+**The names follow FOCUS 1.4.** FOCUS 1.5 was published on December 3, 2026 ([FOCUS releases](https://github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS_Spec/releases), read on December 12, 2026). Only `AvailabilityZone` has been read against 1.5, and whether the other names move to it is under Open questions. The Steering Committee ratified FOCUS 1.4 on June 4, 2026, adding the Invoice Detail and Billing Period datasets ([FinOps Foundation](https://www.finops.org/insights/introducing-focus-1-4/)). FOCUS is a billing specification. Its four datasets define no resource relationships, quotas, partitions or change records, so those concepts take plain names.
+
+**100% coverage is a direction.** Providers add resource types continuously. Not verified: none of the providers' own inventory indexes covers every type. The design treats coverage as a ratio per provider that the tool reports and a scheduled job tracks.
+
+## Non-goals
+
+What disco will not do. Most of these restate decisions above.
+
+- **Change a cloud.** It detects and records. It never writes, fixes or reverts.
+- **Read data.** Control-plane configuration only: no objects, rows, messages or secret values.
+- **Schedule itself.** No daemon and no scheduler. Cron or CI runs it.
+- **Say who, or exactly when.** A change is dated between two scans. Audit logs can answer both and are the later enrichment.
+- **Store costs.** A FOCUS import reads which resources are billed, never what they cost.
+- **Judge what it finds.** No policy checks, compliance rules or security findings. Other tools can read the views.
+- **Cross identities.** A scan has one identity, and disco assumes no role into another account. On AWS that means one profile per account: `--profile` repeated, one scan each, in sequence.
+- **Encrypt the inventory file.** Mode 0600, plus the machine's disk encryption.
+- **Grade or vouch for third-party plugins.** The core runs a plugin it cannot verify as first-party only when the user opts in, and after a warning. Out of scope: a partner grade, a store of other publishers' keys, a plugin registry, Sigstore verification inside the core, and a signed revocation list.
+- **Run on Windows.**
+
+## FOCUS mapping
+
+FOCUS is a billing specification. Where FOCUS 1.4 defines a term, the CLI and the schema use it verbatim. Where it does not, they use a plain name in the same style. The aim is no second vocabulary for something FOCUS already names, not conformance.
+
+A FOCUS concept keeps its exact column ID: `SubAccountId`, never `AccountId`. Everything else is plain Pascal case with the same `Id` and `Name` suffixes. A small test rejects the usual synonyms as column names: `AccountId`, `ProviderName`, `SubscriptionId`, `ProjectId`, `Location`, `Zone` and `Labels`.
+
+| FOCUS column ID | AWS | Azure | Google Cloud |
+| --- | --- | --- | --- |
+| `ServiceProviderName` | the name AWS's own export uses | Microsoft | the name Google's own export uses |
+| `BillingAccountId` | management account | billing account (EA) or billing profile (MCA) | Cloud Billing account |
+| `SubAccountId` | member account | subscription | project |
+| `RegionId`, `RegionName` | us-east-1 | eastus | us-central1 |
+| `AvailabilityZone` | us-east-1a | zone 1, 2, 3 | us-central1-a |
+| `ServiceName`, `ServiceCategory`, `ServiceSubcategory` | the API model's service title until a FOCUS import supplies the billing name; the two enums come only from an import | same | same |
+| `ResourceId` | ARN | ARM resource ID | full resource name |
+| `ResourceName`, `ResourceType`, `Tags` | name, type, tags | name, type, tags | name, asset type, labels |
+
+The account rows follow the FOCUS appendix on grouping constructs and Microsoft's own mapping ([FOCUS](https://focus.finops.org/docs/specification/v1-1/sections/appendix/grouping-constructs-for-resources-and-or-services/), [Microsoft](https://learn.microsoft.com/cloud-computing/finops/focus/convert)). Providers further down the roadmap are mapped when their plugins start, following the provider's own FOCUS export where one exists.
+
+FOCUS and an inventory pull apart at these points:
+
+- **Provider is gone.** FOCUS 1.4 removed `ProviderName` and `PublisherName`; the terms are `ServiceProviderName`, `HostProviderName` and `InvoiceIssuerName` ([release notes](https://www.finops.org/insights/introducing-focus-1-4/)). The CLI noun is therefore `service-provider`, never `provider`.
+- **Host provider.** `HostProviderName` equals `ServiceProviderName` unless the host is chosen by the customer or exposed ([column definition](https://focus.finops.org/docs/specification/v1-4/columns/cost-and-usage/host-provider-name/)). The schema stores it anyway, because marketplace resources inside a cloud account are where the two differ.
+- **Service is a billing term.** FOCUS defines a service as an offering that can be purchased. SDKs are organized by API namespace. An AWS transit gateway is created through the EC2 API, yet its usage is reported under Amazon VPC ([AWS billing codes](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-billing-usage-reports.md)). So there are two columns: `ServiceName` holds the billing name, and `ApiService` holds the namespace the collector called. Until a FOCUS export is imported, `ServiceName` holds the service title from the provider's API model, which can differ from the billing name. An import replaces it for the resources the export lists.
+- **ResourceType stays API-native.** `ResourceType` holds the provider's own type name, such as `AWS::EC2::Instance`. A billing export may carry a display name instead: Microsoft's mapping looks one up for each ARM type ([Microsoft](https://learn.microsoft.com/cloud-computing/finops/focus/convert)). Joins to billing data therefore use `ResourceId`.
+- **No word for the rest.** Partition, relationship, quota, scan and change have no FOCUS term and take plain names. Organization hierarchy above the Sub Account (OUs, management groups, folders) is modeled as resources joined by relationships. Those relationships have the type `References`, as every relationship has for now. Types that say more are designed later.
+
+Timestamps are UTC ISO 8601, absent values are null rather than empty strings, and `Tags` is one JSON object, as FOCUS formats them. The FOCUS version is pinned in a metadata row, so a rename in a later version is a migration.
+
+## System shape
+
+Two front ends call one application layer inside a core that links no cloud SDK. Each service provider runs as its own executable, a plugin, on the far side of a process boundary.
+
+```mermaid
+flowchart TB
+  subgraph core["disco, the core: one process, no cloud SDK"]
+    cli["CLI (cobra)<br/>commands, flags, JSON output"]
+    tui["TUI (Bubble Tea v2)<br/>scan launcher, result browsers"]
+    app["app: use cases<br/>StartScan, ListResources, ListChanges, Export:<br/>the only API the front ends call"]
+    engine["engine<br/>runs scan units, redacts secrets,<br/>classifies every outcome"]
+    store["store: an interface<br/>SQLite today, pure Go;<br/>versions, changes, queries"]
+    host["plugin host<br/>starts provider executables, verifies checksums,<br/>multiplexes requests"]
+    cli --> app
+    tui --> app
+    app --> engine
+    app --> store
+    engine --> store
+    engine -- "requests scan units" --> host
+  end
+  subgraph providers["provider plugins: the plugin module plus one SDK each, installed on demand"]
+    aws["disco-aws"]
+    azure["disco-azure"]
+    gcp["disco-gcp"]
+  end
+  host -- "JSON Lines over stdio,<br/>across the process boundary" --> providers
+```
+
+*Layers and dependencies: 5 layers, 3 provider plugins. A core with no cloud SDK; each provider is its own executable.*
+
+Arrows point at what a layer calls. Each plugin links one cloud SDK plus `plugin`, the shared module that defines the records and the wire protocol.
+
+- **engine** owns scheduling, concurrency limits, time-outs, secret redaction and outcome classification. Providers only list, and each SDK retries its own throttled requests inside the plugin.
+- **store** is an interface with one implementation today. One writer goroutine commits once per scan unit. A scan unit is one collector run in one scope: collector, Sub Account, Region. Everything a unit produces is written in one transaction, so a unit is either all there or absent.
+- **plugin host** starts one provider process per scan and multiplexes requests over its stdin and stdout. A crashed plugin costs units that end as `Failed`, never a corrupt database. A plugin that stops answering is killed and restarted, and the units it held fail the same way.
+- **app** exposes use cases and a progress event stream. Neither front end holds SQL or talks to a plugin.
+
+**Installing and verifying a plugin.** A plugin has releases of its own, apart from the core's.
+
+- **Install.** The core downloads the plugin's own release for the platform and verifies it: first the release's signed manifest against a public key embedded in the core, then the archive's SHA-256 against the manifest.
+- **Check at each start.** The manifest also lists the SHA-256 of each platform's executable, and the core keeps the manifest and its signature beside the installed plugin. Each time it starts a plugin, the core verifies that signature again and hashes the executable.
+- **First-party.** A plugin that passes this check is first-party. Any other plugin is refused, unless the user has turned on the setting that allows unverified plugins; it then runs after a warning that names it.
+- **Where a first-party plugin comes from.** Its own repository, icearp/disco-\<key>.
+- **Another publisher's plugin.** It is installed by naming its GitHub repository, and it is unverified. Its install is refused before anything is downloaded unless the setting that allows unverified plugins is on. It is also refused when an installed plugin already has its key. The release must have the first-party form, without a signature the core can check: the core reads the key, the version and the contract version from its `manifest.json`, checks the archive's SHA-256 against it, unpacks only the one executable, and records the repository beside the plugin so that the upgrade and `doctor` commands know the source. A release with no manifest is refused. That hash check catches a broken download and nothing more, because the publisher writes the manifest.
+- **Downgrade.** An upgrade to a version lower than the installed one is refused unless the user asks for a downgrade, with `--allow-downgrade` and a named version.
+- **Contract version.** A plugin that speaks another major version of the contract is refused, with a message that says which side to upgrade.
+- **During a scan** nothing is downloaded.
+
+```text
+icearp/disco                the core's repository; module github.com/icearp/disco, builds disco
+  cmd/disco/                cobra commands
+  internal/app/             use cases shared by CLI and TUI
+  internal/engine/          unit expansion, scheduling, outcomes
+  internal/change/          the change rules: old and new records in, changes out; no SQL
+  internal/host/            plugin install, start-up and transport selection
+  internal/redact/          secret scanning, redaction and checksums
+  internal/store/           Store interface and conformance suite
+  internal/store/sqlite/    the one implementation today
+  internal/focus/           FOCUS 1.4 column IDs and the synonym test
+  internal/tui/             Bubble Tea front end
+  plugin/                   a module of its own, github.com/icearp/disco/plugin, tagged plugin/vX.Y.Z:
+                            records, Provider interface, transport seam, JSON Lines transport,
+                            typed errors, FOCUS CSV reader; standard library only
+  go.work                   not committed; see Repositories below
+
+icearp/disco-aws            one repository per plugin; builds disco-aws
+  ...                       generated collectors around a thin runtime; part 1 of Provider plugin code structure has the layout
+  gen/                      the collector generator; it reads AWS's API definitions
+  gen/hints/                declarative hints and the two deny-lists
+icearp/disco-azure          builds disco-azure
+icearp/disco-gcp            builds disco-gcp
+```
+
+**Repositories.** The core and each plugin have a repository of their own.
+
+- **The contract module.** The contract package stays in the core's repository as a Go module of its own, so a plugin depends on `github.com/icearp/disco/plugin` at a tagged version and never on the core. A change to the contract is therefore two steps: tag the contract module, then raise the version each plugin requires. By Go's module rules, a second major version of the contract would change that import path to end in `/v2`.
+- **The core's module** sits at the root of its repository.
+- **A plugin's repository** holds its own generator, hints and deny-lists. A hint is a declarative exception that the generator reads, used only where no general rule and no published provider metadata gives a fact. The two deny-lists name denied read operations: certain reads of secrets, and reads known to change the account. Part 5 of Provider plugin code structure has the rules. Nothing is shared between providers until a second provider shows what is common, apart from the `plugin` module.
+- **No recordings.** Nothing from the sandbox, the account per provider that a scheduled job scans live, is committed. Recorded responses would test little beyond the SDK's own decoding, and would cost a tool to rewrite them, stale files and sandbox data in a public repository. Part 7 of Provider plugin code structure has the tests.
+- **No `go.work` file is committed.** A developer who changes both modules makes one locally, and CI makes one when it tests a contract change that is not tagged yet. Go's module reference calls committing it "generally inadvisable" ([Go](https://go.dev/ref/mod#workspaces)). The quote was read second-hand on December 7, 2026.
+
+## Provider contract
+
+A provider is a separate executable that implements one Go interface and serves it over a transport: JSON Lines today. It imports only `plugin`, a standard-library-only module, plus its own SDK.
+
+Notes on the code below:
+
+- Field names mirror column IDs, so `Id` rather than Go's usual `ID`. Silence that lint rule once.
+- Candidate (not confirmed): the value of `MaxRecordBytes`, 16 MiB. It waits for measurements of real records; Open questions has the sandbox figures.
+
+```go
+package plugin
+
+type Provider interface {
+	Descriptor() Descriptor // static; needs no credentials
+	Open(ctx context.Context, opts map[string]string) (Session, error)
+
+	// Icons streams the icons the theme marks Embedded. A theme without any yields nothing.
+	Icons(ctx context.Context) iter.Seq2[IconData, error]
+
+	// ImportFocus reads one FOCUS export file, CSV or gzip CSV, and streams the resources it bills.
+	// It fails with ErrUnsupported unless Descriptor.FocusImport is set. Neither method needs credentials.
+	ImportFocus(ctx context.Context, path string) iter.Seq2[BilledResource, error]
+}
+
+// Serve runs the chosen transport on stdin and stdout until the core hangs up.
+// A plugin's main is one line: func main() { plugin.Serve(aws.New()) }
+func Serve(p Provider) error
+
+type Descriptor struct {
+	Key                 string      // "aws"; the plugin installs as disco-aws
+	ServiceProviderName string      // spelled as the provider's own FOCUS export spells it
+	ContractVersion     string      // "1.0": the contract this build speaks; the core requires the same major number
+	Options             []Option    // provider flags: profile, tenant, organization
+	Collectors          []Collector // the catalog: everything this build can collect
+	FocusImport         bool        // the provider publishes a FOCUS export this plugin can read
+	Transports          []string    // wire transports this build speaks; "jsonl" is always among them
+	Theme               Theme       // colors, shapes, group styles and an optional icon set
+}
+
+// Option is one provider flag on scan start.
+type Option struct {
+	Name     string // "profile" becomes --profile
+	Help     string
+	Identity bool // it selects the identity: repeating the flag runs one scan per value
+}
+
+type Collector struct {
+	CollectorId   string   // "aws.ec2.instance"
+	ApiService    string   // "ec2"
+	ServiceName   string   // the service title in the provider's API model
+	ResourceTypes []string // types whose completeness this collector vouches for
+	Replacement   map[string]string // per type, what shows a replacement: UniqueId | CreatedTime | None
+	Level         Level    // the scope it runs once in
+	Permissions   []string // read-only actions it calls
+	RunsAfter     []string // CollectorIds whose units must finish before this one's; the core orders the units
+
+	// Four lists of paths, in the grammar under Canonical form, each starting inside Properties.
+	Fields      []string // every path this collector can emit
+	Volatile    []string // paths left out of the content hash
+	SecretPaths []string // paths that always hold a secret
+	Ordered     []string // lists whose order is content; the core sorts every other list for the hash
+
+	SchemaHash string // fingerprint of the four lists and the reference rules
+}
+
+type Level string
+
+const (
+	PerSubAccount Level = "PerSubAccount"
+	PerRegion     Level = "PerRegion"
+)
+
+type Session interface {
+	Identity() Identity // who the SDK's default credential chain resolved to
+	Partitions(ctx context.Context) ([]Partition, error)
+	SubAccounts(ctx context.Context, p Partition) ([]SubAccount, error)
+	Regions(ctx context.Context, a SubAccount) ([]Region, error)
+	Collect(ctx context.Context, u Unit) iter.Seq2[Record, error]
+	Close() error
+}
+
+// Identity is stored with the scan. scan resume continues only under the same PrincipalId.
+type Identity struct {
+	PrincipalId  string            // the lasting principal: for an assumed role, the role and not the session
+	SubAccountId string            // where the credentials live; empty if the provider has no such notion
+	Attributes   map[string]string // provider detail, such as the tenant
+}
+
+type Partition struct {
+	PartitionId   string // "aws", "aws-cn", "aws-us-gov"; one fixed value where a provider has no partitions
+	PartitionName string
+}
+
+type SubAccount struct {
+	SubAccountId   string
+	SubAccountName string
+	SubAccountType string
+	PartitionId    string
+	BillingAccount BillingAccount // zero when the identity cannot see it
+}
+
+type BillingAccount struct {
+	BillingAccountId   string
+	BillingAccountName string
+	BillingAccountType string
+}
+
+type Region struct {
+	RegionId          string
+	RegionName        string
+	AvailabilityZones []string
+}
+
+type Unit struct {
+	CollectorId  string
+	PartitionId  string
+	SubAccountId string
+	RegionId     string // empty for collectors that are not regional
+}
+
+// Record is a Resource, a Quota or, last in a stream, a Complete.
+type Record interface{ record() }
+
+// Complete is the claim that a unit's listing was whole. The plugin's runtime yields it last,
+// and only when every list call returned its last page and no response said it was partial.
+// A stream that ends without it is not complete.
+type Complete struct{}
+
+type Resource struct {
+	ResourceId       string // the provider's fully qualified ID (ARN, ARM ID, full resource name), or a derived ID where it issues none
+	ResourceName     string
+	ResourceType     string // the provider's API-native type name
+	SubAccountId     string
+	RegionId         string
+	AvailabilityZone string
+	Tags             map[string]string
+	CreatedTime      string          // creation time as the provider reports it; decides a replacement only when UniqueId is empty
+	UniqueId         string          // the provider's own immutable ID, when it issues one
+	ParentResourceId string          // the parent's ResourceId when the collector lists this resource under a parent; else empty
+	ManagedBy        string          // empty for the account's own; "ServiceProvider" for a provider-owned item in use; "OtherAccount" for another customer's
+	OwnerAccountId   string          // the owning account, only when it is another account's 12-digit ID; the raw owner stays in Properties
+	OwnerAccountName string          // that account's name in the provider's list of known accounts; empty when it has none
+	KeepIfReferenced bool            // a provider-owned item no list filter vouches for: the core drops it at the end of a scan unless a stored reference points to it
+	Properties       json.RawMessage // the provider's own description, unredacted, lists as returned
+	Relationships    []Relationship  // the edges this description carries
+	Unread           []Unread        // calls that could not read this resource; nil when all could
+}
+
+// A Relationship belongs to the resource version it arrives with.
+type Relationship struct {
+	RelationshipType string // References only, for now; more descriptive types come later
+	PropertyPath     string // the property that holds the reference; a list step is [*], never an index
+	TargetResourceId string // fully qualified
+}
+
+// Unread is a call about one resource that was denied or found nothing. What it would have
+// returned is absent from the record, and the hash covers the list.
+type Unread struct {
+	Operation string // "GetBucketPolicy"
+	Code      string // AccessDenied | NotFound
+}
+
+type Quota struct {
+	QuotaId      string
+	QuotaName    string
+	ApiService   string
+	SubAccountId string
+	RegionId     string
+	QuotaLimit   float64  // not Limit, which SQL reserves; field names are column IDs
+	QuotaUsage   *float64 // nil when the provider does not report usage
+	QuotaUnit    string
+	Adjustable   bool
+}
+
+// BilledResource is one resource a FOCUS export bills. No cost column is read.
+type BilledResource struct {
+	ResourceId         string // canonical, as a collector would emit it
+	SubAccountId       string
+	ServiceName        string // the billing name
+	ServiceCategory    string
+	ServiceSubcategory string
+	BillingPeriodStart string // UTC ISO 8601
+}
+
+type IconData struct {
+	IconId string
+	Data   []byte // SVG or PNG; must match the icon's Sha256 in the theme
+}
+
+// MaxRecordBytes caps one record on every transport. 16 MiB is a candidate value, not confirmed.
+const MaxRecordBytes = 16 << 20
+
+// The closed set of errors. Each travels as the code in its comment, on a stream's end line.
+// Anything else travels as Internal, and context.Canceled as Canceled.
+var (
+	ErrAccessDenied       = errors.New("access denied")                 // AccessDenied
+	ErrNotEnabled         = errors.New("service or region not enabled") // NotEnabled
+	ErrUnsupported        = errors.New("not supported in this scope")   // Unsupported
+	ErrCredentialsExpired = errors.New("credentials expired")           // CredentialsExpired; stops the scan
+	ErrThrottled          = errors.New("throttled")                     // Throttled; the SDK's own retries ran out
+	ErrUnavailable        = errors.New("provider unavailable")          // Unavailable; a provider or network fault
+	ErrRecordTooLarge     = errors.New("record too large")              // RecordTooLarge; over MaxRecordBytes
+)
+```
+
+On the wire each line is one JSON object. The left column shows who writes it and is not part of the line.
+
+```text
+core    {"id":1,"op":"describe"}
+plugin  {"id":1,"descriptor":{"Key":"aws","ContractVersion":"1.0"}}
+core    {"id":2,"op":"open","options":{"profile":"prod"}}
+plugin  {"id":2,"identity":{"PrincipalId":"arn:aws:iam::123456789012:role/audit","SubAccountId":"123456789012"}}
+core    {"id":7,"op":"collect","unit":{"CollectorId":"aws.ec2.instance","PartitionId":"aws","SubAccountId":"123456789012","RegionId":"us-east-1"}}
+plugin  {"id":7,"resource":{"ResourceId":"arn:aws:ec2:us-east-1:123456789012:instance/i-0abc","ResourceType":"AWS::EC2::Instance"}}
+plugin  {"id":7,"end":true,"complete":true,"records":1}
+```
+
+- **One interface, any transport.** Provider authors implement `Provider` and call `plugin.Serve`. Tests run the same interface in-process, so the fake provider needs no executable.
+- **Named for what it provides.** The shared module is `plugin`. `plugin.Serve` is what the usual Go plugin library calls the same step ([go-plugin](https://pkg.go.dev/github.com/hashicorp/go-plugin)), and the Go blog asks for a name that tells clients what a package contains ([Go blog](https://go.dev/blog/package-names)). The standard library also has a package called `plugin`, which this design never imports.
+- **Complete means `end` with `complete`.** A unit's listing counts as complete only when its end line carries the claim. The plugin's runtime makes the claim, and the generator never emits it. It is made only when every list call returned its last page and no response said it was partial. The end line also carries the number of records sent, and the core fails the unit when it received a different number. A stream that ends any other way is not complete, and only a complete unit permits a `Deleted` change.
+- **A call about one resource never ends the listing.** The list call alone decides which resources exist. When a later call about one resource fails, its error is sorted one of three ways:
+  - Not configured: the member is simply absent, as when S3 answers `GetBucketCors` with an error for a bucket that has no CORS rules ([Boto3](https://boto3.readthedocs.io/guide/s3-example-configuring-buckets.html)).
+  - Denied, or the resource is gone: what the call would have returned is absent, the call is listed in the record's `Unread`, and the stream goes on.
+  - Anything else ends the stream.
+
+  The hash covers `Unread`, so a steady denial changes nothing, and losing or gaining access shows once, as `Modified`. A resource deleted between the two calls is listed as unread in this scan and is `Deleted` in the next. The core adds up the unread calls per unit, and `scan units` shows the count.
+- **What the claim cannot see.** A provider that leaves resources out of a list without saying so. Azure Resource Graph returns no results for what the identity may not read, and for a list of subscriptions it gives no sign that the result is partial ([Microsoft](https://learn.microsoft.com/azure/governance/resource-graph/overview)). A lost role would read as deletions. Not chosen: holding a large deletion until a second scan confirms it, because a lasting cause passes the second scan too, every real mass deletion would be reported a scan late, and no threshold fits both a small unit and a large one.
+- **Edges travel with their resource.** A resource record carries the relationships its description shows, already canonicalized to full ResourceIds. The core hashes and stores them with that version.
+- **Typed errors become outcomes.** They travel as an `error` code on the `end` line, and the engine turns the code into the unit's outcome. An error after some records arrived is `Partial`, and an unknown one is `Failed`. Scan and change semantics has the table of outcomes.
+- **The plugin declares order, the core applies it.** A plugin sends each list as the provider returned it and names, in `Ordered`, the lists whose order is content. The core sorts the rest for the hash, after redaction. Canonical form, under Scan and change semantics, has the rules.
+- **Requests are multiplexed by `id`.** One plugin process serves a whole scan, and the engine sets the concurrency.
+- **Stdout is protocol only.** Logs and SDK diagnostics go to stderr.
+- **Credentials stay native.** The plugin inherits the environment, so the SDK's default chain behaves as it does for the provider's own tools: `config.LoadDefaultConfig` for AWS, `azidentity.NewDefaultAzureCredential` for Azure and Application Default Credentials for Google Cloud. The core stores the resolved identity with each scan and never a credential.
+- **Secrets cross the pipe, not the disk.** Properties arrive unredacted over a local pipe between two processes of the same user. The core redacts them before hashing or writing.
+- **FOCUS import is an optional capability.** A plugin sets `FocusImport` only when its provider publishes a FOCUS export. It then parses that export and streams billed ResourceIds, already canonical, over the same wire. A provider with no official export leaves it unset.
+- **The catalog is cached at install.** The catalog is the descriptor's list of everything a plugin build can collect. Help, completion, the coverage report and the TUI pickers read the cached descriptor and start no plugin.
+- **The theme travels with the catalog.** The descriptor also carries the provider's diagram theme, with an icon manifest if it has icons, and a plugin that embeds them answers one more op, `icons`. Diagram export has the types.
+- **Contract version.** The core and each plugin are released separately, so the contract has a version of its own, and the core runs a plugin only when the major number matches. The contract version is two numbers, MAJOR.MINOR. A plugin reports the version it speaks in its first answer. The minor number tells the core which optional parts a plugin has.
+
+### Transports
+
+The wire is JSON Lines over stdio, and it sits behind a seam so that protobuf over gRPC can be added later as an optional second transport. Adding it would change no provider, no engine code and no default binary.
+
+**Why JSON Lines now.** Measured on December 2, 2026, with plugin and core as separate processes.
+
+| Measure | JSON Lines over stdio | protobuf over gRPC |
+| --- | --- | --- |
+| Added to a stripped binary that has an HTTPS client | Nothing | 3.5 MB with `grpcnotrace`, 5.7 MB without |
+| One million 4 KB records, plugin to core | 45 s, 75 CPU-seconds | 13 s, 22 CPU-seconds |
+| The same with the full parse that redaction needs | 73 s, 129 CPU-seconds | 44 s, 78 CPU-seconds |
+| One record on the wire | 4.0 KB | 3.5 KB |
+| Streaming, cancellation, flow control | This project must build and test them | Built in |
+| A slow reader on one stream | Every stream waits: there is one pipe | Only that stream waits |
+| Schema | The Go types in `plugin` | A `.proto` file, with generated code for other languages |
+| Reading the wire | Any text tool | Needs tooling |
+| Needs a socket | No | No: it ran over stdin and stdout at the same speed |
+
+JSON Lines keeps `plugin` standard-library-only and the binaries small, and anyone can read the wire. Most of each record is the provider's own JSON either way, so protobuf saves little space. gRPC's gains are CPU and ready-made streaming. The CPU gap is about 53 seconds per million records. Inferred: that is small beside provider API time. It stays an inference until scans are measured.
+
+The run used 2 shared CPUs, Go 1.24.7, grpc-go v1.80.0 and 8 concurrent streams. JSON used the standard library. gRPC used a hand-written protobuf codec, its best case. HashiCorp's go-plugin, the usual Go plugin stack, runs gRPC over a Unix socket or TCP port that the plugin announces on stdout ([go-plugin](https://github.com/hashicorp/go-plugin/blob/main/docs/internals.md)). That is its convention, not a need of gRPC.
+
+**The seam.** A transport carries the `Provider` interface and nothing else.
+
+```go
+// A Transport carries Provider across the plugin's stdin and stdout.
+type Transport interface {
+	Name() string                                            // "jsonl"
+	Serve(p Provider, rw io.ReadWriteCloser) error           // plugin side
+	Dial(rw io.ReadWriteCloser) (Provider, io.Closer, error) // core side: a Provider that forwards
+}
+
+// JSON Lines registers itself. Another transport registers when it is linked.
+func Register(t Transport)
+```
+
+- **The interface is the contract.** Every op is a method on `Provider` or `Session`. A transport carries those methods and adds none, so providers and the engine never name a wire. Icons and FOCUS import are two more streaming methods, both on the provider.
+- **Two call shapes.** A request with one response, or a request with a stream of records. The core calls and the plugin answers; a plugin never calls the core. Both shapes map one-to-one onto gRPC.
+- **Stdin and stdout, always.** Every transport speaks over the plugin's two pipes. So nothing listens, secrets still cross a pipe, and a plugin exits when its stdin closes. Shutdown has one order: the core closes stdin, the plugin exits, and only then does the core stop reading stdout. Closing both ends at once killed the PoC's gRPC plugin with SIGPIPE in one run of eight. Inferred: that PoC is the one of December 2, 2026, described under Adding gRPC later, the only gRPC PoC this doc records.
+- **JSON Lines is mandatory.** `describe` always travels over it, and `Descriptor.Transports` says what else a plugin build speaks. The core picks a transport both sides have and starts the plugin with `DISCO_TRANSPORT` set. A plugin asked for one it lacks exits with an error.
+- **One meaning on every transport.** Records arrive in order. A stream ends once, with the complete claim or with an error code from the closed set in `plugin`, and every end line carries the record count. Cancelling ends it at once on the core side, and late records are dropped. When the core stops reading, the plugin blocks. One cap on record size, `MaxRecordBytes`, applies everywhere. Candidate (not confirmed): its value, 16 MiB.
+- **Types that fit protobuf.** Messages use strings, booleans, doubles, 32-bit integers, bytes, nested messages, lists and string-to-string maps. There are no 64-bit integers and no untyped values. A union is one field of several on an envelope, as `resource` and `quota` are today. `Properties` stays opaque bytes, because protobuf's `Struct` stores every number as a double ([protobuf-go](https://github.com/protocolbuffers/protobuf-go/blob/v1.36.11/types/known/structpb/struct.pb.go)). A test walks the plugin module's types and fails on anything else.
+- **Names are forever.** A receiver ignores fields it does not know, and a field name is never reused with a new meaning.
+- **Time-outs measure the plugin.** With one pipe, a busy core makes every stream wait. `--unit-timeout` counts time the plugin is silent while the core is reading, not time the core spends catching up.
+
+**Adding gRPC later.** A PoC on December 2, 2026 ran one provider and one set of checks over both transports. Ordering, eight streams at once, cancellation, backpressure and exit on stdin close passed on each. The gRPC side was one file behind a build tag, and the default build linked none of it.
+
+1. Write `disco.proto` to mirror the plugin module's types. A test round-trips the golden JSON fixtures through protobuf.
+2. Add the transport as its own module behind a build tag, as a PostgreSQL store would be. Default binaries stay as they are.
+3. Map the error codes to gRPC status codes, and raise gRPC's 4 MB receive limit to `MaxRecordBytes` ([grpc-go](https://github.com/grpc/grpc-go/blob/v1.80.0/server.go)).
+4. Pass the transport conformance suite, then list `grpc` in `Transports`.
+
+Reasons to do it: third-party plugins that want generated stubs, or measured scans that spend a real share of their time on the wire.
+
+## Collection strategy and coverage
+
+This section says where a scan's data comes from, how each collector is generated, and how coverage is measured. Every resource collector is generated from the provider's SDK and API definitions, around a thin hand-written runtime per plugin. An exception to a general rule is a declarative hint, never code. Depth comes first, on IAM, EC2 and VPC, S3, RDS, Lambda and KMS. Generated collectors then cover the long tail, and coverage is a ratio the tool reports.
+
+Collection runs in numbered stages:
+
+1. **Scope.** Identity, partitions, Sub Accounts, Regions and zones.
+2. **Depth.** Per-service list and describe calls. The generator emits each collector, its catalog entry and its metadata from the provider's SDK and API definitions. No resource collector is written by hand. The one exception is the quota collector for Service Quotas: that one API covers every service, so the collector does not grow with coverage. What the definitions leave out comes from other published provider metadata or from a general rule, as the generation table below sets out.
+3. **Breadth.** Unused. For AWS, no provider index or uniform resource API is a scan source, and generated collectors cover the long tail, service by service. Scan sources, below, has the rule.
+
+| Service provider | Index or uniform resource API | Quota source | Coverage denominator |
+| --- | --- | --- | --- |
+| AWS | Resource Explorer and Cloud Control API. Neither is a scan source | Service Quotas | CloudFormation registry types, AWS API models |
+| Azure | Resource Graph. Whether the plugin scans from it is settled when the plugin starts | Quota API, per-provider usages | ARM provider metadata |
+| Google Cloud | Cloud Asset Inventory. Whether the plugin scans from it is settled when the plugin starts | Cloud Quotas API | Cloud Asset Inventory asset types |
+
+Not verified: the API names in this table are from memory. Confirm each against current provider documentation before committing to it.
+
+**Scan sources.** For the AWS plugin, a scan calls each service's own API directly, and only generation may depend on a few shared APIs. That rules out, as a scan source for AWS, Cloud Control, Resource Explorer and every other aggregating index. Generated collectors cover the AWS long tail instead, in build step 8. So the Breadth stage above is unused, and so is change rule 7, the rule for sources that lag: it required absence in two consecutive complete units before `Deleted`.
+
+The rule is for AWS only, because each provider's plugin may have its own rules. The scan source of each other plugin is settled when that plugin starts, and the Breadth stage and rule 7 stay unused until a plugin needs them. The cost: a plugin that scans from an index would need rule 7 back in the core, which changes the change rules after a release. Not designed: the schema such a plugin would publish for change rule 8.
+
+**Generation is the rule.** Each plugin is generated from its provider's SDK and API definitions, so coverage grows by regenerating and not by writing collectors. The one hand-written part is a thin runtime per plugin: session and identity, discovery of partitions, Sub Accounts and Regions, and the mapping from SDK errors to outcomes. It does not grow with coverage. Where a general rule cannot do the job, the exception is a declarative hint the generator reads, one line of data such as `Bucket = Name` for S3. Hints are reviewed, `coverage` counts them, and none is code. The kinds expected are listed under Expected hints, below the generation table.
+
+For AWS, the generation table says where each fact a collector needs comes from. The two main inputs are AWS's published API models ([AWS](https://aws.amazon.com/blogs/aws/introducing-aws-api-models-and-publicly-available-resources-for-aws-api-definitions)) and its Service Reference files ([AWS](https://docs.aws.amazon.com/service-authorization/latest/reference/service-reference.html)). In the State column, Checked means the source exists and was measured on December 2, 2026. Unproven means the rule is a proposal that the generator spike has to prove. A measurement carries its date.
+
+The generator spike is a throwaway Python prototype in `poc/generator-spike/` of the handoff folder. It writes one plan per resource type, and a plan is the whole of what is known about one type, as data. Its write-up is `docs/research/generator-spike.md`.
+
+Some rows are too long for a table cell. Their rules follow the table, each under the row's name.
+
+| A collector needs | Generated from | State |
+| --- | --- | --- |
+| Calls, pagination, record shapes | AWS's API models, the ones its SDKs are built from | Checked |
+| Which calls read a type | The list and read handler permissions in the type's CloudFormation schema | Measured on December 4, 2026 in the generator spike: the 190 CloudFormation types of the six services give 188 plans. 166 are planned with no miss and none with a miss. 1 is a known gap, because its parent is in a service outside the scan. 20 are contained parts that are not recorded. 1 is the same resource as another type and is not recorded. So 167 plans list a type and have a scope: the 166 and the known gap. 166 run in a scan, because the known gap's parent type is never listed. Measured on December 12, 2026 in the spike's plans file: 188 plans, 167 with a scope and 21 parts |
+| Read-only and control-plane filter | Action properties in the Service Reference: `IsWrite`, `IsPermissionManagement`, `IsDataPlane` | Published; some actions are not yet classified |
+| Permissions | The Service Reference's mapping from SDK operations to IAM actions. The generated policy also keeps the action of a call that is set aside as the same resource | Published; not yet for every service. Proven for the spike's plans, with one exception. Measured on December 3, 2026: 439 list and read calls ran under the generated policy, and the only refusal was the one built in on purpose. The exception, measured on December 4, 2026: `GetResourcePolicy` on a Lambda function is refused without `lambda:GetPolicy`, an action that is not the call's own name. The Service Reference does not say so; the type's CloudFormation read handler names both actions. Not checked: whether another planned call needs such an action |
+| ResourceId | The item's ARN field, when it is named `Arn`, after the type or after what the list call lists. Else the ARN built from the Service Reference format that matches the type. Else a derived ID under the parent; see Resource identity under Data model | Measured on December 4, 2026: 177 distinct ResourceIds in one sandbox run, none shared between two types |
+| Parent and child key | The parent comes from the IAM Service Reference, else from a name rule. The key comes from the type's CloudFormation primary identifier. The rules are below the table | By December 4, 2026, 25 of 27 child types had run against a real resource |
+| Describe calls fed by a list call | Required input names matched to list output names, with a declarative hint where the names differ. Further rules, below the table, keep a read on the right resource | Measured on December 4, 2026: no type of the six services is planned with a miss, and 1 is a known gap. Not every plan has run against a real resource |
+| Errors of calls about one resource | A name rule: the code contains `NoSuch`, `NotFound` or similar. Context tells not configured from gone, because a resource listed a moment ago is not gone. A hint where a code misleads. The API models cannot be the source: measured on December 3, 2026, they declare errors for 180 of the 529 read operations, none for EC2 and none for S3's 24 GetBucket calls | Measured on December 3, 2026: the name rule recognises 46 of 49 cases of an identifier that does not exist, and `AccessDeniedException` can mean a configuration is absent. No hint is written yet. Not measured: which codes go where, and how many hints that takes |
+| ResourceType | The CloudFormation type name the plan starts from, so nothing is matched. Two types that are one AWS resource take one name, after the list call's noun | No measurement is recorded for this rule |
+| Tags | Shape and name: a member with the shape of tags whose name starts with `tag`. A tag path through a read call wins over one through the list call. The name is part of the rule because the shape alone is wrong for 6 of the 131 plans with a tags path: environment variables and an encryption context have the same shape | Proven on the spike's fixtures in the sandbox account on December 3, 2026: for all 11 types with a tagged fixture, the path held the tags. Measured on December 5, 2026: the name part of the rule changed those 6 plans and no other, and 129 plans have a tags path. Measured in the sandbox that day: an S3 access point's path held its tag, where the path found by shape alone held its endpoint names. Not proven against a real resource: the new path of an IPAM pool, an application status check and an RDS integration |
+| Secret paths | The models' `sensitive` trait, with the secret scanner behind it. The model's marks are followed in all places, and no hint adds or clears one | Checked: 55 shapes in the six models. Measured on December 4, 2026: a made-up value in a Lambda function's environment appeared only at paths the model marks sensitive |
+| Relationships | Property values that are full ResourceIds, plus members named like an ARN placeholder in the Service Reference, canonicalized by the plugin | Proven on the fixtures on December 3, 2026: of 16 references between collected fixtures, 14 are a whole value equal to the target's identifier and 2 sit inside a longer value |
+| Volatile paths | No published source. The sandbox job scans an unchanged account twice and records what differs. A value that changes only when another resource changes takes a `volatile` hint | Unproven, and the job is not built. Measured: a role's `RoleLastUsed` changes on its own (December 3, 2026), and 5 untouched resources showed as modified between two scans (December 4, 2026). One hint is in use, for the `RevisionId` of `AWS::Lambda::ResourcePolicy`: with it, the saved policy of an alias compares as unchanged after the alias moved, and as modified without it |
+| List order | The core sorts every list for the hash. The lists whose order is kept are named by hand in the collector's `Ordered` | No list is named yet |
+| Unique ID and creation time | A unique-ID member found by name, with a hint where the name rule fails. Creation-time members found by name and type, with a hint for one that is not stable | Partly proven. Measured on December 3, 2026: 54 of 167 planned types have a creation time. Measured on December 4, 2026: a replacement was seen by unique ID and by creation time, and was not seen for a type that has neither |
+| Ownership | The item's owner field compared with the scanned account, hints, and a community list of known AWS accounts. The rules are below the table | Measured on December 4, 2026: restricted to the account's own, the snapshot list returned 0 items in under a second, where it had returned 96,324 in 59 seconds |
+| Global or regional scope | The SDK's endpoint data: the Go SDK's `endpoints.json`, at the SDK version that `go.mod` pins. A hint corrects it where it is wrong for a type | Right for IAM. Wrong for S3, measured on December 3, 2026: `ListBuckets` returned the same buckets in both Regions. So buckets are listed for each Region with the BucketRegion filter, by a hint. Checked in the sandbox on December 6, 2026: the filter works when the call is sent to the Region it names, and AWS refuses it otherwise. Measured at 03:24 UTC on December 7, 2026: the us-east-1 scan listed the 2 fixture buckets and the us-west-2 scan listed none |
+| FOCUS ServiceName and categories | ServiceName is the service title in the API model until a FOCUS import supplies the billing name. The categories come only from an import | Not measured: how closely the service titles match the billing ServiceName in a real FOCUS export |
+| Calls left out | The Service Reference's write and data-plane flags, and two reviewed deny-lists. The rules are below the table | Both deny-lists are empty for the six services. Measured on December 12, 2026: a scan of the sandbox made 207 calls, and CloudTrail logged 227 read-only events for it and no other event |
+
+**Parent and child key.** A child type is listed once per parent resource, so its plan needs the parent type and the fields that tell one child from another.
+
+- **Parent.** Where the IAM Service Reference names planned types for a list call, as the resources the call acts on, only those can be the parent. Otherwise the parent is the type whose listed items supply a list input.
+- **Why the Service Reference comes first.** A parent picked by name can be wrong, and the plan still has no miss. The plans for a Lambda web function's endpoints and revisions took the function's name from `AWS::Lambda::Function`, and both list calls answered `ResourceNotFoundException` in the sandbox. Measured on December 5, 2026 in the sandbox: with the Service Reference asked first, both calls answer for a real web function.
+- **Key.** The key is the fields of the CloudFormation primary identifier that do not name the parent, checked against the inputs of AWS's delete call. An identifier that the delete call takes and the listed item returns joins the key.
+
+**Describe calls fed by a list call.** A plan with no miss can still read the wrong resource, so these rules apply on top of the name matching.
+
+1. **A type with several resources per parent.** Where a read's required inputs name only the parent, the read also takes each optional input that a field of the item supplies, or failing that the item's ARN in place of the parent's name. Whether an input accepts an ARN is read from its pattern in the API model alone, and a hint covers an input whose pattern does not say so. Measured on December 4, 2026: without this rule 6 of 120 planned reads took nothing from the listed item, and in a sandbox run 3 types got another resource's answer, such as the configuration of `$LATEST` on the record of a numbered Lambda version. With the rule, 4 plans changed and the same run read the right resource for each of the 3 types. Checked the same day: none of the 120 reads names a resource other than its own. 35 take the resource's whole ID, 58 were tested on saved scan records, and 27 were judged only by their input names against the type's ARN format.
+2. **A value must fit the input's pattern.** A read is not made when a value it would pass does not fit, as a whole, the pattern the API model gives for that input. Not chosen: a pattern that matches somewhere in the value, because it let through a call that AWS refused for `$LATEST.PUBLISHED`. Measured on December 5, 2026: a sandbox run made no call that AWS refused for validation. The rule stopped the one call that AWS refused on every function. Replayed on 34 saved runs, the rule stops 43 reads that AWS refused and none that AWS answered.
+3. **A call comes from the API model of the resource it is about.** API models that share an IAM prefix can share an operation name. A read comes from the model that holds the type's list call, and a child is listed with the call of its parent's model. Without this rule a web function's tags and resource policy were asked for with the `lambda` model's calls, which AWS refused. Measured on December 5, 2026 in the sandbox: both calls answer for a real web function.
+
+**Ownership.** The rule says which listed items the scanned account owns, and which of the others are recorded.
+
+- The item's `OwnerId` is compared with the scanned account.
+- A hint restricts the three list calls that return a public catalogue to the account's own resources.
+- Where an item has no owner field, a hint per type says that the account part of its ARN names the owner.
+- A provider-owned item is recorded only when it is in use, and is then marked `ServiceProvider`.
+  - A hinted list filter is taken to mean that the list returns only what is in use. Measured at 23:39 UTC on December 6, 2026: IAM's `OnlyAttached` filter also returns an AWS-managed policy that is used only as a permissions boundary. Measured in the full fixture run of 03:24 UTC on December 7, 2026: 21 AWS-managed policies were kept and marked.
+  - Where no list filter says that a provider-owned item is in use, it is kept only when a recorded resource refers to it. A reference counts only as a whole value, so an identifier inside a longer string, such as a policy document, does not keep a provider-owned item. Measured in the same run: of 36 references the fixture template declares, 29 are whole values in the record, 6 sit inside a longer value and 1 is not in the record.
+  - The cost: a reference that disco misses drops an item that is in use.
+- An item of another customer's account is marked `OtherAccount`.
+- An owner that the list of known AWS accounts marks as AWS's own is the provider, and any other 12-digit owner is another account. An owner value that is not an account ID also means the provider; see Resource identity under Data model. The list is kept by volunteers, and the AWS source map says what it holds.
+- The owner's ID goes into `OwnerAccountId` when it is another 12-digit account, and the list's name for it into `OwnerAccountName`.
+
+**Calls left out.** These keep a call out of a scan.
+
+- **The Service Reference flags.** They filter out write and data-plane actions.
+- **A reviewed deny-list of secret reads**, `gen/hints/deny-secret-reads.json`. It holds two classes of operation only. The first is an operation that mints a new secret on each call: its checksum would differ on every scan, so it carries no signal, and the call leaves a live credential behind. The second is an operation whose answer is a stored secret's value, where another planned call already shows that the secret changed: the scan role would need a grant that redaction does not limit, for no added signal. Every other read is called. Its secret paths are redacted to a marker that holds a short checksum of the secret, so a changed secret shows as a change.
+- **A reviewed deny-list of reads that write**, `gen/hints/deny-reads-that-write.json`. It names the read operations known to change the account, which the Service Reference flags miss. An entry may name a service-linked role; the call is then made only when that role already exists.
+
+Both lists are empty for the six services. Part 5 of Provider plugin code structure has the measurement for the list of secret reads. The CloudTrail check in the table is the measurement for the list of reads that write. Its limits: one account and one Region, management events only, and a read that writes only in some state of the account would not show. Not checked: services beyond the six, where the second class of secret reads gets its first entries.
+
+**Expected hints.** There is no limit on the number of hints. A hint is used only when required, which means that no general rule and no published provider metadata gives the fact. The AWS source map records one stated exception to that rule. The table lists the kinds expected.
+
+- In the generator spike, 55 hints of 21 kinds are in use for the 190 CloudFormation types of the six services. The spike's file is `poc/generator-spike/hints.json` in the handoff folder.
+- Each hint is tested by removing it and generating again. Measured on December 12, 2026 with the spike's `check_hints.py`: each of the 55 changes a plan.
+- Two more kinds, `list_call` and `parent`, are defined and have no hint in use.
+- The last two rows of the table are kinds named elsewhere in this doc. No hint of either is written yet.
+- The kind names may change when the generator is rewritten in Go.
+- The two deny-lists, and the theme hints under Diagram export, are separate sets.
+
+| Kind | What it tells the generator | In use | Example |
+| --- | --- | --- | --- |
+| `field_for` | A call input or an ARN placeholder goes by another name in the list output. Keyed by service, or by type where one type differs | 15 | S3's `Bucket` is `Name` |
+| `iam_resource` | The type's resource name in the IAM Service Reference, where the names do not match. It selects the type's ARN format and tells which calls act on the type | 8 | `AWS::EC2::EIP` uses `elastic-ip` |
+| `belongs_to` | The parent of a type that has no ARN, where no rule finds it | 5 | `AWS::EC2::VPCGatewayAttachment` belongs to `AWS::EC2::InternetGateway` |
+| `child_key` | The fields that identify a child under its parent, where the API does not return the fields of the CloudFormation primary identifier | 4 | `AWS::EC2::ClientVpnRoute`: `DestinationCidr` and `TargetSubnet` |
+| `list_input_value` | A fixed input to the list call. It keeps a public catalogue to the account's own resources, or supplies a filter the call requires. A hint may hold several sets of values, and the list call is then made once per set | 4 | `AWS::EC2::Snapshot`: `OwnerIds` is `self` |
+| `resource_id_field` | Which output field holds the ARN, where no naming rule finds it | 2 | `AWS::IAM::VirtualMFADevice`: `SerialNumber` |
+| `items_path` | Where the items are in the list output, where they are nested | 1 | `AWS::EC2::Instance`: `Reservations`, then `Instances` |
+| `list_call` | Which call lists the type, where the rules leave none or several | Defined, none in use | None |
+| `parent` | Which type supplies a list input, where neither the IAM Service Reference nor the name rule finds exactly one | Defined, none in use | None |
+| `parent_field` | Which field of a child holds its parent's ID, where it is not named after the parent | 1 | `AWS::EC2::SecurityGroupVpcAssociation`: `GroupId` |
+| `unique_id_field` | Which field holds the provider's immutable ID, where the name rule does not find it | 1 | `AWS::RDS::DBInstance`: `DbiResourceId` |
+| `unstable_creation_time` | A creation time that can change, so it is not used to detect a replacement | 1 | `AWS::S3::Bucket` |
+| `not_saved` | A path in a call's output that is never saved | 2 | `Code.Location` from `lambda:GetFunction`, the time-limited link to the function's code, and `Content.Location` from `lambda:GetLayerVersion`, the layer version's download link |
+| `list_input_from_call` | A list input taken from another list call of the same service, for a thing CloudFormation has no type for | 1 | A layer's name from `ListLayers` |
+| `same_resource_as` | A type that is the same provider resource as another type, read through another call, and is therefore not recorded. No published metadata says so | 1 | AWS::Lambda::Permission is AWS::Lambda::ResourcePolicy |
+| `more_parents` | Parent types of a child beyond those the IAM Service Reference lists for the call. AWS says it only in prose. Not chosen: the input's pattern as the source, because it is unreliable | 1 | AWS::Lambda::ResourcePolicy is also a child of AWS::Lambda::Version and AWS::Lambda::Alias |
+| `volatile` | A path left out of the content hash because its value changes when another resource changes, which a scan of an unchanged account cannot show | 1 | RevisionId of AWS::Lambda::ResourcePolicy |
+| `item_is_parent` | A listed item that is the parent itself, listed among its own children, and is therefore not recorded as a child. No published metadata says so, and two rules tried in its place were wrong | 1 | The item of AWS::Lambda::Version whose Version is $LATEST is the function |
+| `accepts_arn` | An input of a read takes the resource's ARN, where the API model gives the input no pattern that says so | 2 | imageIdentifier of GetMicrovmImage, measured on December 5, 2026. Identifier of GetNetworkConnector, measured with a real network connector at 03:24 UTC on December 7, 2026: the read answered when given the ARN |
+| `owner_in_arn` | The listed item has no owner field, and the account part of its own ARN names the owner. It is a hint per type, not a general rule | 1 | AWS::IAM::ManagedPolicy: an AWS-managed policy has aws there |
+| `call_region` | A type that is asked once per Sub Account, in one fixed Region whose endpoint answers for it. A child is asked where its parent is asked, by a rule | 1 | AWS::S3::MultiRegionAccessPoint: us-west-2 |
+| `only_items_with` | A listed item is a resource of the account only when it carries this field, where no list filter separates the account's items from a public catalogue. Not proven: the sandbox has no custom engine version of its own; see Open questions | 1 | AWS::RDS::CustomDBEngineVersion: DBEngineVersionArn |
+| `list_input_from_scan_unit` | A list input that takes a fact of the scan unit: its Region, Account or Partition | 1 | AWS::S3::Bucket: BucketRegion is the unit's Region |
+| `Ordered` entry | A list whose order is content, so the core does not sort it for the hash | None written yet | S3's CORS rules; a Lambda container's `Command` and `EntryPoint` |
+| Error meaning | Which error code of a call about one resource means not configured, denied or gone, where neither the API model nor the name rule says | None written yet. Not measured: the number needed | `AccessDeniedException` from `lambda:GetFunctionScalingConfig` can mean the configuration is absent |
+
+**What the API models carry.** AWS's models for the six services ([GitHub](https://github.com/aws/api-models-aws)) hold 1,527 operations, of which 529 are named List, Describe, Get, Search, BatchGet or Lookup. 278 of those need no input. These three figures are those of the models' commit of December 2, 2026, measured on December 3, 2026 with `smithy_stats.py` in the handoff folder. For the other 251, matching each required input name against the outputs of calls already reachable links 159 and fails for 92, measured by the same script on the same day. S3 accounts for 45 of the failures: its list call returns the bucket as `Name` and every other call asks for `Bucket`. A shared name does not prove a shared meaning, so 159 is an upper bound. Only Lambda's models mark IAM actions or resource identifiers. Read-only operations are marked in Lambda's models and, for 8 operations, in RDS's; measured on December 11, 2026 on the Go SDK's copy of the models at the tag release-2026-12-09. For everything else those facts have to come from the Service Reference.
+
+**What the CloudFormation schemas carry.** A public mirror of 1,830 CloudFormation resource schemas ([terraform-provider-awscc](https://github.com/hashicorp/terraform-provider-awscc), snapshot of November 24, 2026) shows a primary identifier in every one and a list handler in 1,751, of which 442 declare extra input for the list call. The schema format also carries each handler's permissions, the tag property and the read-only properties ([AWS](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html)). Only 28 schemas carry relationship annotations, too few to build on. The CDK service-spec database reads the same annotations and adds a relationship file of its own: measured on December 3, 2026, it holds relationships on 362 types and 867 type-to-type links. The AWS source map, at the end of this section, lists it as a cross-check for the Relationships rule.
+
+Azure and Google Cloud get the same table when their plugins start. From memory, not checked: their SDKs are also generated from published definitions, Azure's REST API specifications and Google's API definitions. Part 8 of Provider plugin code structure says where each provider publishes its definitions.
+
+The rest of this section is how coverage is reported and checked.
+
+- **Coverage is a command.** `coverage` reports resource types with an authoritative collector over types in the denominator, per provider, beside outcome rates from the last scan. It also counts the declarative hints in use and the calls the two deny-lists leave out. A scheduled job diffs upstream API models, regenerates the collectors and reports the new types.
+- **Billing is a second oracle, where the provider has one.** A plugin whose provider publishes a FOCUS export can import it. `import focus` hands the file to that plugin, which returns only the billed ResourceIds with their service and Sub Account. `coverage --billed` then lists billed resources the inventory lacks. No cost figures are stored.
+- **Billed IDs need canonical form.** An export and an API can spell the same resource differently, so the plugin canonicalizes billed IDs as it reads them.
+- **Indexes lag.** No index is a scan source for AWS, so change rule 7 is unused. Every version records the collector that produced it.
+- **Relationships** belong to versions. The plugin emits each resource's edges with it: any property value that is a full ResourceId, and values at the reference paths the generator derives, canonicalized to full ResourceIds. The core stores them with that version and never rewrites them. The sandbox job proposes further reference paths by matching values against known IDs. The extraction rules are proven on the generator spike's fixtures; the generation table has the figures.
+
+### AWS source map
+
+No single source lists every AWS service and resource type (searched for on December 3, 2026), so the generator joins several. This section records what each public source holds and what disco uses it for, and it sets the rules for the list of known AWS accounts.
+
+Figures in the table were measured on December 3, 2026 unless a row gives another date. In the Use column, "Candidate (not confirmed)" marks a proposed use that is not decided, and "Cross-check" marks a source that the generator's output is scored against.
+
+| Source | Holds | Use |
+| --- | --- | --- |
+| [AWS API models](https://github.com/aws/api-models-aws) | Services, operations, pagination and record shapes: 455 services and 20,761 operations. Resource shapes in 139 services (824 shapes); 436 carry an ARN template and 161 are marked as CloudFormation resources | Main input |
+| [IAM Service Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/service-reference.html) | Actions with their write and data-plane flags, resource types with ARN formats, and the IAM actions behind each SDK operation. The live files hold 472 services, 23,704 actions and 2,492 resource types; 76 services define none and 364 carry the operation mapping | Main input |
+| [CloudFormation registry schemas](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html), read through Cloud Control | Type names, primary identifiers, list and read handlers with their permissions, and tag properties. 1,830 schemas in a public mirror; 1,751 have a list handler and 442 of those need extra input. The live registry in us-east-1 lists 2,176 types: 1,651 fully mutable, 183 immutable and 342 non-provisionable. The first two total 1,834, four more than the mirror | Coverage denominator. Not a scan source: a scan of AWS calls each service's own API directly |
+| [Known AWS accounts](https://github.com/fwdcloudsec/known_aws_accounts), a list kept by volunteers | Who owns an AWS account: 539 account IDs in 250 entries at commit `0fb0065`, the generator spike's pin since December 11, 2026. Each entry has a name and most have a source URL. 13 entries with 213 IDs are marked as AWS's own, and 248 entries are not switched off. Apache-2.0 | Input for one fact: whether the account that owns an item is AWS's own, and the owner's name. See "The list of known AWS accounts" below |
+| [Resource Explorer](https://docs.aws.amazon.com/resource-explorer/latest/userguide/supported-resource-types.html) | A search index over an account's resources. `ListSupportedResourceTypes` returns its types, named by ARN shape: 701 types in 185 services. 672 match an IAM resource type, 541 by name and 662 by ARN format | Not used. Not a scan source: a scan of AWS calls each service's own API directly |
+| [CDK service-spec database](https://github.com/cdklabs/awscdk-service-spec) | The registry schemas merged with ARN templates, relationships, metrics and events. 1,975 types, with an ARN template on 1,100 and a relationship on 362 | Cross-check only, for ARN formats and for the Relationships rule. See "The CDK database against the hints" below |
+| [Capabilities by Region](https://aws.amazon.com/blogs/storage/building-automated-aws-regional-availability-checks-with-amazon-s3) | Availability per Region for 1,145 products and features, 19,881 API operations in 435 SDK services and 2,204 CloudFormation types, as S3 datasets refreshed daily. 37 Regions, none in China. All 435 service names equal a botocore service ID. No ARNs. Reading them needs AWS credentials | Candidate (not confirmed), beside the SSM parameters: skip scan units for services a Region does not have. Settled when the plugin runtime is built |
+| [SSM public parameters](https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-public-parameters-global-infrastructure.html) | Regions, zones and endpoints, and the Regions each service runs in: 408 services, 39 Regions with two in China, and 9,418 service-Region pairs. 53 of the service names match no SDK service. No resources | Candidate (not confirmed), beside Capabilities by Region: skip scan units for services a Region does not have. Settled when the plugin runtime is built |
+| [AWS CLI v2 completion models](https://github.com/aws/aws-cli) | A list call and an identifier path for 1,425 resources in 344 services. Built by name matching that its own source calls best-effort | Cross-check for the rule that feeds describe calls from list calls |
+| [Cloud Custodian](https://github.com/cloud-custodian/cloud-custodian) | 426 resource types kept by hand: a list call for 404, a CloudFormation type for 273 and an ARN type for 257 | Cross-check: an answer key for the generator spike |
+| [iam-dataset](https://github.com/iann0036/iam-dataset) and [iam-data](https://www.npmjs.com/package/@cloud-copilot/iam-data) | Community copies of the IAM reference. Their December 2 releases hold 465 services and 2,441 resource types, 7 and 51 fewer than the live files. iam-dataset adds 19,514 mappings from SDK methods to IAM actions | Cross-check for the Service Reference |
+| [Terraform AWS provider names file](https://github.com/hashicorp/terraform-provider-aws/blob/main/names/data/names_data.hcl) | 382 services under their SDK, ARN, CLI and endpoint names | Cross-check for service names |
+| [AWS Config](https://github.com/awslabs/aws-config-resource-schema) | 533 recordable types in its API model, 513 of them CloudFormation type names, and property schemas for 472 | Not used: it lacks 1,461 CloudFormation types |
+| [CloudFormation IaC generator](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/generate-IaC.html) | A scan of one account and Region that also lists related resources. It covers only Cloud Control's types, stops at 100,000 resources and leaves out what the caller cannot read, without failing | Not used: no type beyond Cloud Control's |
+| [botocore](https://github.com/boto/botocore) | The API models in an older format: 455 services and 20,730 operations, with no resource, ARN, IAM or CloudFormation data. Its endpoint file has no entry for 136 of the services in the `aws` partition | Not used: the API models hold more |
+| [boto3 resource models](https://github.com/boto/boto3) | 80 resources in 9 services, last extended in July 2017 | Not used |
+| [aws-arn](https://github.com/gabrielsoltz/aws-arn) | 488 ARN formats in 156 services, each tied to a CloudFormation type and a Terraform type. GPL-3.0; last commit March 1, 2026 | Not used: GPL-3.0 beside disco's MIT, and nine months old |
+
+**The gap is the join.** AWS names resources two ways, and the ResourceType rule has to cross between them: by ARN shape in the IAM reference and Resource Explorer, by type name in CloudFormation, Cloud Control and Config. The CDK database's ARN templates are the largest bridge found in AWS's own sources: 1,073 of the 1,100 equal an ARN format in the IAM reference once variable names are normalised, and they reach 1,089 of its 2,441 resource types. That leaves 1,352 IAM resource types and 902 CloudFormation types with no published link. Not checked against the live files: these join figures use the December 2 community copy of the IAM reference.
+
+**Where the bridge comes from.** The CDK build copies the ARN templates from an S3 bucket on weekdays, with AWS credentials, and its repository is the only public copy found. Its relationship file arrived on October 16, 2025 and was last updated on February 2, 2026.
+
+**Live checks.** The table's figures for the [Service Reference files](https://servicereference.us-east-1.amazonaws.com/) come from a download on December 3, 2026, and those for the SSM parameters, the Capabilities datasets, Resource Explorer's type list and the CloudFormation registry from reads in us-east-1 the same day. Capabilities adds to the SSM parameters and to the SDK endpoint table of botocore 1.44.18: 60 of its 435 SDK services are in neither, and in 295 of its 9,456 service-Region pairs some operations are unavailable. It has no China or ISO Region, so both sources stay candidates. Not tested: which is right where Capabilities, the SSM parameters and the endpoint table disagree on a service and Region. 274 pairs are in Capabilities only and 411 in SSM only.
+
+**The CDK database against the hints.** A hint is one line of declarative data for a fact that no general rule and no published metadata gives the generator. The CDK database is a cross-check only, and the hints whose value it holds stay. That is a stated exception to the rule that a hint is used only when no published metadata gives the fact. The reasons: each hint is one line, only CDK's own build publishes the ARN templates, and one template of 56 differs from the Service Reference.
+
+Measured on December 7, 2026, offline (`scripts/cdk_vs_hints.py` in the handoff folder), on version 0.1.239 of the npm package [`@aws-cdk/aws-service-spec`](https://www.npmjs.com/package/@aws-cdk/aws-service-spec), the version pinned on December 3, 2026, against the 54 hints of the generator spike. The spike is a throwaway Python prototype in `poc/generator-spike/` of the handoff folder, written up in `docs/research/generator-spike.md`.
+
+- The database holds the value of 8 of the 54 hints: 7 of the 8 `iam_resource` hints and 1 of the 5 `belongs_to` hints.
+- It answers none of the 15 `field_for` hints, because it names the parts of an ARN as the IAM Service Reference does.
+- It answers none of the 25 hints about an API call or its answer, because it holds no API data.
+- The other 6 hints name a parent type or an IAM resource that it does not give.
+- It does not fill the one known gap, a type whose parent is in a service outside the scan.
+- Of the 58 ResourceIds the spike builds from an ARN format of the Service Reference, the database's template has the same ARN for 55, has no template for 2, and differs for 1: for `AWS::EC2::Snapshot` it puts the account in the ARN where the Service Reference leaves it empty. Not tested: which of the two is right.
+- It has a template for none of the 21 types the spike found no ARN for.
+- Not measured: whether a general rule built on the database would be right for the types that need no hint, beyond the ARN comparison above.
+
+**The list of known AWS accounts.** The AWS plugin takes one fact from this list: whether the account that owns an item is AWS's own, and what the owner is called. The fact sets `ManagedBy`, the column with three values: empty, `ServiceProvider` and `OtherAccount`, the last for an item that another customer's account owns.
+
+What the list holds:
+
+- At commit `0fb0065`, the spike's pin since December 11, 2026: 539 account IDs in 250 entries, 537 of them in the 248 entries that are read. 13 entries with 213 IDs carry the list's mark for an account of AWS itself.
+- Measured on December 9, 2026, offline, on [`accounts.yaml`](https://github.com/fwdcloudsec/known_aws_accounts/blob/226d4f276a8269436ae2b53b5276c99063ea9ff3/accounts.yaml) at the commit of November 10, 2026, which was the head of the repository on the day of the measurement and is the pin before that one: no ID is under two names. The marked entries are accounts a customer must name in a policy, such as those of CloudTrail, GuardDuty, Redshift and load balancer logs. None of the 13 marked entries of that commit names one of the six services of the spike (IAM, EC2 and VPC, S3, RDS, Lambda and KMS). 2 entries are switched off, which the list's readme calls deprecated.
+- The mark was not clean at that commit. The entry "Praetorian Chariot" carried it and cited that vendor's own documentation, and the entry "AWS Log Delivery Service" did not carry it and is one of the two switched off. The list also lacked the account that owns AWS's public FPGA images. Two faults were fixed upstream on December 10, 2026: [pull request 94](https://github.com/fwdcloudsec/known_aws_accounts/pull/94) removes the vendor's mark ([issue 92](https://github.com/fwdcloudsec/known_aws_accounts/issues/92)), and [pull request 95](https://github.com/fwdcloudsec/known_aws_accounts/pull/95) adds the FPGA image account ([issue 93](https://github.com/fwdcloudsec/known_aws_accounts/issues/93)), with [AWS's FPGA development kit](https://github.com/aws/aws-fpga/blob/e023d3b325a1c2215f30a16d7865322daa820929/hdk/docs/AWS_CLI_FPGA_Commands.md) as the source.
+- In the fixture run of 03:24 UTC on December 7, 2026, six account IDs other than the scanned account appear: four on network interfaces, as the requester or as the owner of an address or an instance, and two inside role trust policies. The list holds none of the six. Inferred, not verified: the four on network interfaces are accounts AWS runs; they sit on the interfaces of a transit gateway attachment and of a Client VPN endpoint, and on one plain interface. One web search for each of the four IDs on December 9, 2026 found no page that names it. None of the six is the owner of a recorded item, so no record's mark changes.
+
+The rules for the mark and the owner's name:
+
+- **The mark.** Every entry that is not switched off is read. An owner the list marks as AWS's own gives `ServiceProvider`, for every type. A vendor's account from the list stays `OtherAccount`.
+- **The list is the only source of the mark.** The field `OwnerAlias` that EC2 returns on some items does not change it. Measured on December 9, 2026: AWS reports the alias `amazon` on a snapshot whose owner the list names Canonical. So an item owned by an AWS account that the list lacks is `OtherAccount` with no name until the list holds that account, as AWS's 40 public FPGA images were before pull request 95.
+- **Two owner fields.** The record gets two fields and the store two columns. `OwnerAccountId` holds the owning account only when it is another account's 12-digit ID; it is empty for the account's own items and for an owner that is not an account ID, such as `AWS`. `OwnerAccountName` holds the list's name for that account.
+- **The looked-up name shows everywhere.** Every command, the TUI and every export fill `OwnerAccountName` by one lookup, made when the resource is shown: the `SubAccountName` of the owning account when disco has scanned it, even when the list has a name; else the list's name; else empty. An owner that is neither listed nor scanned shows its ID and no name. Accepted cost: two exports of one stored scan can differ when an account was scanned or renamed in between.
+- **A newer list is not a change.** When a newer list changes the mark or the name of an unchanged resource, the next scan updates the row in place and records no change.
+- **Packaging.** The plugin carries the list as one table for the provider, embedded beside the per-service plans. The pin moves at each plugin release, and the diff of the table is not reviewed. The list is taken as it is: disco carries no corrections.
+- **The contract version does not move for the two owner fields.** Nothing is released, and the version counts released contracts: it starts at the first release.
+- **The scanned account's name.** On AWS, `SubAccountName` is the name the Account Management API returns for the scanned account (`account:GetAccountInformation`), one call per scan. When the call is refused the name stays empty, the error code is kept with the scan, and the scan goes on. Measured on December 9, 2026 in two accounts: that call returned a name in both, `iam list-account-aliases` returned an alias in one, and `organizations describe-account` was refused in both. Read on December 10, 2026: version 193 of AWS's `ReadOnlyAccess` policy, edited on December 9, 2026, lists the action ([AWS](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/ReadOnlyAccess.html)).
+
+What the rules cost, inferred: an account AWS runs that the list lacks is marked `OtherAccount` and no hint can correct it; a wrong mark in the list becomes a wrong `ServiceProvider`; and with no review of the diff, a wrong entry is found only by the list's maintainers or by a reader. Also inferred: when the owner of an item really changes, the owner's value in `Properties` changes with it, so the change is recorded as `Modified` in the usual way.
+
+**Reading by ID what another record names.** Where a hint keeps a list call to the account's own items, an item that another record names is read by its ID. All measurements below are of December 9, 2026 unless dated.
+
+- **Why.** Counted offline: 38 planned types name an owner. The list calls of two, snapshots and FPGA images, could return a publisher's items, and a hint restricts both to the account's own. Inferred for the other 36: another account owns an item only when it shares the item with the scanned account. So under the plans without this rule, no item could be owned by a listed account. A real case is the snapshot of a public machine image that a volume was restored from: the image accounts of Canonical, Red Hat and AWS Marketplace are in the list, and the owner of such a snapshot is the publisher's account (measured).
+- **A general rule, with no hint.** The API model shows that the list call takes a list of the type's IDs, and a record names an item when it holds the ID as the whole value of a property with the ID field's own name. The rule fits two types, snapshots and FPGA images.
+- **Not chosen: listing everything and keeping what is related.** It stays the rule for small lists. Measured on December 3 and 4, 2026 in one Region: the snapshot list returned 96,324 items in 59 seconds.
+- **Not chosen: a filter on the ID.** A filter on the snapshot ID returned the one snapshot and tolerated a made-up ID, in 0.8 seconds, but a filter's name is not in the API model, so it would need a hint.
+- **One ID per call.** A call that held a readable ID and a made-up one failed whole, with `InvalidSnapshotID.Malformed`. A deleted snapshot's ID fails a whole call that also holds a readable ID. The spike's runner does not ask for an empty `SnapshotId`, and has a test for that.
+- **Not found is not an error.** The scan stays complete, the record that names the ID keeps it, no record is stored for the item, and the scan counts such IDs. A denied or throttled read stays an error. The reason: EC2 gives one code, `InvalidSnapshot.NotFound`, for a deleted snapshot and for a snapshot the caller may not see, so disco cannot tell the two apart. All 31 snapshots tried that public Marketplace images name answered that code.
+- **Not found is sorted like any other read's error.** The runtime's one error-sorting function decides it, by the code's name, with a hint for each exception. There is no list of codes per operation.
+- **`InvalidSnapshotID.Malformed` stays an error.** An ID that AWS issued always passes, so the code cannot come from an ID that a record names. Measured with 749 read-only calls: EC2 checks more than the shape of a snapshot ID. Only 8 and 17 characters pass, a 17-character ID must start with 0, and about half of those pass (158 of 317 tried); the answer was the same in two Regions. Not known: what the check computes.
+- **A read by ID that nothing can trigger is kept and reported.** The generator lists such a plan as idle and does not stop. That is the plan for FPGA images: no EC2 plan returns a record that names one.
+
+**What the spike observed.** The spike follows the rules above and tests the read by ID on made-up records. It also does the lookup of a scanned account's name, which belongs to the core in the product: its runner saves the account's name with each scan, and a small reader shows the owner's name for each record. Following the list for the mark and the name changed no generated plan, and neither did the move of the pin. Measured against AWS on December 9, 2026, in us-east-1 of the sandbox account:
+
+- **A publisher's snapshot.** With one volume made from the snapshot of Canonical's newest public Ubuntu 24.04 image, a scan of the volume and snapshot plans listed the volume, listed no snapshot of the account's own, found the one snapshot the volume names, and read it by ID in 0.8 seconds. The record is marked `OtherAccount`, `OwnerAccountId` is the snapshot's owner, and `OwnerAccountName` is Canonical. The scan made five EC2 calls, all read-only and all answered.
+- **A snapshot of an account marked as AWS's own.** It came back marked `ServiceProvider` with the list's name for the owner, EKS ECR Repositories. Asked for all 213 accounts the list marks as AWS's own, EC2 showed 2,039 snapshots, all of that one account, and no FPGA image.
+- **A public FPGA image, on a made-up record.** With a made-up record that names a real public image, the read by ID returned the image, marked `OtherAccount` with no name under the pin of that day. Under the pin of December 11, 2026 the saved record comes out as `ServiceProvider` with the list's name, AWS FPGA public images. That is the owner rule applied offline to the saved record, not a new scan.
+- **Items shared by another customer's account.** A second test account shared a new snapshot and a new, empty prefix list with the sandbox. The snapshot, named by a sandbox volume, was read by ID and marked `OtherAccount`, with the second account as `OwnerAccountId` and an empty `OwnerAccountName`. The prefix list came back from the plain list call and was dropped while nothing in the sandbox used it; once a security group rule named it, it was kept and marked the same way. So both ways an item of another customer's account can reach a record have been seen live.
+- **The scanned account's name as the owner's name.** The second account was scanned with no plan, which made two calls about the account itself and read no resource. With it scanned, the stored records of the shared snapshot and the shared prefix list show its own name as the owner's; without it they show none.
+- **Tested on made-up records only:** a scanned account's name winning over a name in the list, because no account used in the tests is in the list.
+
+**Not checked.** The 201 registry types absent from the CDK database were not named. The resource tables in Steampipe, CloudQuery and aws-nuke were not examined.
+
+## Provider plugin code structure
+
+This section describes how the code of one provider plugin is organised: its repository layout, its generator, the line between generated and hand-written code, its tests, and what plugins may share. Paths and examples are those of the AWS plugin, `icearp/disco-aws`.
+
+**The parts of this section.**
+
+1. Part 1: the module and package layout of one plugin.
+2. Part 2: the generator's stages: pinned inputs, the plan as the form in between, and the Go code it emits.
+3. Part 3: the interface between generated collectors and the runtime: paging, sorting errors, building IDs, finding edges, the unread list.
+4. Part 4: generated files: what is committed, how a regeneration is reviewed, and what the diff of a model update looks like.
+5. Part 5: hints and deny-lists: the file format, and the test that every hint changes a plan.
+6. Part 6: parents and children: the order in which their scan units run, and what a child may claim as complete.
+7. Part 7: a plugin's tests: golden plans, golden code, tests on made-up data and a live sandbox scan.
+8. Part 8: what the Azure and Google Cloud plugins share with the AWS one. Each plugin has a repository of its own, so shared code other than the `plugin` module has no home yet.
+
+**Terms.** `plugin` is the shared Go module that defines the records and the wire protocol. The catalog is everything a plugin's build can collect (`Descriptor.Collectors`), and a collector is one entry of it. A scan unit (`plugin.Unit`) is one collector in one partition, one Sub Account and, for a regional collector, one Region. The complete claim (`plugin.Complete`) says that a unit's listing was whole. A hint is one line of data that the generator reads where no general rule and no published provider metadata gives a fact. The two deny-lists name the calls that are left out: secret reads, and reads that change the account.
+
+**What the rest of this doc fixes about a plugin's code.** Each rule is stated in the section named beside it.
+
+| Rule | Stated in |
+| --- | --- |
+| A plugin is one Go module in a repository of its own, such as `icearp/disco-aws`, and builds one executable, `disco-aws` | System shape |
+| It imports only `plugin` and its provider's SDK, and its `main` is one line: `plugin.Serve(aws.New())` | Provider contract |
+| Every resource collector, its catalog entry and its metadata are generated. No resource collector is written by hand. The one exception is the quota collector for Service Quotas (rule 4 at the end of part 3) | Decisions; Collection strategy and coverage |
+| The hand-written runtime holds the session and identity, the discovery of partitions, Sub Accounts and Regions, and the mapping from SDK errors to outcomes. It does not grow with coverage | Collection strategy and coverage |
+| The runtime makes the complete claim. Generated code never does | Provider contract |
+| A plugin's generator is in `gen/` of its repository, and its hints and two deny-lists are in `gen/hints/`. No sandbox responses are recorded or committed | System shape |
+| An exception to a general rule is a declarative hint, never code | Decisions |
+| A plugin keeps only the SDK operations it calls, so nothing in it may switch off the linker's pruning | Binary size |
+| Generator output is tested as golden files per snapshot of the provider's API definitions. A plugin is tested against a live scan of the sandbox, on a schedule and before each release | Testing |
+
+**Design decisions the parts build on.**
+
+- **Generated Go code and plans at run time, split by kind.** The generator emits a call stub, one Go function per SDK operation in use, so the linker still sees every SDK call. The plans ship as data, and a hand-written plan engine in the plugin's runtime runs them.
+- **From an SDK response to `Properties`.** Generated writers, one per response shape, write the answer under the API model's member names. Nothing uses reflection at run time.
+- **The shape of `Properties`.** The listed item's members are on top. Each read's answer sits under a member named after its operation, for example `Properties.GetBucketPolicy.Policy`. Nothing is merged or renamed.
+- **Where the plan lives.** The plan format and its engine are per provider for now, in the AWS plugin's repository. Azure and Google Cloud may show what is common, and nothing is shared before then.
+- **Packages.** One Go package of generated code per API service.
+- **Children in a scan.** A child type is its own scan unit. It runs after the units of its parent types, and it is `Complete` only if every parent unit was `Complete`.
+- **The derived ID's code.** A derived ID is the ResourceId that disco builds under a parent where the provider issues none. Its encoder lives in `plugin`, so the core and every plugin build the same string. Product code has no decoder, because `ParentResourceId` and `Properties` already hold the parts. Tests have one.
+- **The generator's language.** Go. The generator spike, a throwaway Python prototype in `poc/generator-spike/` of the handoff folder, is the reference for the rules. The hint kinds may be renamed in the Go rewrite.
+
+**What the generator spike shows.** The spike writes one plan per resource type. Measured on December 5, 2026: 188 plans for the 190 CloudFormation types of the six AWS services in scope (IAM, EC2 and VPC, S3, RDS, Lambda and KMS). A plan is data, and the spike runs it through the AWS command line. So the spike proves the rules and no code structure. Each part of a plan is something a plugin's code has to do.
+
+| Part of a plan | What a plugin's code does with it |
+| --- | --- |
+| The list call, its fixed inputs and where its items are | Lists the type once per scan unit, or once per parent resource, and follows every page |
+| The reads, each with inputs bound to the listed item, to a parent or to the ResourceId | Makes one call per resource, lists a denied one as unread, and leaves out a call whose value cannot fit |
+| The ResourceId rule: a field, an ARN format or a derived ID | Builds the ResourceId and, for a child, the ParentResourceId |
+| The parent types and the key fields | Runs a child after its parents and hands it their listed items |
+| The paths of the tags, the unique ID, the creation time and the owner | Fills `Tags`, `UniqueId`, `CreatedTime`, `ManagedBy`, `OwnerAccountId` and `OwnerAccountName` |
+| The sensitive, volatile and never-saved paths | Fills the catalog's `SecretPaths` and `Volatile`, and drops what is never saved |
+| The IAM action of each call, and the scope | Fills the catalog's `Permissions` and `Level` |
+
+### Part 1: the module and package layout of one plugin
+
+This part gives the layout of a plugin's repository and its import rules. The names of single files may still change when the code is written.
+
+```text
+icearp/disco-aws              one Go module, github.com/icearp/disco-aws; builds disco-aws
+  main.go                     func main() { plugin.Serve(aws.New()) }
+  aws/                        hand-written runtime: the Provider and its Session
+    provider.go               New, Descriptor, Open, Icons, ImportFocus
+    session.go                identity, partitions, Sub Accounts, Regions, SDK clients, Collect
+    errors.go                 SDK errors to the contract's error codes and to Unread
+  internal/plan/              hand-written: the plan format as Go types, and its decoder
+  internal/engine/            hand-written: runs one plan for one scan unit
+  internal/services/          generated; never edited by hand
+    services.go               the list of service packages, and the catalog
+    ec2/                      one package per API service
+      calls.go                one stub per SDK operation in use
+      shapes.go               one writer per response shape
+      plans.json              this service's plans, embedded in the executable
+      register.go             the table from operation name to stub
+    iam/ kms/ lambda/ ...     the same four files each
+  gen/                        the generator, in Go
+    inputs.lock               each input with its version and SHA-256
+    hints/                    the hints and the two deny-lists
+    testdata/                 golden plans; see part 7
+```
+
+- **One module holds the plugin and its generator.** The generator writes plans with the Go types of `internal/plan`, and the engine reads them with the same types, so the two cannot drift. The executable links only what `main` imports, so no generator code reaches `disco-aws`. The generator may import third-party libraries. Cost: what the generator depends on is listed in the plugin's `go.mod` and passes the same vulnerability and licence checks.
+- **Three kinds of code, apart by folder.** Hand-written runtime in `aws/`, `internal/plan/` and `internal/engine/`. Generated code in `internal/services/`. The generator in `gen/`. Part 4 says how CI proves that nobody edited a generated file.
+- **Who imports what.** `aws/` imports `plugin`, the SDK, the engine and `internal/services`. The engine imports `plugin` and `internal/plan`, and no SDK package. A generated service package imports the SDK's package for its service and the engine's types. `gen/` imports `internal/plan`. Nothing imports `gen/`.
+- **Pruning.** The linker drops code that nothing calls, which is how a plugin keeps only the SDK operations it calls. Nothing linked into the executable may import `text/template` or switch off that pruning; Binary size has the rule. That binds `aws/`, the engine and the generated code. It does not bind `gen/`, which is never linked in.
+- **Package names.** The runtime's package is `aws`, because the plugin's `main` calls `aws.New()`. The SDK has a package of that name too, and the runtime imports the SDK's one under another name. Each generated package takes the name of its API service and imports the SDK's package of the same name under an alias.
+- **How many service packages.** Measured on December 7, 2026 in the spike's plans: the 167 plans that list a type call 262 operations in 10 API services, because the six namespaces span several APIs. The ten are `ec2`, `iam`, `kms`, `lambda`, `lambda-core`, `lambda-microvms`, `lambda-web`, `rds`, `s3` and `s3control`. Three plans call two API services each, so a plan belongs to the package of its list call and may name a stub of another package.
+- **Plans as files.** One `plans.json` per service, embedded with `go:embed` and decoded when the service is first used. Measured on December 7, 2026: the spike's 188 plans are 251 KB as one indented file. Not chosen: plans as Go literals. The compiler would check them, but the generator's golden files and the shipped plans would then be two forms of one thing. The accepted cost: a malformed plan is found by a test when it is decoded, and not by the compiler.
+- **Inputs with a version upstream.** The API models and the SDK. `inputs.lock` names each with that version and its SHA-256, and the generator fetches it when it runs.
+- **Inputs with no version upstream.** The IAM Service Reference files, the CloudFormation schemas and the type list. No copy of them is committed. `inputs.lock` records each file's URL, fetch date and SHA-256, and the copies live in a private store that CI reads. The committed plans are facts derived from them.
+  - The reason: AWS's terms neither clearly allow nor clearly forbid copies in a public repository. Read second-hand on December 12, 2026. Neither the page of the Service Reference ([AWS](https://docs.aws.amazon.com/service-authorization/latest/reference/service-reference.html)) nor the page of the CloudFormation schemas ([AWS](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/resource-type-schemas.html)) states a licence for the files. The AWS Site Terms, last updated June 4, 2025, say that site content "may not be reproduced, duplicated, copied, sold, resold" and name "any commercial purpose without express written consent or license of AWS" ([AWS](https://aws.amazon.com/terms/)). The AWS Intellectual Property License, last updated October 27, 2025, allows copying AWS Content "solely in connection with your permitted use of the Services" ([AWS](https://aws.amazon.com/legal/aws-ip-license-terms/)). Not read: the AWS Customer Agreement, which defines AWS Content.
+  - The accepted costs: someone without access to the store can run the generator on today's files only, and sees a difference. A pull request from a fork cannot run the regeneration check.
+  - Not designed: the store.
+- **The endpoint file is one more input.** The generator reads the Go SDK's endpoints.json at the SDK version that `go.mod` pins, because it is where a service is marked global or regional. Rule 5 at the end of part 3 has the measurement.
+- **Nothing from the sandbox is committed.** The repository holds no recorded sandbox responses. A live sandbox scan tests the plugin instead; part 7 has the reason.
+- **Models that match the SDK.** A stub names Go identifiers of the SDK, so the generator must read the models that SDK release was built from. The generator therefore takes the models from the SDK version that `go.mod` pins. Measured on December 10, 2026: the Go SDK's repository holds the Smithy models, the API models the SDK is built from, in codegen/sdk-codegen/aws-models/. There are 457 files at the tag release-2026-12-09, and all ten API services of the spike's plans are among them, S3 Control as s3-control.json. Inferred from the order of the commits: a module's release tag points at a commit that follows the model update and the regeneration, so the model at that commit is the one the module was built from. The spike reads botocore's copy of the models instead. Measured on December 3, 2026: the two hold the same operations for the six services, except four legacy S3 operations that only botocore keeps.
+
+### Part 2: the generator's stages
+
+```mermaid
+flowchart TB
+  models["API models<br/>calls, pages, shapes"]
+  reference["Service Reference<br/>actions, ARN formats"]
+  cfn["CloudFormation<br/>types, handlers, keys"]
+  hints["Hints, deny-lists<br/>what no file says"]
+  endpoints["endpoints.json of the Go SDK<br/>global or regional"]
+  plan["Stage: plan<br/>the generation rules give one plan per resource type"]
+  plans["Plans, as data<br/>the golden files of the generator tests"]
+  emit["Stage: emit<br/>Go code for the calls the plans name, and the catalog"]
+  plansjson["plans.json<br/>embedded, per service"]
+  calls["calls.go<br/>a stub per operation"]
+  shapes["shapes.go<br/>a writer per shape"]
+  register["register.go<br/>operation name to stub, per service"]
+  services["services.go<br/>the catalog"]
+  exe["disco-aws<br/>built with the hand-written runtime"]
+  models --> plan
+  reference --> plan
+  cfn --> plan
+  hints --> plan
+  endpoints --> plan
+  plan --> plans
+  plans --> emit
+  models -- "response shapes" --> emit
+  emit --> plansjson
+  emit --> calls
+  emit --> shapes
+  emit --> register
+  emit --> services
+  plansjson --> exe
+  calls --> exe
+  shapes --> exe
+  register --> exe
+  services --> exe
+```
+
+*Generator stages: 5 inputs, 2 stages, 5 kinds of generated file. Plans sit between the published AWS files and the generated Go code. Not shown: the lock file that pins the inputs, and the generator's report.*
+
+The generator runs in two stages, plan and emit, with the plans between them as data. The diagram shows its inputs, the two stages and the kinds of generated file. The file names in the diagram are Candidate (not confirmed). A run has four steps.
+
+1. **Verify the inputs.** The generator reads `inputs.lock` and stops when a file's hash differs. A model update therefore always shows as a change to the lock.
+2. **Plan.** It applies the rules of the generation table (under Collection strategy and coverage) and the hints, and writes one plan per resource type. A known gap and a contained part are written into the plan with the reason. The generator stops with an error in three cases: a hint is used by no plan, a hint does not apply, or a type is planned with a miss. The spike's `generate.py` stops in the first two cases and only reports the third. One case does not stop it. Some plans read by ID a resource that another record names, as a snapshot that a volume names. Such a plan that no planned type can trigger is kept and listed as idle. In the spike the hints give 188 plans; part 5 has the count of hints.
+3. **Emit.** From the plans and the API models it writes, per API service, the plans file, one stub per operation that a plan calls, one writer per shape those operations return, and one reader per input shape that a plan fills. It also writes the catalog: one `plugin.Collector` per recorded plan.
+4. **Format.** Every Go file passes through `go/format`. The same inputs give the same bytes: keys are sorted and no file carries a date. The build that follows is the check that every SDK identifier a stub names exists.
+
+**The plan.** A plan is the whole of what is known about one resource type, as data.
+
+| Part of a plan | Holds |
+| --- | --- |
+| List | The operation, where its items are, and one binding per input |
+| Reads | Each operation about one resource, with one binding per input, its IAM action, and the paths never saved |
+| ResourceId | One rule of three: a member of the item, an ARN format with a binding per part, or a derived ID under a parent with its key fields |
+| Facts | The paths of the tags, the unique ID and the creation time; where the owner is; the volatile paths; the scope and the call Region |
+| Standing | Recorded, a contained part, the same resource as another type, or a known gap |
+
+Only a recorded plan yields records. A contained part is not recorded as a resource of its own. A type that is the same provider resource as another type is not recorded either. The spike has one known gap: a type whose parent is in a service outside the scan.
+
+A binding says where an input's value comes from. The spike's plans use eleven kinds, counted on December 7, 2026:
+
+- a field of the listed item;
+- a field of a parent's item;
+- the resource's ID;
+- the scanned account;
+- an earlier read's answer;
+- a fixed value;
+- one of several parent types;
+- each value of an enumeration (for a read, only the values named like an answer member that the listed item lacks);
+- each set of a hint;
+- another list call;
+- a fact of the scan unit.
+
+**The catalog comes from the plans.** For each recorded plan the generator fills a `plugin.Collector`.
+
+| Field | Filled from |
+| --- | --- |
+| `CollectorId` | `aws`, the API service and the type's own name in lower case, as in `aws.ec2.flowlog` |
+| `Permissions` | The IAM actions of the plan's calls |
+| `Level` | The plan's scope |
+| `Replacement` | Whether the plan has a unique ID, a creation time or neither |
+| `Volatile` and `SecretPaths` | The plan's paths |
+| `Fields` | The paths of the item's shape, and of each read's answer under its operation's name |
+
+Not designed: where `Fields` stops in a shape that contains itself.
+
+**Why two stages.** A plan can be read, compared and tested without building Go code. The test that every hint changes a plan needs only the plan stage. A change in AWS's models shows first as a change in the plans, which is where a reviewer can judge it.
+
+### Part 3: the interface between generated collectors and the runtime
+
+This part says where the line runs between the generated stubs and writers and the hand-written plan engine. The rule: generated code knows the SDK and knows nothing about resources. The engine knows resources and knows nothing about the SDK. The two meet in a value tree, the form in which a stub hands an API answer to the engine.
+
+```go
+package engine
+
+// Value is one API answer as a tree: map[string]Value, []Value, string, bool,
+// int64, float64 or nil. Members carry the API model's names.
+type Value = any
+
+// Call is a generated stub for one SDK operation. It makes one request and
+// returns one page. next is empty on the last page.
+type Call func(ctx context.Context, in map[string]Value, token string) (out Value, next string, err error)
+
+// Outcome is how the error of a call about one resource is sorted.
+type Outcome int
+
+const (
+	NotConfigured Outcome = iota // the member is absent; nothing is noted
+	Denied                       // listed in Unread as AccessDenied
+	Gone                         // listed in Unread as NotFound
+	Fatal                        // ends the stream with one of the contract's errors
+)
+
+// Env is what the runtime hands the engine for one scan unit.
+type Env struct {
+	Unit     plugin.Unit
+	Calls    func(service, operation string) Call // stubs bound to this unit's Region
+	Classify func(operation string, err error) (Outcome, error)
+	Parents  func(resourceType string) (items []Value, complete bool) // what an earlier unit listed
+}
+
+// Run lists one resource type in one scan unit and yields its records.
+// It yields plugin.Complete last, and only when every list call returned its last page.
+func Run(ctx context.Context, p *plan.Plan, env Env) iter.Seq2[plugin.Record, error]
+```
+
+| Job | Generated code | Hand-written runtime |
+| --- | --- | --- |
+| One API request | The stub fills the SDK's typed input from named values, calls the client, and returns the answer as a value tree with the token of the next page | None |
+| Paging | The stub says whether a page follows, from the paging data in the API model | The engine asks until the last page |
+| Finding the items | None | The engine walks the plan's items path, and leaves out the items a hint excludes |
+| ResourceId and ParentResourceId | None | The engine, by the plan's rule. A derived ID is built by the encoder in `plugin` |
+| Reads of one resource | The stubs | The engine binds each input, and puts each answer under a member named after its operation |
+| Sorting an error | None | One function in `aws/errors.go`, for every call |
+| `Unread` | None | The engine adds the call and its code, and goes on |
+| Tags, `UniqueId`, `CreatedTime`, `ManagedBy`, `OwnerAccountId`, `OwnerAccountName` | None | The engine reads the plan's paths, and looks the owner's account up in the provider's table of known accounts |
+| Relationships | None | The engine walks the finished tree |
+| Paths never saved | None | The engine removes them before the record is built |
+| The complete claim | Never | The engine, when every list call returned its last page |
+
+- **A stub sets only the inputs a plan fills.** The generator knows them all, so a stub has one typed assignment per input and nothing is set by reflection. A value of the wrong kind is a generator fault, and the unit ends with `Internal`.
+- **Writers build a tree, not text.** The engine reads fields of an answer before it is encoded: for the ResourceId, the tags, the next call's inputs and the edges. So a writer returns a value tree, and the engine encodes `Properties` once.
+- **A nil member is left out, and an empty list stays an empty list.** So an AWS record never holds a null. Tested on December 12, 2026 with `poc/go-sdk-probe` in the handoff folder, a throwaway Go program that runs on made-up answers, with version 1.49.1 of the AWS SDK for Go. In each of the five protocols the six services use, an empty list arrives as an empty list and an absent one as nil. One list was tried per protocol, in KMS, Lambda, EC2, IAM and S3. In the two JSON protocols a member that is null arrives as nil, like an absent one, for text and for a list, and empty text arrives as set.
+- **Values that JSON has no type for.** A timestamp becomes a string in RFC 3339 form, in UTC. A blob becomes base64 text. A 64-bit integer stays a number.
+- **Errors.** A stub returns the SDK's error untouched. For a list call every error is fatal, and `Classify` turns it into one of the contract's errors. For a call about one resource, `Classify` sorts the error three ways, as the contract sets out: not configured, denied or gone, and anything else, which ends the stream. Denied and gone are kept apart for the code in `Unread`. Not measured: which error codes go where. Open questions has the task. The generation table's name rule takes a code that contains `NoSuch`, `NotFound` or similar to mean that the identifier does not exist. Measured on December 3, 2026: it recognised 46 of 49 cases of an identifier that does not exist.
+- **Relationships.** The engine emits a `References` edge for every string in the tree that is a full ResourceId. It also emits one for every value at a reference path of the plan, after it fills that value into the target type's ARN format. Every edge is `References` for now. Types that say more, or that imply a direction, are added later. Until then no AWS edge has the type `AttachedTo` or `Contains`. Measured on December 10, 2026: the best rule without hints sorted 57 of 71 hand-labelled references correctly, so a rule alone does not give those types.
+- **Children.** When a unit ends, the session keeps the fields of its items that child plans bind, and each item's ResourceId, until the scan ends. A child unit reads them through `Parents`. A child makes no complete claim unless every parent unit was complete. When a parent unit was not complete, the child still lists under the parents it was given.
+- **One unit, one goroutine.** The core sets how many units run at once. Inside a unit the engine makes its calls one after another, for now, and yields a record as soon as its reads are done. Memory then holds one page, plus what is kept for children. Not measured: how slow one call at a time is for a type with many reads per resource, such as an S3 bucket. It is measured when the default concurrency is picked.
+
+**Rules beyond the engine.** The rules below settle points that the interface above does not cover: in the catalog, the core, the runtime and the generator. Other parts of this section refer to them by number.
+
+1. **The catalog names what runs first, and the core orders the units.** A child unit runs after the units of its parent types, and the core expands units from the catalog. So each catalog entry lists the collectors whose units must finish first, and the core orders the units. When a user scans only a child type, the core adds its parents. The same field orders a read by ID of what another record names: it runs after the units that can name it. The field's name in the contract is `RunsAfter`.
+2. **The core applies the in-use rule.** A provider-owned item is recorded only when it is in use. Where no list filter says that it is, it is kept only when a recorded resource refers to it. That is known only when the other units have finished, and the contract gives a plugin no step at the end of a scan. So the plugin marks such a record as kept only if referenced, and at the end of the scan the core drops each marked record that no stored reference points to. The spike applies the rule after its whole run. The mark's name in the contract is `KeepIfReferenced`. Not designed: how a dropped record shows in the scan's counts.
+3. **`ResourceName` and `AvailabilityZone` are filled by two general rules.** Both are fields of `plugin.Resource`, and the generation table has no rule for either. The spike applies both rules.
+   - **`ResourceName`** is the listed item's member `Name`, else the member named after the type with `Name` added, else the member named after the list call's noun with `Name` added, else the value of the `Name` tag, else empty. The rule has no step for members that end in `Identifier`; such a step would name 7 RDS types.
+   - Measured on December 12, 2026 on the 167 plans of the spike that list a type: 29 plans name from a member, 106 from the tag and 32 from nothing. Measured on December 10, 2026: 83 of the 106 are EC2 types.
+   - **`AvailabilityZone`** follows FOCUS 1.5, where the column is one text value and must be null when a charge is not specific to a zone. The engine collects the values of the item's text members, and lists of text, whose names end in `AvailabilityZone` or `AvailabilityZones` and that are not inside a list of items. Exactly one distinct value fills the field. None or several leave it empty, and the zones stay readable in `Properties`.
+   - Measured on December 10, 2026: 24 of the 167 types hold zone data. 13 hold one text member outside a list, 6 hold a list of zones outside a list of items, and 5 hold only zones inside lists of items. Measured on December 12, 2026: 19 plans have a zone member the rule reads. Not checked: what RDS means by `SnapshotAvailabilityZone`, which the rule also reads.
+   - Measured on December 12, 2026 on the spike's saved sandbox records (`measure_name_zone_records.py` in the handoff folder), each resource counted once. Names: 365 of 368 resources of the 19 types named from a member got a name. 9 of 385 resources of the 34 types named from the tag got one, because few sandbox resources carry a `Name` tag. 191 resources of 30 types have no source. Zones: 7 types with a zone member returned a resource. Network interfaces, subnets, volumes and DB instances got one zone on every resource (60 in all). Snapshots and the two Client VPN types got none on any (67 in all). No resource had several zones.
+4. **Quotas come from one hand-written collector.** No plan yields a `plugin.Quota`, and Service Quotas is the source of quotas. So the runtime has one hand-written collector for it. It is the single exception to the rule that no resource collector is written by hand, because that one API covers every service and so does not grow with coverage. Not checked: where a quota's usage figure comes from.
+5. **Global or regional comes from the Go SDK's endpoint file.** The generator reads whether a service is global or regional from the Go SDK's endpoints.json, at the SDK version that `go.mod` pins. The spike reads it from botocore's endpoint file.
+   - Measured on December 10, 2026 at the tag release-2026-12-09: the file marks IAM with isRegionalized false and the partition endpoint aws-global, and it gives the spike's answer for all six services.
+   - Not chosen: the Smithy models, because they have no such field. Guessing it from their endpoint rules was right for the 10 models in scope and wrong for 7 of 28 models by one reading of the rules and 8 by another, among them Shield, WAF, Health and Network Manager.
+   - Still needed: the hint that sends Multi-Region Access Point calls to us-west-2, which no source states.
+   - Not checked: whether the SDK plans to drop the file, which is in an older format.
+   - Inferred: the file is keyed by endpoint prefix, and one of the ten models, lambda-microvms, declares none, so its signing name would be the key.
+
+### Part 4: generated files
+
+This part says which generated files are committed, how CI proves that they are untouched, and how an update of AWS's API models is reviewed. A plan is the data the generator writes for one resource type: how the type is listed, read and identified. The generator spike is a throwaway Python prototype of the generator, in `poc/generator-spike/` of the handoff folder.
+
+- **Everything generated is committed.** That is the four files of each service package (`calls.go`, `shapes.go`, `plans.json` and `register.go`), `services.go` and the generator's report. A build from a tag then needs no generator run and no network, and a reviewer sees every change as a diff. Cost: large diffs. Measured on December 7, 2026: the spike's plans are 251 KB. Not measured: the size of the generated Go code.
+- **A header marks each generated Go file.** The first line is `// Code generated by disco-aws/gen. DO NOT EDIT.`, the form Go's tools recognise ([Go](https://go.dev/s/generatedcode)).
+- **CI proves that nobody edited a generated file.** On every pull request it runs the generator from the committed `inputs.lock`, the file that names each input with its version and SHA-256, and fails when any file differs. The same run proves that generation gives the same bytes twice. Costs:
+  - CI must fetch the versioned inputs, or keep them in a cache keyed by their hashes.
+  - CI must read the inputs that have no version upstream from the private store (part 1). A pull request from a fork cannot do that.
+  - Measured on December 11, 2026: one plan run of the Python spike takes 0.9 seconds on the six AWS services in scope (IAM, EC2 and VPC, S3, RDS, Lambda and KMS). Not measured: the Go generator's time.
+- **One command regenerates:** `go run ./gen`.
+- **The report.** The generator writes `gen/report.json`, sorted and with no date, so that its diff is the summary of a regeneration. It lists the types planned, each known gap and contained part with its reason, each hint in use, each call the two deny-lists leave out, each plan that is idle, every IAM action called, and each type's ResourceId rule. The `coverage` command takes its counts of the hints in use and of the calls the deny-lists leave out from this report.
+- **A model update is one pull request, read in three layers.**
+  1. `inputs.lock` and `go.mod`: which SDK version, and which input files changed.
+  2. `report.json` and the `plans.json` files: what the change means for types, calls and IDs. This is where a reviewer judges it, because a plan can be read and compared without building Go code (part 2).
+  3. The Go files, which follow from the plans and which the build checks.
+- **What a reviewer must not miss.** The report puts these three first.
+  - A new IAM action, because users must grant it.
+  - A changed list in `Volatile`, `SecretPaths` or `Ordered`, because it changes `SchemaHash`, the fingerprint a catalog entry carries of its lists of paths.
+  - A changed ResourceId rule for a type that already ships, because every stored resource of that type would show as deleted and created again.
+
+  Not decided: whether a changed ResourceId rule stops the generator until someone accepts it by name. That is settled when it first happens. Candidate (not confirmed): the generator stops. Not measured: how often AWS changes an identifier in a model.
+- **Who opens the pull request.** A scheduled job. Once a week it raises the SDK version, runs the generator, opens one pull request and reports the new types. Anyone can run it by hand sooner. Cost: a new type or a fix arrives up to a week late. Measured on December 11, 2026, from the release tags of [the Go SDK's repository](https://github.com/aws/aws-sdk-go-v2/tags): a release on 17 days of October 2026 and on 20 days of November 2026, about one per working day.
+- **When the generator stops.** It stops on a miss, on an idle hint, or on a hint that no longer applies, and there is then no output to review. The job opens an issue that carries the generator's error, and later runs update that issue.
+
+### Part 5: hints and deny-lists
+
+This part gives the format of the hint file and of the two deny-lists, the rules on secret values, and the test that keeps every hint needed. A hint is a declarative exception to a general rule of the generator. A deny-list names operations that generated plugins do not call.
+
+**The hint file**
+
+- **One file of hints.** `gen/hints/hints.json` is a list, sorted by kind and target. Each entry has:
+  - a `kind`;
+  - a `target`: a resource type, an operation or an input;
+  - a `value`;
+  - a `why` of one sentence;
+  - a `source`: the URL or the measurement that shows the fact.
+
+  JSON has no comments, so `why` and `source` are fields, and both are required. The spike's file differs: it is one object per kind and gives a reason only for some kinds.
+- **The kinds are a closed set, in code.** Each kind is a Go type in `gen/` with a check of its own: the target must exist in the inputs, and the value must have the kind's form. An unknown kind, or a hint that does not apply, stops the generator. Measured on December 12, 2026: the spike has 55 hints of 21 kinds in use, and the hint test finds none idle. Measured on December 11, 2026: two more kinds are defined and unused.
+- **Adding a hint.** The pull request holds the entry, with its `why` and `source`, and the plan diff it causes. A hint is used only where no general rule and no published provider metadata gives the fact. So the `why` says which rule or metadata was looked at first.
+- **Names.** The kind names may change when the generator is rewritten in Go. No renaming is proposed here.
+
+**The test that every hint changes a plan**
+
+A hint is used only when required, and this test enforces it. It removes each hint in turn, runs the plan stage and compares the plans.
+
+- A hint whose removal changes nothing fails the test.
+- A hint whose removal stops the generator counts as needed, because another hint depends on it.
+
+The test runs on every pull request. The spike's version is `check_hints.py`. Cost: one run of the plan stage per hint. Measured on December 11, 2026: one run of the Python spike takes 0.9 seconds. Measured on December 12, 2026, when the spike held 56 hints, one more than it kept at the end of that day: the whole test took 54 seconds. Not measured: how long it takes in Go.
+
+**The two deny-lists**
+
+- **Two files of denied calls.** `gen/hints/deny-secret-reads.json` and `gen/hints/deny-reads-that-write.json`. Each entry has an `operation`, a `why` and a `source`. An entry of the second file may name a service-linked role; the call is then made only when that role already exists.
+- **The deny-list of secret reads holds two classes only.**
+  1. An operation that mints a new secret on each call. Its checksum would differ on every scan, so it carries no signal, and the call leaves a live credential behind.
+  2. An operation whose answer is a stored secret's value, where another planned call already shows that the secret changed. The scan role would need a grant that redaction does not limit, for no added signal.
+
+  Every other read is called. Its secret paths are redacted to the marker with the checksum, which replaces the value and holds a short checksum of it, so a changed secret shows as a change.
+- **The file is empty for the six services.** Measured on December 12, 2026 with `measure_deny_candidates.py` in the handoff folder: 164 of the 1,669 operations have an answer that may hold a secret. The IAM Service Reference, AWS's published files of IAM actions with their write and data-plane flags, keeps out 98 as writes and 2 as data plane. 14 have no IAM action of their name, and 2 were on the spike's deny-list at the time. 48 remain, and the API model marks the secret paths in 33 of them.
+- **Two reads are planned under this rule.**
+  - `ec2:DescribeInstanceAttribute` for an instance. `UserData` is stored as returned and scanned like any other value; see "Secret paths follow the model's marks" below.
+  - `lambda:GetLayerVersion` for a layer version. Its download link is not saved, as for `lambda:GetFunction`.
+
+  No rule plans `ec2:GetPasswordData` or `lambda:GetLayerVersionByArn`, because no CloudFormation handler names them. Not tested against a real resource: the sandbox has no instance and no layer.
+- **A denied call that no plan would make is reported, and is not an error.** A deny entry guards against a plan that a later model may bring, so an idle one is harmless. The report lists it and the entry is kept.
+
+**Secret paths follow the model's marks**
+
+- **The rule.** A path that the provider's API model marks sensitive is redacted whole. The model's marks are followed in all places. No hint adds a mark and no hint clears one, so there is no hint kind for either.
+- **EC2 user data.** The model marks user data in some answers and not in others, and the rule is applied as it stands:
+  - It is redacted whole in the answers where the model marks it: `DescribeLaunchTemplateVersions`, `GetLaunchTemplateData`, `DescribeSpotFleetRequests` and `DescribeSpotInstanceRequests`.
+  - It is stored as returned, which is base64 text, and scanned like any other value in `DescribeInstanceAttribute`, where the model does not mark it. The reason: well-designed user data never holds a secret.
+
+  A consequence: the same script is hidden on a launch template and readable on the instance it launched.
+- **Measured** on December 12, 2026 in the EC2 model of botocore 1.44.18: the text shape `SensitiveUserData` carries the mark, as do 22 of the model's 4,613 shapes.
+- **Not verified, from memory:** the mark is Smithy's sensitive trait, which is about keeping a value out of logs.
+- **Not checked:** whether the secret scanner, Betterleaks, finds a secret inside base64 text. Its README does not say ([GitHub](https://github.com/betterleaks/betterleaks), read second-hand on December 12, 2026). Until that is checked, a secret in an instance's user data may be stored unredacted.
+- AWS says "User data must be base64-encoded" and limits it to 16 KB in raw form ([AWS](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-add-user-data.html), read second-hand on December 12, 2026).
+
+**A read made once per value of an input**
+
+Some reads take an input with a fixed set of values and are made once per value. Such a read keeps only the values named like an answer member that the listed item lacks. This is a general rule and needs no hint.
+
+- The generator prints the values it drops, so a reviewer sees them, and stops when it would keep none.
+- Measured on December 12, 2026: three plans have such a read. The rule keeps 4 of 16 values for an instance and every value for a volume (2) and a VPC (3).
+- Without the rule, the instance read is made once per value of its `Attribute` input, which is 16 calls per instance. The 4 values kept are those whose answer `DescribeInstances` does not already hold: `userData`, `disableApiTermination`, `disableApiStop` and `instanceInitiatedShutdownBehavior`.
+
+### Part 6: parents and children
+
+This part says in what order the units of parent and child types run, and what a child unit does when a parent unit failed, is gone or is one of several. A scan unit is one collector run in one scope: a collector, a Sub Account and a Region. A collector is the catalog entry of one recorded plan.
+
+The base rules, stated in other sections:
+
+- A child type is a scan unit of its own.
+- The catalog names what runs first, and the core orders the units.
+- A child unit is `Complete` only if every parent unit was.
+- When a parent unit was not complete, the child lists under the parents it was given.
+- When a user scans only a child type, the core adds its parents.
+
+The rules of this part:
+
+- **What `RunsAfter` holds.** `RunsAfter` is the field of a catalog entry that lists the collectors whose units must finish first.
+  - For a child plan: the collectors of its parent types. The generator derives them from the plans.
+  - For a plan that reads by ID what other records name: the collectors of the types whose records can name it. That is every type whose listed item, or the answer of one of its reads, can hold a text member with the ID field's own name. It needs no hint.
+  - Not chosen: running a read by ID after every other unit in its scope, because `RunsAfter` cannot say that.
+  - Accepted risk: an ID that sits where the model does not describe it, as inside a free-form document, is not followed.
+  - Measured from the API models on December 12, 2026 with `measure_can_name.py` in the handoff folder under poc/generator-spike/: of the 167 plans with a scope, 3 can hold a snapshot's ID, those of the volume, the EC2 fleet and the Spot fleet, and none can hold an FPGA image's ID.
+  - The spike has the rule: generate.py lists those types in each plan and reports the plan for FPGA images as idle, and run.py searches only the records of the listed types. `check_named_by.py` and `check_runner_rules.py` test it, and the second fails when the rule is switched off.
+- **Which unit waits for which.** A unit waits for every unit of its `RunsAfter` collectors in the same Sub Account and the same scope. The generator stops on a child whose parent has another scope, as when one is regional and the other global. The rule for such a pair is designed when a real one exists. Measured on December 11, 2026 on the spike's plans with `measure_parents.py` in the handoff folder, under poc/generator-spike/: 32 plans take an input from a parent's item. One of them is recorded as part of its parent and is not a unit. For the other 31, a child and its parent are both regional in 37 pairs and both global in 1, and none is mixed. So no plan needs a rule for a mixed pair today.
+- **Order and cycles.** The core starts a unit when the units it waits for have ended, within its limit on units at once. The generator stops on a cycle, and the core refuses a catalog that has one. Measured on December 11, 2026: the spike's plans have no cycle, and the longest chain is a child of a child.
+- **A parent unit that listed nothing because it failed.** The child unit has no parents to list under. It would make no call and yield no record and no complete claim, so nothing of its type is read as deleted.
+  - The core does not start such a unit. It records the outcome NotRun, with the parent unit as the reason. If the parent's retry succeeds, the child runs.
+  - With several parent types, NotRun applies when no parent unit gave the child a parent and at least one of them was not complete. A parent unit that is complete and empty gives a complete, empty child.
+  - The scan's summary counts NotRun units on a line of their own and lists them under the parent unit that caused them. The outcome rates show NotRun as a rate of its own. scan --fail-on accepts it as a name.
+  - Cost: one more outcome in the contract, the store and the screens.
+  - Not chosen: giving the child its parent's outcome, or Failed, which the outcome table gives a stream with no claim and no error.
+- **A parent that is gone.** A complete parent unit no longer returns it, so the child unit does not list under it. If the child unit is complete, the children of that parent are recorded as deleted in the same scan.
+- **Several parent types.** A child waits for all of them. Measured on the spike's plans: two plans have more than one parent type.
+- **Parents added for a child-only scan are stored like any other unit.** A unit that ran is recorded, and the summary shows these as units the scan added. Not chosen: listing the parents and throwing the records away, because that would hide work the scan did. Cost: a scan of one child type also changes the stored state of its parents.
+- **Memory.** The session keeps, for each parent item, its ResourceId and the fields that child plans bind, until the scan ends (part 3). Not measured: how much that is for a large account.
+
+### Part 7: a plugin's tests
+
+This part lists the tests of a plugin, what each proves and when each runs. Three things are set under Testing: the generator's output is compared with golden files per snapshot of the API definitions; a scheduled job scans a sandbox account live; and the sandbox keeps one resource that the scanning role may list but not describe.
+
+| Test | What it runs | What it proves |
+| --- | --- | --- |
+| Rule tests | The plan stage on small made-up models in `gen/testdata/`, one case per generation rule and per hint kind, against golden plans | Each rule, apart from AWS's models, so a model update cannot change the expected result |
+| Regeneration check | The whole generator on the committed inputs (part 4) | The committed plans and code are what the generator writes. They are the golden files for the real models |
+| Hint test | Part 5 | Every hint is needed |
+| Engine tests | The hand-written engine on made-up plans and made-up calls, with no SDK | Paging, the items path, the ResourceId rules, the kinds of binding, the unread list, the sorting of errors, the complete claim, the paths never saved |
+| Writer tests | A generated test fills every member of each SDK answer type and checks what the generated code makes of it. Not tried | The stubs and the writers, on every pull request, with no sandbox data |
+| Live sandbox scan | The built plugin against the sandbox account, by a scheduled job and before each release. Nothing it returns is committed | The SDK's decoding, the stubs, the writers, the engine and the transport together, on real answers. A break shows after merge, not in the pull request |
+| The denied resource | Part of the live sandbox scan | A denied read is listed as unread and the unit goes on |
+| Size | The built executable against a budget | Nothing switched off the linker's pruning (see Binary size) |
+
+- **What runs when.**
+  - On every pull request: every test of the table but the live sandbox scan.
+  - On a schedule and before each release: the live sandbox scan, with the denied resource.
+  - On a schedule: the model update of part 4.
+
+  This part does not change the done-when checks of the build order.
+- **No recordings.** Nothing from the sandbox is committed, and no recorded response is replayed in CI.
+  - What recordings alone would test is small: the SDK's own decoding of real answers, which is AWS's code, and real quirks, which the spike already pins as made-up test cases with a dated note.
+  - Their cost would be a tool to rewrite them, stale files, a weekly pull request and sandbox data in a public repository. Measured on December 12, 2026 on the spike's 5,598 saved sandbox records, counting only: 179 values hold an email address, in IAM user names, ARNs and policy text, and no access key ID and no signed URL was found. AWS says of account IDs that "they are not considered secret, sensitive, or confidential information" ([AWS](https://docs.aws.amazon.com/accounts/latest/reference/manage-acct-identifiers.html); read second-hand on December 12, 2026).
+  - Accepted cost: a break that only real answers show is found after merge, by the scheduled scan.
+  - Each quirk a live scan finds becomes a made-up test case.
+- Not measured: how long a live sandbox scan takes as a job.
+
+### Part 8: what the Azure and Google Cloud plugins share
+
+Nothing is shared between providers until a second provider shows what is common. The one exception is the `plugin` module, which also holds the derived ID's encoder. This part proposes no shared code. It lists what is likely to be common, and what in the AWS plugin keeps sharing possible. The table is a guess: no second plugin exists.
+
+| Likely common | Likely the provider's own |
+| --- | --- |
+| The engine's loop: paging, the items path, bindings, the unread list, the complete claim, the tree that becomes `Properties`, an edge for every whole ResourceId | The ResourceId rules, the sorting of error codes, the table of known accounts |
+| The hint files: their format, the closed set of kinds as a mechanism, the test that every hint is needed | The kinds themselves and every entry |
+| The generator's frame: the lock file and its check, the report, the regeneration check | The reader of the provider's API definitions and every generation rule |
+| The test harness: tests on made-up data, and the live sandbox scan | The sandbox and its fixtures |
+
+- **What keeps sharing possible.** The engine imports no SDK (part 1), and the interface between stubs and engine names nothing of AWS (part 3). A plan keeps its AWS-only parts in named places: the ResourceId rule, the scope and the call Region.
+- **Where shared code would live is not decided.** It waits until a second provider exists. The choices then: a second module in the core's repository beside `plugin`; a repository of its own; or no sharing, each plugin keeping its copy.
+- **What the two providers publish.** Read second-hand on December 12, 2026.
+  - Azure Resource Manager has one call that gets all the resources in a subscription. Its page does not say whether an item carries the full properties of its type ([Microsoft](https://learn.microsoft.com/en-us/rest/api/resources/resources/list)).
+  - An Azure resource ID holds the subscription, the resource group, the provider's namespace, the type and the name. A child's ID adds its own type and name after its parent's ([Microsoft](https://learn.microsoft.com/en-us/azure/azure-resource-manager/templates/template-functions-resource#resourceid)).
+  - Microsoft keeps Azure's REST API specifications in one public repository, which calls itself their canonical source ([GitHub](https://github.com/Azure/azure-rest-api-specs)).
+  - Google publishes a Discovery document for each API, "a machine-readable description of a particular API" ([Google](https://developers.google.com/discovery/v1/getting_started)).
+
+  Inferred: both providers publish what a generator would read. Not known until one is tried: how many rules and hints each generator needs, and so how much of the left column is really common.
+- **Each provider's plugin sets its own scan rules.** The rule that a scan calls each service's own API is for AWS only. So an Azure plugin may scan from Azure's one call for all resources, if that call returns what a scan needs. That is decided when the plugin starts.
+- **The derived ID.** Its grammar is to be tested on a provider other than AWS. It is listed under Open questions.
+
+## Binary size
+
+Installed size is the core plus only the plugins the user installs. The core links no cloud SDK, and each plugin should pay only for the SDK operations it calls. This section lists the levers that keep the binaries small, with the cost or check of each.
+
+| Lever | Effect | Cost or check |
+| --- | --- | --- |
+| Core without SDKs | Core size stays flat as providers and services are added | A wire protocol to maintain |
+| Plugins on demand | Disk holds only the providers the user scans | An install step with checksum verification |
+| Linker pruning kept alive | Unused exported methods are dropped, so a plugin keeps the SDK operations it calls and not the rest of each client | No `text/template` or `html/template` in any binary; CI runs `whydeadcode` on each one |
+| cobra 1.9 or later, default help | The core stays prunable | Never call `SetUsageTemplate`, `SetHelpTemplate` or `SetVersionTemplate` |
+| `grpcnotrace` build tag | Keeps pruning alive in any plugin whose SDK uses gRPC | gRPC's trace pages are unavailable |
+| `-ldflags "-s -w"` and `-trimpath` | Drops the symbol table and debug data | Debuggers lose symbols; panics still print stack traces |
+| Size budget in CI | A change that pushes a binary past its budget fails the build | Budget is the first measured size plus 10%, raised only on purpose |
+
+- **Why pruning is the main lever.** Go's linker disables most dead-code elimination once it finds a reachable call to `reflect.Value.MethodByName` or `reflect.Value.Method` ([whydeadcode](https://github.com/aarzilli/whydeadcode)). Template execution reaches one. cobra changed its defaults for that reason in v1.9.0; its author measured about 10% in realistic programs and 38% in an extreme case ([cobra #1956](https://github.com/spf13/cobra/pull/1956)).
+- **gRPC.** `golang.org/x/net/trace` is gRPC's only path to `MethodByName`, and the `grpcnotrace` tag removes it. Protobuf has supported pruning since v1.32.0 with Go 1.22 ([grpc-go #6954](https://github.com/grpc/grpc-go/pull/6954)).
+- **gRPC, measured.** On December 2, 2026, linking grpc-go v1.80.0 added 5.7 MB to a stripped binary that already had an HTTPS client, and 3.5 MB under `grpcnotrace`. That is why a gRPC transport would sit behind a build tag; see Transports.
+- **Not measured: the effect on a plugin.** Those figures come from ordinary programs. A provider plugin links very large generated clients and calls a fraction of their operations. Inferred: the effect is larger there. The first AWS plugin build should measure it and set the budgets.
+- **Depth costs size.** Depth means collecting a service through its own list and describe calls. Every list and describe operation a depth collector uses stays linked, and generated collectors call every permitted read operation. Inferred: this is the main size risk. If the AWS plugin outgrows its budget, split it into a base plugin and optional depth packs; the host can merge catalogs from several executables for one service provider.
+- **Accepted costs.**
+  - Not measured: the pure-Go SQLite driver is probably larger than the C library behind cgo.
+  - Betterleaks, the secret scanner, is linked into the core even if it adds size or switches off pruning there; the budget is raised instead. The core links no large SDK client, so lost pruning should cost it far less than it would cost a plugin.
+- **Not used.** Executable packers such as UPX. They trade disk for start-up time. Not verified: they also cause antivirus false positives.
+
+## Data model
+
+One SQLite file holds identity rows, versions with scan-bounded validity and a change log, behind a `Store` interface that another database system can implement later. Current state is a view over the versions, so "now" and "as of scan 41" are the same query with a different bound.
+
+Column names follow FOCUS, a billing specification: where it defines a term, the schema uses its column ID. A Sub Account is an AWS member account, an Azure subscription or a Google Cloud project.
+
+| Table | Holds |
+| --- | --- |
+| `ServiceProvider` | one row per installed provider: `ServiceProviderName`, `ServiceProviderKey` |
+| `ServiceProviderPartition` | AWS partitions and Azure clouds: `PartitionId` |
+| `BillingAccount` | `BillingAccountId`, `BillingAccountName`, `BillingAccountType` |
+| `SubAccount` | `SubAccountId`, `SubAccountName`, `SubAccountType`, its `BillingAccountId` and `PartitionId` |
+| `Region` | `RegionId`, `RegionName`, `PartitionId`; zones in `RegionAvailabilityZone` |
+| `Service` | `ServiceName`, `ServiceCategory`, `ServiceSubcategory` |
+| `ResourceTypeMap` | `ResourceType` mapped to `ServiceName`, `ApiService` and its authoritative `CollectorId` |
+| `Resource` | identity: one row per resource incarnation ever seen |
+| `ResourceVersion` | name, zone, tags, redacted properties, unread calls and hash, valid from one scan to another |
+| `Relationship` | one row per edge of a resource version: type, property path and target ResourceId |
+| `Quota`, `QuotaVersion` | limit and usage, versioned like resources |
+| `Scan` | identity used, options, core, plugin and ruleset versions, `ScanStart`, `ScanEnd` |
+| `ScanUnit` | collector, Sub Account, Region, outcome, attempts, record count, unread count, error, start and end times |
+| `Change` | one row per detected change |
+| `BilledResource` | ResourceIds seen in an imported FOCUS export, with `ServiceName`, `SubAccountId` and the billing period; no cost columns |
+| CollectorSchema | each collector version's fields, volatile paths, secret paths, ordered lists and reference rules, keyed by fingerprint |
+| ScanLock | the Sub Accounts a running scan holds, with a heartbeat |
+
+```sql
+CREATE TABLE Resource (
+  ResourceKey         INTEGER PRIMARY KEY,
+  ServiceProviderName TEXT NOT NULL,
+  HostProviderName    TEXT,
+  SubAccountId        TEXT NOT NULL,
+  RegionId            TEXT,               -- null for global resources
+  ServiceName         TEXT NOT NULL,      -- API model title until a FOCUS import supplies the billing name
+  ResourceType        TEXT NOT NULL,      -- API-native type name
+  ResourceId          TEXT NOT NULL,
+  ParentResourceId    TEXT,               -- set when the collector lists the resource under a parent
+  UniqueId            TEXT,               -- the provider's own immutable ID, when it issues one
+  ManagedBy           TEXT,               -- null for the account's own; ServiceProvider | OtherAccount
+  OwnerAccountId      TEXT,               -- the owning account, only when it is another account's 12-digit ID
+  OwnerAccountName    TEXT,               -- the list's name for that account; a scanned account's SubAccountName is shown in its place
+  CreatedTime         TEXT,               -- creation time as the provider reports it
+  PreviousResourceKey INTEGER REFERENCES Resource,  -- the row this one was renamed from
+  FirstSeenScanId     INTEGER NOT NULL REFERENCES Scan,
+  LastSeenScanId      INTEGER NOT NULL REFERENCES Scan,
+  DeletedScanId       INTEGER REFERENCES Scan     -- null while it exists
+) STRICT;
+
+-- At most one live row per ResourceId; a replacement closes the old row.
+CREATE UNIQUE INDEX Resource_Live
+  ON Resource (ServiceProviderName, ResourceId)
+  WHERE DeletedScanId IS NULL;
+
+CREATE TABLE ResourceVersion (
+  ResourceKey        INTEGER NOT NULL REFERENCES Resource,
+  VersionNumber      INTEGER NOT NULL,
+  ResourceName       TEXT,
+  AvailabilityZone   TEXT,
+  Tags               TEXT,               -- JSON object
+  Properties         TEXT NOT NULL,      -- canonical JSON, secret values redacted
+  Unread             TEXT,               -- JSON list of the calls that could not read it; null when none
+  ContentHash        BLOB NOT NULL,      -- over the redacted document and its edges
+  CollectorSchemaKey INTEGER NOT NULL REFERENCES CollectorSchema,
+  ValidFromScanId    INTEGER NOT NULL REFERENCES Scan,
+  ValidToScanId      INTEGER REFERENCES Scan,      -- null = current
+  PRIMARY KEY (ResourceKey, VersionNumber)
+) STRICT;
+
+-- An edge belongs to one version of its source and is never updated.
+CREATE TABLE Relationship (
+  ResourceKey      INTEGER NOT NULL,
+  VersionNumber    INTEGER NOT NULL,
+  RelationshipType TEXT NOT NULL,      -- References only, for now
+  PropertyPath     TEXT NOT NULL,      -- the property that holds the reference
+  TargetResourceId TEXT NOT NULL,      -- resolved to a resource as of a scan
+  PRIMARY KEY (ResourceKey, VersionNumber, PropertyPath, TargetResourceId),
+  FOREIGN KEY (ResourceKey, VersionNumber) REFERENCES ResourceVersion
+) STRICT;
+
+CREATE INDEX Relationship_Target ON Relationship (TargetResourceId);
+
+CREATE TABLE Change (
+  ChangeId          INTEGER PRIMARY KEY,
+  ScanId            INTEGER NOT NULL REFERENCES Scan,
+  ChangePeriodStart TEXT,           -- when the earlier state was last seen; null for Discovered
+  ChangePeriodEnd   TEXT NOT NULL,  -- when the new state was found
+  ChangeType        TEXT NOT NULL,  -- Discovered | Created | Modified | Deleted | Replaced | Renamed | Moved | Rebaselined
+  EntityType        TEXT NOT NULL,  -- Resource | Quota
+  ResourceKey       INTEGER REFERENCES Resource,
+  ResourceId        TEXT,
+  PreviousResourceId TEXT,          -- the ResourceId before a Renamed or Moved change; null otherwise
+  QuotaKey          INTEGER REFERENCES Quota,
+  Diff              TEXT            -- JSON: a list of {Path, Before, After} entries; set for Modified
+) STRICT;
+```
+
+**Storage and backends**
+
+- **Storage interface.** The engine and the app call a `Store` interface in domain terms: begin a scan, stage a unit's records, complete a unit, query. SQL exists only inside `store/sqlite`. The change rules are pure Go in `internal/change`, with no SQL and no scheduling. The engine calls them when a unit finishes, over batched reads from the store, and hands the changes to the store, which writes them in the unit's one transaction. A second backend therefore reimplements persistence and not the change rules.
+- **Conformance suite.** The golden change tests run against the interface. Any backend must pass them unchanged.
+- **A second DBMS later.** A PostgreSQL store would sit behind a build tag, which keeps it out of the default binary. Expect two costs: JSON queries and migrations are written per backend, and PostgreSQL folds unquoted identifiers to lower case, so the Pascal-case column IDs survive only if quoted. No ORM either way, because hand-written SQL keeps the dependency graph small.
+- **Driver.** `modernc.org/sqlite` is pure Go with no cgo and registers as `sqlite` with `database/sql` ([pkg.go.dev](https://pkg.go.dev/modernc.org/sqlite)). Cross-builds for Linux and macOS on both architectures stay one line each. Not checked: the driver's default sync level on Linux, and its issue tracker.
+- **Migrations.** Embedded SQL files keyed on `PRAGMA user_version`, forward only, each in one transaction. Only `db migrate` runs them. Other commands refuse an older file and say so. An older core refuses a newer file. Not verified: that a change to `user_version` rolls back with its transaction, which this design relies on.
+
+**Views and queries**
+
+- **Views are the contract.** `CurrentResource`, `CurrentRelationship`, `CurrentQuota` and `ChangeLog` are documented and keep their columns within a major version, from 1.0 on. Tables may change in any release. JSON output uses the same names and carries the same promise. The stable surface, at the end of this section, lists the columns.
+- **CurrentResource** flattens identity, current version, Sub Account, Region and Service into one row whose column names are the FOCUS IDs. `export` writes it, and it joins to FOCUS billing data on `ResourceId`.
+- **As-of.** State at scan S is every version with `ValidFromScanId <= S` and `ValidToScanId` null or greater than S. A version's edges share its validity, and each edge resolves to whichever resource holds the target ResourceId at S, or to nothing.
+
+**Versions, edges and identity rows**
+
+- **Edges belong to versions.** A relationship row is written with its source version and never updated. A new edge set means a new version, so the difference between two versions lists edges added and removed beside property changes. Incoming edges are found through the index on `TargetResourceId`. Every edge has the type `References` for now. Types that say more, or that imply a direction, are added later.
+- **Parents.** The parent of a resource that its collector lists under a parent is stored in `ParentResourceId`, whether the ResourceId is a derived ID or the provider's own, and the core never parses a ResourceId to find it. Measured on December 12, 2026 in the plans of the generator spike: 9 child types of the six services have a provider ID of their own, 7 from a member and 2 from an ARN format, among them Lambda aliases and versions; the spike records a parent only inside a derived ID, so it records none for these 9. Where a provider's own ID encodes hierarchy that the collector does not list under, as an Azure ARM resource ID does, the plugin emits a relationship for it, and the core does not parse the ID. Like every relationship, it has the type `References` for now.
+- **Collector schemas.** Each version points at the schema of the collector that produced it: its fields, volatile paths, secret paths, ordered lists and reference rules. Change rule 8 (Rebaselined), under Scan and change semantics, compares two versions only on the fields both schemas share.
+- **Volatile members are refreshed in place.** A resource's volatile members stay out of the hash. Each scan overwrites them in the current version's stored copy, with no new version and no change.
+- **Quota usage is content.** A quota whose `QuotaUsage` moved logs `Modified`. The cost is a change on most scans for a quota in active use.
+- **A rename writes a new row.** A renamed or moved resource gets a new `Resource` row, linked to the old one by `PreviousResourceKey`. The old row is closed the way a replaced one is, by its `DeletedScanId`. For a rename the change log gets one `Renamed` row and no `Deleted` or `Created` row, and that row keeps reading as one resource through `PreviousResourceId`. Change rule 9, under Scan and change semantics, has the rule.
+- **Embedded documents are decoded.** Where the API model or a hint names a member that holds JSON inside a string, such as an IAM or resource policy, the plugin decodes it, so that a diff has paths. A hint is a declarative exception that the plugin's generator reads; Resource identity says when one is used.
+- **ID hygiene.** Providers canonicalize ResourceId before emitting. Azure resource IDs are case-insensitive and its APIs disagree on casing, which otherwise shows up as phantom changes.
+- **Billed resources.** `import focus` hands the file to the provider's plugin, which reads CSV or gzip CSV, keeps only the identifying columns and returns canonical ResourceIds. A plugin must also accept older column names such as `ProviderName`, because AWS documents its export table as FOCUS 1.2 ([AWS](https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-focus-1-2-aws.md)). An import also replaces `ServiceName` with the billed name for the resources it lists.
+
+**Size, concurrency and care of the file**
+
+- **Scale.** The target is about 1 million resources. At a few kilobytes of JSON each, that is a multi-gigabyte file before history. Measured on December 12, 2026 (`measure_saved_runs.py` in the handoff folder) on the 5,598 records saved by the sandbox scans of the generator spike, a throwaway Python prototype in `poc/generator-spike/` of the handoff folder, each as compact JSON of the listed item and the reads, before redaction: the median is 973 bytes, the mean 3,369 and the 99th percentile 103,487. Not measured: an account that is not a sandbox. Superseded versions dominate growth, so `db prune` matters. There is no scan-time target yet: the first real scans set a budget, and a CI benchmark on the fake provider then guards the core's throughput. Query indexes, including one for tag filters, follow the same measurements.
+- **Retention.** `db prune` drops superseded versions older than a cut-off, with their edges, and keeps the change log.
+- **Concurrency.** WAL mode, one writer goroutine per process, any number of readers. The TUI can browse while a scan writes. Several scans may write one file when their Sub Accounts differ: SQLite serializes the commits, and each commit is one scan unit. A scan unit is one collector run in one scope: collector, Sub Account, Region.
+- **Scan locks.** A scan takes a lock row for each Sub Account it will write and refreshes a heartbeat. A second scan of a locked Sub Account exits with code 4, or waits under `--wait`. A lock whose heartbeat has stopped is taken over.
+- **Sensitivity.** The file describes the whole estate. Create it with mode 0600 and treat it as sensitive even with secrets redacted. disco does not encrypt it: the protection is mode 0600 plus the machine's disk encryption.
+
+### Resource identity
+
+This section says what a `ResourceId` is, how a resource with no provider ID gets one, and how parents, replacements, renames and ownership are recorded. The measurements come from the generator spike, a throwaway Python prototype in `poc/generator-spike/` of the handoff folder. It writes one plan per resource type for six AWS services: IAM, EC2 and VPC, S3, RDS, Lambda and KMS. The write-ups are `docs/research/generator-spike.md` and `docs/research/resource-id-options.md`. None of this exists in product code. Not tested: any provider other than AWS.
+
+A hint is a declarative exception that the plugin's generator reads, used only where no general rule and no published provider metadata gives the fact.
+
+- **One format.** `ResourceId` is one string for every resource. It is the provider's own fully qualified ID where one exists. For AWS that is the ARN the API returns, else the ARN built from the IAM Service Reference format that matches the type. Where no ID exists, it is a derived ID.
+- **Derived ID.** A derived ID encodes the parent's ResourceId, the ResourceType and a key, behind a reserved prefix so that it cannot pass for a provider ID. `ParentResourceId` holds the parent, so nothing parses the string to find it. The grammar is `disco:<ResourceType>[;<field>=<value>...]@<ParentResourceId>`. A key part can be empty, as in a Client VPN authorization rule for all groups. Measured on December 4, 2026: 177 distinct ResourceIds in one sandbox run, none shared between two types, and each derived ID decodes back to its parts. Known cost: a derived ID is not assigned by the provider, which departs from the FOCUS definition of the column ([FOCUS](https://focus.finops.org/docs/specification/v1-4/columns/cost-and-usage/resource-id)).
+- **Parts and children.** A type with no ID of its own is a part of its parent. A part is contained when every call its CloudFormation handlers name is one a recorded type already makes. A contained part is not recorded, and its parent's record is not changed to hold it. A part with a call of its own, such as `GetBucketPolicy` for `AWS::S3::BucketPolicy`, is recorded as a child resource with a derived ID. Measured on December 4, 2026: 20 contained parts and 27 child types among 188 plans, and 25 of the 27 child types have run against a real resource.
+- **Parent of several types.** A child may name several parent types, because some provider calls attach a thing to a resource of any of several kinds. Each child resource still has exactly one parent resource, and `ParentResourceId` holds it. Only the parent's type varies. The parent types are the planned types of the resources the call acts on, as the IAM Service Reference names them. Such a child is planned only with one resource per parent and an empty key. There are two AWS cases among the 190 types of the six services: `AWS::EC2::TransitGatewayAttachmentNatConfiguration`, under a transit gateway attachment of any of four types, and `AWS::Lambda::ResourcePolicy`, under a function, a runtime or a web function.
+- **Child key.** The key is the fields of the type's CloudFormation primary identifier that do not name the parent, with a hint where the API does not return them. It is checked against the inputs of AWS's delete call. An identifier that the delete call takes and the listed item returns joins the key, and is empty where AWS leaves it out.
+- **One record per AWS resource.** Two CloudFormation types that are one AWS resource are scanned once and recorded under one ResourceType named after the list call's noun: `AWS::EC2::SecurityGroupRule` and `AWS::EC2::TransitGatewayMulticastGroup`. These two names are not CloudFormation type names.
+- **Lambda resource policies.** A Lambda function's resource policy is recorded once, as `AWS::Lambda::ResourcePolicy`. `AWS::Lambda::Permission` is the same policy read through another call, and it is not recorded. A version and an alias each have a policy of their own, and each is recorded as a child of that version or alias. Measured on December 4, 2026: both calls returned equal policy documents and the same `RevisionId`, on one function, on a function with two statements, on a version and on an alias. A run that day under the scan role recorded three policies for one function: the function's, its version's and its alias's.
+- **Lambda versions.** Two items of `ListVersionsByFunction` need a rule.
+  - The item whose `Version` is `$LATEST.PUBLISHED` is recorded as an `AWS::Lambda::Version`. A function on a capacity provider has one, and AWS calls it "a new version type" and "a published version" ([AWS](https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances-version-publishing.html)). Measured on December 5, 2026 in the sandbox: it has its own ARN, its own scaling configuration and its own resource policy, and it keeps the published configuration when the function changes. So it is neither the function nor version 1 a second time. Known cost: CloudFormation cannot manage it as a version. It has no resource of that type for it, and the type's schema does not allow the dot in the identifier.
+  - The item whose `Version` is `$LATEST` is not recorded as a version, because it is the function itself. Measured on December 5, 2026: it equals the function's own listed item in every field but the ARN, AWS refuses provisioned concurrency for it as not a published version, and AWS refuses to attach a policy to it. One hint leaves it out. The hint's kind is `item_is_parent`, and that name may change when the generator is rewritten in Go.
+- **Unique ID and creation time.** `UniqueId` is the provider's own immutable ID, where it issues one. `CreatedTime` is the creation time the provider reports. A replacement is decided by the unique ID, and by the creation time only where there is no unique ID. A hint marks a creation time that is not stable. The plugin states per type whether a replacement can be detected, in `Collector.Replacement`: `UniqueId`, `CreatedTime` or `None`. Measured on December 3, 2026: 54 of 167 planned types have a creation time, and about 14 types with a reusable name have neither. Measured on December 4, 2026: asked from us-west-2, a us-east-1 bucket's `CreationDate` moved to the second its first policy was added, so the bucket's creation time is marked not stable.
+- **Reused names.** A resource created again under a reused name is a new resource. It is logged as `Replaced`, and each child follows its parent. Measured on December 4, 2026: an IAM role created again was `Replaced` by its unique ID, and an IAM OIDC provider by its creation time. An RDS parameter group created again showed as unchanged, and its plan says beforehand that a replacement of that type cannot be seen.
+- **Renamed and Moved.** Change rule 9, under Scan and change semantics, has the rule and its measurements.
+- **Ownership.** `ManagedBy` says who owns a recorded resource. It has three values: empty for the account's own, `ServiceProvider` and `OtherAccount`.
+  - A list call that returns a public catalogue is restricted by a hint to the account's own resources. The six services have three such calls. Measured on December 4, 2026: the snapshot list returned 0 items in under a second where it had returned 96,324 in 59 seconds.
+  - Any other item the account does not own is recorded only when it is in use, meaning something in the account refers to it or it acts in the account. An item that is only a possible value for another resource's property is not recorded.
+  - Where no list filter says that an item is in use, an item the account does not own is kept only when a record of another type holds its ResourceId or unique ID as a whole value. Measured at 03:24 UTC on December 7, 2026 in the generator spike: of the 16 AWS-owned prefix lists in us-east-1, the one that a fixture route names was kept and 15 were dropped. In us-west-2, where nothing names one, all 16 were dropped. Measured on December 4, 2026, before the spike applied this rule: all 16 were kept and marked `ServiceProvider`.
+  - A recorded item is marked `ServiceProvider`, or `OtherAccount` when another customer's account owns it. The owner tells them apart. A value that is not an account ID means the provider. Another 12-digit account means another customer, unless the community list of known AWS accounts marks that account as AWS's own. A vendor's account from the list stays `OtherAccount`. The AWS source map says what the list holds and how it is used.
+  - `OwnerAccountId` holds the owner's ID when it is another 12-digit account, and `OwnerAccountName` holds the list's name for it. Where that account is one disco has scanned, a reader sees its `SubAccountName` instead.
+  - A mark or a name that changes for an unchanged resource is updated in place and is not a recorded change.
+- **Account-level settings.** A setting with no ARN and no parent is a child of the account, keyed by Region. The account's own ResourceId is its root ARN, arn:aws:iam::\<account>:root.
+- **Known gap.** A type whose parent is in a service outside the scan is not collected until that service is in scope.
+
+### The stable surface
+
+The stable surface is the four views and the JSON output. This section lists their columns and says what the names mean. The promise starts at 1.0. From then on the four views and the JSON output keep their names and meanings within a major version. Before 1.0, any 0.x release may change them, and its release notes say how. Tables stay internal throughout. The column lists below are the baseline for 0.x: build step 1 builds them, and they may still move before 1.0.
+
+| View | One row per | Columns |
+| --- | --- | --- |
+| `CurrentResource` | Resource that exists | `ServiceProviderName`, `HostProviderName`, `PartitionId`, `BillingAccountId`, `SubAccountId`, `SubAccountName`, `RegionId`, `RegionName`, `AvailabilityZone`, `ServiceName`, `ServiceCategory`, `ServiceSubcategory`, `ApiService`, `ResourceType`, `ResourceId`, `ParentResourceId`, `UniqueId`, `ManagedBy`, `OwnerAccountId`, `OwnerAccountName`, `ResourceName`, `Tags`, `Properties`, `Unread`, `CreatedTime`, `VersionNumber`, `CollectorId`, `FirstSeenScanId`, `FirstSeenTime`, `LastSeenScanId`, `LastSeenTime` |
+| `CurrentRelationship` | Edge of a current version, so a resource with n edges has n rows | `ServiceProviderName`, `SubAccountId`, `RegionId`, `ResourceId`, `ResourceType`, `RelationshipType`, `PropertyPath`, `TargetResourceId`, `TargetResourceType` |
+| `CurrentQuota` | Quota | `ServiceProviderName`, `SubAccountId`, `RegionId`, `ApiService`, `QuotaId`, `QuotaName`, `QuotaLimit`, `QuotaUsage`, `QuotaUnit`, `Adjustable`, `LastSeenScanId`, `LastSeenTime` |
+| `ChangeLog` | Change | `ChangeId`, `ScanId`, `ChangePeriodStart`, `ChangePeriodEnd`, `ChangeType`, `EntityType`, `ServiceProviderName`, `SubAccountId`, `RegionId`, `ServiceName`, `ResourceType`, `ResourceId`, `PreviousResourceId`, `ResourceName`, `QuotaId`, `Diff` |
+
+- **Types.** Times are UTC ISO 8601 text. `Tags`, `Properties`, `Unread` and `Diff` are JSON text. An absent value is null.
+- **`TargetResourceType`** is null when the target is not in the inventory.
+- **The change period.** A change happened between `ChangePeriodStart`, when the earlier state was last seen, and `ChangePeriodEnd`, when the new state was found. Both are unit times: the start of the earlier unit run and the end of the later one. `ChangePeriodStart` is null for `Discovered`.
+- **`Diff`** is the entry list described under Canonical form. It is set for `Modified` and null for every other change type. A quota's entries use paths such as `QuotaLimit`.
+- **Quota and relationship names.** The quota columns and the matching Go fields are `QuotaLimit`, `QuotaUsage` and `QuotaUnit`, because `Limit` is a reserved word in SQL: SQLite 3.53.1 rejects it unquoted as a column name. The plugin module's relationship field is `RelationshipType`, the column's name.
+- **JSON output** uses the same names. `change show --output json` prints one `ChangeLog` row, with `Diff` as an array. Shortened here:
+
+```json
+{
+  "ChangeId": 4821,
+  "ScanId": 37,
+  "ChangePeriodStart": "2026-12-01T06:00:04Z",
+  "ChangePeriodEnd": "2026-12-02T06:03:51Z",
+  "ChangeType": "Modified",
+  "EntityType": "Resource",
+  "SubAccountId": "123456789012",
+  "RegionId": "us-east-1",
+  "ResourceType": "AWS::EC2::Instance",
+  "ResourceId": "arn:aws:ec2:us-east-1:123456789012:instance/i-0abc",
+  "ResourceName": "web-1",
+  "QuotaId": null,
+  "Diff": [
+    {"Path": "Properties.InstanceType", "Before": "m5.large", "After": "m5.xlarge"}
+  ]
+}
+```
+
+## Scan and change semantics
+
+This section says how a scan is split into units, how each unit ends, and which change the core records. A scan may infer a deletion only inside a scan unit that finished completely. Every other rule here exists to keep the change log free of false events.
+
+**Scan units.** A scan unit is one collector run in one scope: collector, Sub Account, Region. A collector is an entry in a provider plugin's catalog: it reads one or more resource types and vouches for their completeness. A Sub Account is the FOCUS term for an AWS account, an Azure subscription or a Google Cloud project. The engine expands units from the provider's catalog and the discovered scope, runs them with bounded concurrency, and diffs each unit as it finishes. Memory stays flat and a half-finished scan still leaves correct data.
+
+A child type is a unit of its own. It runs after the units of its parent types, and it can be `Complete` only if each of those was.
+
+**Unit outcomes.** Each unit ends with one outcome: `Complete`, `Partial`, `Denied`, `NotEnabled`, `Unsupported`, `Failed` or `NotRun`. The engine derives it from how the provider's record stream ended and the typed error it returned. The table shows how, and which units the engine tries again.
+
+| The stream ends with | Outcome | Tried again at the end of the scan |
+| --- | --- | --- |
+| The complete claim, with the record count the core received | `Complete` |  |
+| No claim and no error, or a wrong record count | `Failed` | Once |
+| `AccessDenied` | `Denied` | No |
+| `NotEnabled` | `NotEnabled` | No |
+| `Unsupported` | `Unsupported` | No |
+| `Throttled`, `Unavailable`, `Internal`, a time-out, or a plugin that died | `Failed` | Once |
+| `RecordTooLarge` | `Failed` | No: it would fail the same way |
+| `CredentialsExpired` | `Failed` | No: the scan stops |
+| `Canceled` | `Failed` | No: `scan resume` picks it up |
+| Any error, after records have arrived | `Partial` | As the row of that error says |
+| Nothing: the core did not start the unit, because no parent unit gave the child a parent and at least one of them was not complete | `NotRun` | The child is started if a parent unit's retry gives it a parent |
+
+- **Retries.** A unit that fails for a reason that may pass is retried once, after every other unit has run. Expired credentials stop the scan. Operations has the detail of both.
+- **`NotRun`.** A child unit with no parent to list under would make no call and send no record and no complete claim. The core does not start it and records the parent unit as the reason. Nothing of the child's type is read as deleted. A parent unit that is complete and empty gives a complete, empty child. Part 6 of Provider plugin code structure has the detail.
+- **A failed call about one resource does not end the stream.** The provider contract says what happens to it.
+
+**The change rules.**
+
+1. **Created vs Discovered.** A new ResourceId, the one string that identifies a resource, is `Created` only if that unit has completed before. Otherwise it is `Discovered`. A first scan, or a tool upgrade that adds coverage, then reports a baseline instead of thousands of fake creations.
+2. **Modified.** Same ResourceId, different content hash: close the old version, write a new one with its edges, and store a path-level diff plus the edges added and removed.
+3. **Deleted.** Resource absent and the unit is `Complete`. In any other outcome nothing is inferred; the resource just shows an older last-seen scan.
+4. **Replaced.** Same ResourceId but a different provider unique ID, or a different creation time where the provider issues no unique ID. A resource created again under a reused name is a new resource, because names get reused and identity should not silently carry over. When a parent is replaced, every child whose derived ID names it is replaced too. The generated plugin states, per type, whether a replacement can be detected, in `Collector.Replacement`: `UniqueId`, `CreatedTime` or `None`.
+5. **One authoritative collector per ResourceType.** Two sources feeding one hash make resources flap between scans.
+6. **Redaction, then hash.** The core runs a secret scanner over each record's properties and tags before anything is written. Only the matched secret value is replaced, by a marker holding the rule name and a short checksum of the secret. Paths a collector declares as secrets are always redacted, an uncertain match is redacted too, and identifier fields such as ARNs (Amazon Resource Names) and key IDs are exempt. The content hash then covers the redacted canonical JSON, keys sorted and lists sorted unless declared ordered, minus the volatile paths each collector declares (status counters, last-used timestamps), plus the version's edges. Canonical form, at the end of this section, has the exact rules.
+7. **Unused.** No aggregating index, such as AWS Resource Explorer, is a scan source for the AWS plugin, so no rule for lagging sources is needed. The rule comes back if a later plugin scans from an index.
+8. **Rebaselined.** When a record's collector schema differs from the schema of the stored version, compare the two only on the fields both schemas emit. A difference there is `Modified`, with the diff limited to those fields. No difference is `Rebaselined`: the new version is stored whole, and `change list` hides the entry unless asked. A plugin upgrade then cannot flood the change log. Three details:
+   - A path that either schema declares volatile is ignored in the comparison.
+   - When a schema declares a new secret path, stored versions are redacted again.
+   - Reference paths are part of the catalog entry and of the schema hash. An edge from a rule that only one schema has is left out of the comparison.
+9. **Renamed or Moved.** A resource that is gone and a resource that is new in the same scan, with the same service provider, ResourceType and provider unique ID, are one resource whose ResourceId changed. Write one change holding the old and the new ResourceId, not a `Deleted` and a `Created`.
+   - The change is `Renamed` when `SubAccountId`, `RegionId` and `ParentResourceId` are the same as before, and `Moved` when any of the three differs. The core compares those columns and never parses a ResourceId.
+   - A change of Availability Zone alone leaves the ResourceId as it is and is `Modified`.
+   - Without a unique ID nothing is inferred, and the two changes stand.
+   - The renamed resource gets a new Resource row linked to the old one, and the one change row holds both IDs.
+   - The children of a renamed or moved parent follow it, each with a change of the same type.
+   - A resource renamed and edited in the same scan gets two change rows, the rename and then the modification.
+   - Measured on December 4, 2026 in the generator spike, a throwaway Python prototype in `poc/generator-spike/` of the handoff folder, with its results in `docs/research/generator-spike.md`: a renamed IAM user, an IAM group whose path changed and a renamed RDS instance are each `Renamed`. Not verified on a real resource: `Moved` has no AWS case found so far and is checked on made-up records only.
+
+Rule 8 needs a schema to compare. Generated collectors publish theirs in the catalog, and every resource collector of the AWS plugin is generated, because no aggregating index is a scan source for AWS. Not designed: the schema a plugin would publish if it scanned from an index.
+
+**The checksum is unkeyed and deliberately short.** The checksum in the redaction marker of rule 6 is the first 8 bits of SHA-256 over one fixed prefix followed by the secret. The standard library provides it, nothing is stored beside it and there is no key to manage. A rotated secret registers as `Modified` 255 times in 256.
+
+**What it protects against.** A checksum only matters to someone who holds the inventory file without the cloud credentials; anyone with those can read the secrets from the provider directly. Random keys are safe under any scheme. For a guessable password the 8-bit limit is what counts: about 3,900 candidates survive a million-word dictionary, and each must be tried online.
+
+**Why one fixed prefix and a fast hash.** The same secret must give the same 8 bits in every place, file and scan; otherwise each extra copy leaks 8 more. Not chosen: a salt that differs per value, because with it a secret reused in three places left only the true password standing in a million-guess test. Hashing speed is not the barrier, since a guesser still has to try the survivors online, so SHA-256 is enough.
+
+**Revision markers back it up.** Many resource types carry a revision ID or last-modified time that changes on every update, a rotation included; Lambda's `RevisionId` is one. Collectors keep those fields out of the volatile list, so most missed rotations still surface as a change. Not verified: this comes from working knowledge of the provider APIs and was not checked for this doc.
+
+One exception: the `RevisionId` of `AWS::Lambda::ResourcePolicy` is volatile. Measured on December 4, 2026 in the sandbox account: on an alias it is the alias's own `RevisionId`, and it changed when the alias moved to another version while the policy document stayed the same. The whole policy document is in the hash, so a change to the policy still shows.
+
+**Scanner.** Betterleaks is linked into the core. It is the MIT-licensed successor to Gitleaks from the same author, it embeds as a Go library, and its CLI makes validation requests only when asked ([Betterleaks](https://github.com/betterleaks/betterleaks)). Gitleaks itself now receives security patches only ([Gitleaks](https://github.com/gitleaks/gitleaks)).
+
+- Not measured: what Betterleaks adds to the core's size, and whether the linker can still drop unused code with it linked. Either cost is accepted, and the size budget is raised.
+- One gate stays hard: scanning must run fully offline through the Betterleaks SDK. Not checked: that it does. If it cannot, the fallback is a small matcher written for disco.
+
+**Rule upgrades.** A new scanner ruleset changes what gets redacted. `db redact` re-applies the rules to stored versions and to the values in stored diff entries, and recomputes the hashes, without emitting changes. Each scan records the ruleset version.
+
+**Change times are brackets, not instants:** "between scan N-1 and scan N". The ChangeLog view carries the two ends as ChangePeriodStart and ChangePeriodEnd. Polling cannot say who made a change, and it misses changes that reverted between scans. Audit logs (CloudTrail, Azure Activity Log, GCP Audit Logs) can answer both and are the natural later enrichment.
+
+### Canonical form, paths and diffs
+
+This section defines the JSON document that the core stores, hashes and compares for each resource version, the grammar of every path, and the form of a diff. A provider plugin declares the lists whose order is content, and the core sorts every other list for the hash, after redaction. The core stores each list as the provider returned it. Every path uses JMESPath syntax, and a diff entry holds the value before and after.
+
+A prototype checked the rules on 40,000 generated pairs of documents, with null members dropped:
+
+- Applying a diff to the old document gave the new one.
+- None of the 9,778 pairs in which the provider returned the same resource in another order, with new volatile values, was a change.
+- A reorder of a declared list was reported in all 4,988 cases.
+- Each of 10,000 duplicates added or removed was reported as exactly one entry.
+
+Not tested: the prototype has not been run again with null members kept, which is the rule below.
+
+**One document per version.** What is hashed and compared is one JSON object with six members: `ResourceName`, `AvailabilityZone`, `Tags`, `Properties`, `Relationships` and `Unread`. `Relationships` holds the version's edges. `Unread` holds the calls that could not read the resource, and is absent when every call could. `resource show --output json` prints the same members.
+
+**Stored form** is what the database keeps.
+
+1. Secret values are already redacted, as change rule 6 says.
+2. Object members are sorted by name, compared as UTF-16 code units.
+3. An object member whose value is null is kept, as the plugin sent it. So are empty strings, lists and objects. The cost is a false change where a provider sends null in one scan and leaves the member out in the next. The AWS plugin never sends a null member, so the cost cannot arise there: the Go SDK gives nil both for a null member and for an absent one, and the generated code leaves a nil member out. Measured on December 12, 2026 (`poc/go-sdk-probe` in the handoff folder, a throwaway Go program on made-up answers, with version 1.49.1 of the AWS SDK for Go): in the two JSON protocols a member that is null arrives as nil, like an absent one, for text and for a list. Part 3 of Provider plugin code structure has the measurement. Open for the plugin of any other provider.
+4. A number written without a fraction or exponent keeps every digit. Any other number is written as ECMAScript writes a double: the shortest digits that read back the same.
+5. Strings are kept as they are, with no Unicode normalization, case folding or trimming.
+6. No whitespace between tokens, and UTF-8 throughout.
+7. Lists keep the order the provider returned.
+
+**Hash form** is what `ContentHash` covers, as SHA-256 over its bytes. It is the stored form with the collector's volatile paths removed, and then every list that is not in the collector's `Ordered` sorted by the bytes of its elements, innermost lists first and duplicates kept. The sort is the last step, so it sees only redacted values and no volatile member.
+
+In the stored form, rules 2, 5 and 6, and the doubles in rule 4, follow RFC 8785, the JSON Canonicalization Scheme. Exact integers and the sorted lists of the hash form are disco's own: RFC 8785 limits numbers to doubles and never reorders a list ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)). As a double, 18446744073709551615 would read back as 18446744073709552000.
+
+- **The plugin declares, the core applies.** Which lists have an order worth keeping is knowledge about the provider. Each plugin names them in `Ordered`, beside `Volatile` and `SecretPaths`, and sends every list as the provider returned it. The core applies all three in one order: redact, drop volatile members, sort.
+- **Sorted by default.** Every list that is not in `Ordered` is sorted for the hash. The order a provider happens to return therefore never causes a change, and one element more or fewer always does.
+- **Ordered lists.** `Ordered` is written by hand, for lists where the order is the meaning: S3's CORS rules, where the first matching rule wins ([AWS](https://docs.aws.amazon.com/AmazonS3/latest/userguide/testing-cors.html)), or the `Command` of a Lambda container. A reorder there changes the hash and is a `Modified` change. Each entry counts as a hint.
+- **Why the sort runs last.** Not chosen: sorting in the plugin, before redaction. It has three faults. A volatile member inside a list element can decide the stored order and cause a false change: a case built to trigger it logged 16,359 false changes in 20,000 pairs, and none with the sort in the core. A list of secrets is stored in an order that follows the secrets' values. And a list missing from the plugin's list loses the provider's order for good.
+- **What it costs.** A reorder of a list that is not in `Ordered` is never seen. The stored copy keeps the order from the scan that wrote the version, so after such a reorder it shows the old order until something else changes. A list in `Ordered` that the provider returns in an unstable order causes false changes, which the scan of an unchanged account catches before a release.
+- **Upgrades.** A plugin that changes `Ordered` sends a new `SchemaHash`. Under rule 8, a list that is ordered in only one of the two schemas is compared as a bag, so changing a list's treatment logs no change.
+- **Members at every depth.** Object members are sorted at every depth because JSON gives their order no meaning ([RFC 8259](https://rfc-editor.org/rfc/rfc8259)). With only the top level sorted, one document written two ways got two hashes in a Go check on December 2, 2026.
+- **Not chosen.** Sorting every list with no exception, because it would miss a reorder of CORS rules. Order marks taken from CloudFormation's `insertionOrder` ([AWS](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html)): among the lists it marks across its 1,830 schemas, 93% of top-level ones and 72% of nested ones are order-free. Also not chosen: sorting only the top level, for the reason the Go check above gives, and a hidden change type for reorders, for which no reason is recorded.
+- **Versioned.** These rules carry a version number in the database's metadata. A core that changes one bumps the number, and `db migrate` rewrites stored documents and hashes without logging a change, as `db redact` does for a new ruleset.
+
+**Paths.** One grammar serves every path in the tool: a collector's `Fields`, `Volatile`, `SecretPaths` and `Ordered`, an edge's `PropertyPath`, a diff entry and `--show`. It is a subset of JMESPath ([JMESPath](https://jmespath.org/specification.html)), the syntax `aws --query` and `az --query` already use ([AWS](https://docs.aws.amazon.com/cli/latest/userguide/cli-usage-filter.html), [Microsoft](https://learn.microsoft.com/cli/azure/query-az-cli2)). Every disco path is therefore a valid JMESPath expression. disco parses only this subset and links no JMESPath library.
+
+| Step | Written | Example |
+| --- | --- | --- |
+| A member | Its name, after a dot | `Placement.AvailabilityZone` |
+| A member whose name starts with a digit or holds anything but letters, digits and underscores | In double quotes, as a JSON string | `Tags."aws:cloudformation:stack-name"` |
+| Every element of a list | `[*]` | `SecurityGroups[*].GroupId` |
+| One element of an ordered list, counted from 0 | `[n]` | `CORSRules[1]` |
+
+- **Two roots.** A collector's paths, an edge's `PropertyPath` and `--show` start inside `Properties`. A diff path starts at the version document, so it begins with `Properties`, `Tags`, `ResourceName`, `AvailabilityZone`, `Relationships` or `Unread`.
+- **Indexes are rare.** `[n]` appears only in a diff entry, as its last step, under a list named in `Ordered`. Collector and edge paths always use `[*]`, so a reorder never renames an edge. A resource that reaches one target twice through the same path holds one edge.
+- **Keyed lists, later.** JMESPath's filter can address an element by a key member without new syntax, as in `BlockDeviceMappings[?DeviceName=='/dev/xvda']`. Not in release 0.1. Not designed: how a list gets its key member.
+
+**Diffs.** A `Modified` change stores the difference between two hash forms as a list of entries. Each entry is a path with the value before, the value after, or both: no `Before` means added, and no `After` means removed.
+
+- Objects are compared member by member, to any depth.
+- Lists are compared element by element, as whole values. The differ never looks inside a list element, so a diff path has at most one list step, and it comes last.
+- A list that is not in `Ordered` is compared as a bag, duplicates counted. An element that is gone gives `List[*]` with `Before`, and a new one gives `List[*]` with `After`.
+- A list in `Ordered` is compared as a sequence, by a longest-common-subsequence edit script. An element that is gone gives `List[n]` with `Before`, where `n` counts in the old list. A new one gives `List[n]` with `After`, where `n` counts in the new list. An element that moved gives both.
+- Edges need no special case. `Relationships` is never ordered, so an edge added or removed is an entry at `Relationships[*]`. `Unread` works the same way: a call that stops or starts being readable is an entry at `Unread[*]`.
+- Entries hold whole, redacted values, so a diff still reads after `db prune` has dropped the versions it came from. A ruleset upgrade re-redacts them with the versions, so a secret caught later leaves the change log too.
+- The price: a change inside a list element shows as that element removed and its new form added. Keyed lists are the fix.
+
+An instance changes type, swaps one security group, and has one tag changed and one added. A member on its collector's volatile list also changed, and the group it kept only moved, so neither of those shows. Nothing here is declared ordered. This is the prototype's output:
+
+```json
+[
+  {"Path": "Properties.InstanceType", "Before": "m5.large", "After": "m5.xlarge"},
+  {"Path": "Properties.SecurityGroups[*]", "After": {"GroupId": "sg-0123", "GroupName": "db-sg"}},
+  {"Path": "Properties.SecurityGroups[*]", "Before": {"GroupId": "sg-0def", "GroupName": "web-sg"}},
+  {"Path": "Relationships[*]", "After": {"RelationshipType": "References", "PropertyPath": "SecurityGroups[*].GroupId",
+    "TargetResourceId": "arn:aws:ec2:us-east-1:123456789012:security-group/sg-0123"}},
+  {"Path": "Relationships[*]", "Before": {"RelationshipType": "References", "PropertyPath": "SecurityGroups[*].GroupId",
+    "TargetResourceId": "arn:aws:ec2:us-east-1:123456789012:security-group/sg-0def"}},
+  {"Path": "Tags.env", "Before": "dev", "After": "prod"},
+  {"Path": "Tags.owner", "After": "platform"}
+]
+```
+
+A bucket has its two CORS rules swapped. `CORSRules` is declared ordered, so the move shows, and the methods inside the rule are sorted because that inner list is not declared:
+
+```json
+[
+  {"Path": "Properties.CORSRules[0]", "Before": {"AllowedOrigins": ["https://app.example.com"], "AllowedMethods": ["GET", "PUT"]}},
+  {"Path": "Properties.CORSRules[1]", "After": {"AllowedOrigins": ["https://app.example.com"], "AllowedMethods": ["GET", "PUT"]}}
+]
+```
+
+## CLI surface
+
+This section lists the commands of the command-line interface (CLI) and the rules they share. Every capability is a command with flags and JSON output, and the terminal user interface (TUI) adds nothing the CLI lacks.
+
+```text
+disco service-provider list | show <key> | policy <key>
+disco service-provider install <key>|<OWNER/REPO> [--from FILE] [--version VERSION] [--allow-downgrade] | upgrade <key> | remove <key>
+disco scan start <key> [--sub-account ID]... [--region ID]... [--service NAME]...
+                       [--resource-type TYPE]... [--concurrency N] [--unit-timeout DURATION]
+                       [--wait] [--fail-on denied,partial,failed] [provider options]
+disco scan list | show <scan> | units <scan> [--outcome denied] | resume <scan>
+disco partition list
+disco billing-account list
+disco sub-account list
+disco region list
+disco service list [--service-category NAME]
+disco resource list [--service-provider KEY] [--sub-account ID] [--region ID]
+                    [--service NAME] [--resource-type TYPE] [--tag key=value]
+                    [--as-of SCAN|TIME]
+disco resource show <ResourceId> [--history] [--as-of SCAN|TIME]
+disco relationship list --resource <ResourceId> [--direction in|out] [--depth N]
+                        [--as-of SCAN|TIME]
+disco diagram ...        see Diagram export
+disco quota list [--min-utilization PERCENT]
+disco change list [--since SCAN|TIME] [--change-type created,modified,deleted]
+                  [--exit-code]
+disco change show <change>
+disco diff <scan-a> <scan-b>
+disco import focus <key> <file>...
+disco coverage [<key>] [--billed]
+disco export [--format csv|jsonl]
+disco doctor [<key>]
+disco db migrate | check | backup | prune | redact | path
+disco tui
+```
+
+Global flags: `--db PATH`, `--output table|json|jsonl|csv`, `--csv-raw`, `--no-color`, `--quiet`, `--log-level LEVEL`, `--log-format text|json`. Each also reads a `DISCO_` environment variable, such as `DISCO_DB`. There is also a config file. Operations describes it, with its flag `--config PATH`, the flag `--allow-unverified-plugins` and the precedence: a flag wins over an environment variable, which wins over the file.
+
+- **Nouns are FOCUS display names in kebab case:** `service-provider`, `billing-account`, `sub-account`, `region`, `service`, `resource`. FOCUS is the billing specification whose terms disco reuses. One flag, `--sub-account`, selects an AWS account, an Azure subscription or a Google Cloud project.
+- **Other nouns are plain:** `partition`, `scan`, `relationship`, `quota`, `change`. FOCUS has no term for them.
+- **One identity per scan.** A scan uses whatever identity the SDK resolves. Repeating a provider option such as `--profile` runs one scan per identity, in sequence.
+- **JSON field names equal column IDs.** Scripts, exports and the TUI read one shape.
+- **Provider options are generated.** `scan start aws --help` lists `--profile` and `scan start azure --help` lists `--tenant-id`, both from the descriptor cached at install.
+- **Services answer to two names.** `--service` accepts a ServiceName or an API namespace such as `ec2`.
+- **Relationships follow versions.** `relationship list --as-of` shows the edges of the version that was current at that scan. `resource show --history`, `change show` and `diff` list edges added and removed beside property changes.
+- **Rebaselined is hidden.** `change list` leaves out `Rebaselined` entries unless `--change-type rebaselined` names them.
+- **FOCUS import is per provider.** `import focus` works only where the provider's plugin declares it. For any other provider it reports that there is no FOCUS export to import.
+- **No scheduler.** Cron or CI runs the tool, and scans of different Sub Accounts may run side by side. The database file is the state: on an ephemeral CI runner, restore it before a scan and save it after, or every run is a baseline.
+- **Exit codes.** 0 is success and 1 is an error. `change list --exit-code` returns 2 when changes exist. A scan returns 3 when an outcome named in `--fail-on` occurred, 4 when its Sub Account is locked by another scan, and 5 when its credentials expired.
+- **`--fail-on` names unit outcomes.** It also accepts the outcome `NotRun` as a name, as part 6 of Provider plugin code structure says.
+- **Long scans resume.** Unit outcomes are stored as they finish, so `scan resume` reruns only the units that did not complete.
+- **Permissions are inspectable.** `service-provider policy` prints the read-only permission set computed from the collectors. `doctor` probes it before a long scan.
+- **cobra 1.9 or later** carries the command tree, shell completions and generated reference docs. It is used with its default help, so that the linker can still drop unused code from the core. Binary size has the reason.
+
+## TUI
+
+`disco tui` is the terminal user interface (TUI), a second front end in the same binary. It calls only the application layer, so it cannot drift from the CLI.
+
+| View | Shows | Actions |
+| --- | --- | --- |
+| Home | recent scans, change counts, units that were denied or failed | open a scan or a change set |
+| Scan | service provider, then the Sub Accounts, Regions and services to include | start, watch per-unit progress and outcome, cancel |
+| Resources | Service Provider, Sub Account, Region, Service, Resource Type, Resource as a drill-down | filter, pick an as-of scan, open properties, tags, relationships, history and a relationship diagram to a chosen depth |
+| Changes | changes per scan, grouped by change type | open a path-level before and after diff |
+| Quotas | limits sorted by utilization | filter by Sub Account, Region or service |
+
+- **Library.** Bubble Tea v2 with Bubbles and Lip Gloss v2, out of beta since 23 February 2026 ([Charm](https://charm.land/blog/v2/)).
+- **Scans run in-process.** The application layer publishes progress as an event stream. The CLI prints it as lines and the TUI renders it as a live table.
+- **Parity is testable.** Each TUI action maps to one CLI command, and the TUI can show that command line.
+- **Relationship diagram.** Boxes and connectors on Lip Gloss's canvas and layers when the pane is wide, and a tree when it is narrow. More than 8 neighbors of one type fold into one counted node. Diagram export has the proof of concept that picked the canvas.
+
+## Diagram export
+
+This section covers how `disco` draws relationships. The requirement: the command-line interface (CLI) exports relationships as diagrams. The diagrams are rich and provider-themed, carry useful metadata, and arrive laid out so the viewer has little to rearrange. The terminal user interface (TUI) shows a much simpler diagram for one resource, out to a depth the user sets.
+
+What is decided:
+
+- draw.io is the only export format for now, and D2 is the planned second.
+- Each provider plugin supplies its own theme, because future providers are unknown: colors and shapes always, and icons only if it chooses, embedded or by URL.
+- 0.1, the first release, exports colors and shapes only. Icons and the D2 format come after 0.1.
+
+What is not decided:
+
+- The layout engine. A spike picks it; see "Layout for visibility".
+- The details of icon delivery below: the cache, the checks, the flags and the form an icon takes in the file. They are Candidate (not confirmed). The flags and the form an icon takes are designed with icons, after 0.1. Inferred: so are the cache and the checks, because icons as a whole come after 0.1.
+
+**The CLI writes files and renders nothing.** The core builds one diagram model, with a scope, groups, nodes, edges, metadata and a theme, and a small writer per format turns it into a file. The target tool does the rendering. No rendering library is linked, so the core's size budget is untouched.
+
+| Format | Status | Why | Laid out by | Icons |
+| --- | --- | --- | --- | --- |
+| draw.io | First, and the only format for now | The one common format that stores positions, editable shapes and per-shape data in the same file. Lucidchart imports it, and draw.io saves Visio files | `disco`: positions are in the file | Optional: the plugin's icon set, written into each node |
+| D2 | Planned second | The richest text format for nested infrastructure: containers, icons, tooltips, links and classes | The `d2` command, with the engine and direction chosen in the file | Optional: the same icon set, as files or URLs named in the file |
+
+**Why draw.io leads.** Needing little rearranging means positions in the file, and of the common formats only draw.io carries them with editable shapes. Its format is documented with a schema ([draw.io](https://www.drawio.com/docs/reference/diagram-generation/)). A shape can hold custom properties, which show as a tooltip on hover, plus links, tags and layers ([draw.io](https://www.drawio.com/docs/manual/shapes/shape-data/)). Lucidchart imports draw.io files ([Lucid](https://help.lucid.co/hc/en-us/articles/16389149809428)), and AWS's own Workload Discovery exports to the format ([AWS](https://docs.aws.amazon.com/solutions/latest/workload-discovery-on-aws/features-and-benefits.html)).
+
+**D2 comes second, not first.** The requirement is a layout that needs little rearranging. A draw.io file carries the positions `disco` computed, so every viewer opens the same picture, and its shapes stay editable by hand. A D2 file is laid out by whichever `d2` build and engine the viewer runs, so `disco` can only hint at the result. D2's strengths make it the right second format: it is text, it diffs in review, and since v0.9.0 it renders PNG and PDF without a browser ([D2](https://github.com/d2lang/d2/releases/tag/v0.9.0)).
+
+**Layout for visibility.**
+
+- **Scope and nesting do most of the work.** A diagram starts from one resource and a depth, or from a Sub Account and Region. Containment is drawn as nesting, never as lines. Past a node cap, siblings of one type fold into a single counted node.
+- **draw.io positions come from a layout engine in the tool.** The engine is not chosen. The layout spike, a planned comparison that has not run, tries the three candidates below on real inventories. For each it scores overlaps, edge crossings, aspect ratio and truncated labels.
+  - Candidate (not confirmed), and the preferred one: ELK's layered algorithm with nested groups, through elk-go, the native Go port that D2 now uses ([elk-go](https://github.com/d2lang/elk-go)). draw.io and D2 use the same engine family for their own layouts. Caveats: elk-go had 10 commits and no release when checked (the date of the check is not recorded), it targets D2's ELK profile only, and it is licensed under the Eclipse Public License 2.0 (EPL-2.0).
+  - Graphviz's dot compiled to WebAssembly ([go-graphviz](https://pkg.go.dev/github.com/goccy/go-graphviz)).
+  - A plain nested grid that leaves edge routing to draw.io.
+- **D2 will be laid out by its renderer.** The export will set the knobs D2 offers: direction, grouping and the ELK engine.
+
+**Layout in 0.1.** 0.1 ships whichever layout wins the spike and does not wait for a legal read. Both engines are EPL-licensed, and the release is MIT. An EPL-2.0 engine is allowed in 0.x releases, and a legal read is needed before 1.0. The engine is the one named exception to the CI check that fails on a licence outside MIT, BSD, ISC, Apache-2.0 and MPL-2.0.
+
+Not verified, and not legal advice: EPL-2.0 section 3 is read here to mean that the release must keep the engine's source available under the EPL, say how to get it, and leave everyone's rights to that source intact ([EPL-2.0](https://www.eclipse.org/org/documents/epl-2.0/EPL-2.0.pdf)). On that reading, an engine that wins ships in its own package, unmodified or with its changes published, and the release notices carry the EPL text and a link to that source.
+
+**The theme comes from the plugin: colors and shapes always, icons only if it has them.** `disco` ships no provider artwork and assumes no shape library in the target tool. Each plugin's descriptor carries a theme, so a provider added later needs no change to the core or to a writer. A provider may ship no icons at all and rely on color and shape. Not chosen: draw.io's built-in AWS, Azure and Google Cloud shape libraries, because a provider that draw.io has no library for would have no icons. The plugin's own icon set is the only mechanism.
+
+```go
+// Part of package plugin, as Descriptor.Theme
+type Theme struct {
+	Default    Style          // the baseline look
+	Categories []Category     // "database", "network": a name and a style
+	Services   []ServiceStyle // ApiService: its category, and any overrides
+	Types      []TypeStyle    // ResourceType: any overrides
+	Groups     []GroupStyle   // Sub Account, Region and network containers
+	Icons      []Icon         // optional: empty for a theme of colors and shapes
+	IconTerms  string         // the provider's terms for its icons, shown at install
+}
+
+// Style is how a node looks. Every field is optional.
+type Style struct {
+	Color  string // "#RRGGBB"
+	Shape  string // one of the shared shapes below; Rounded when none is set
+	IconId string // an entry in Icons
+}
+
+type Category struct {
+	CategoryId string
+	Name       string
+	Style      Style
+}
+
+type ServiceStyle struct {
+	ApiService string
+	CategoryId string
+	Style      Style
+}
+
+type TypeStyle struct {
+	ResourceType string
+	Style        Style
+}
+
+// GroupStyle styles a container. Color draws its border and IconId its corner icon; Shape is ignored.
+type GroupStyle struct {
+	Scope        string // "SubAccount", "Region" or "AvailabilityZone"; empty for a resource container
+	ResourceType string // a resource drawn as a container, such as a virtual network
+	Style        Style
+}
+
+type Icon struct {
+	IconId    string
+	MediaType string // image/svg+xml or image/png
+	Sha256    string // of the image bytes
+	Embedded  bool   // the plugin carries the bytes and serves them on the "icons" op
+	Url       string // otherwise an https URL: one image, or an archive
+	Member    string // the image's path inside that archive
+}
+```
+
+**Shapes.** A theme can give any category, service or ResourceType a shape from one shared set, so a database can be the traditional cylinder. The set is closed and lives in `plugin`. Each shape is native to draw.io ([draw.io](https://www.drawio.com/docs/reference/diagram-generation/style-reference/)) and to D2 ([D2](https://d2lang.com/tour/shapes/)), so it survives the second format.
+
+| Shape | Suggested for | draw.io | D2 |
+| --- | --- | --- | --- |
+| `Rounded` | The default | `rounded=1` | `rectangle` |
+| `Rectangle` | A plain box | `rectangle` | `rectangle` |
+| `Cylinder` | Database, data store | `cylinder3` | `cylinder` |
+| `Queue` | Queue, stream | `cylinder3`, turned with `direction` | `queue` |
+| `StoredData` | Object or file storage | `dataStorage` | `stored_data` |
+| `Document` | File, template | `document` | `document` |
+| `Package` | Image, bundle | `folder` | `package` |
+| `Hexagon` | Compute | `hexagon` | `hexagon` |
+| `Cloud` | Outside the estate | `cloud` | `cloud` |
+| `Oval` | Endpoint | `ellipse` | `oval` |
+| `Diamond` | Routing, decision | `rhombus` | `diamond` |
+| `Person` | Identity | `umlActor` | `person` |
+
+The tool names come from each tool's documentation. Candidate (not confirmed): the "Suggested for" column. Not tested: no shape has been opened in draw.io. The export spike, a planned trial of the draw.io writer that has not run, settles both.
+
+- **One order for everything.** Color, shape and icon each come from the most specific level that sets them: ResourceType, then service, then category, then the theme's default. With nothing set, a node is a rounded rectangle.
+- **Icon or shape.** A node is drawn as its icon when icons are on and the icon is set at least as specifically as the shape. Otherwise it is drawn as its shape, in its color. So a provider can give one service a cylinder even where its category has an icon.
+- **Icons are optional three times over.** A provider may ship none. An install may fail to fetch them, which is a `doctor` warning and not a failed install. A user may switch them off; the flag for that is designed with icons, after 0.1. Each case still yields a full diagram in colors and shapes.
+- **A shape outside the set.** A provider draws it as an SVG and ships it as an icon. Not chosen: native custom geometry, because draw.io can draw a stencil from XML ([draw.io](https://drawio.com/doc/faq/shape-complex-create-edit)), but D2 documents only its fixed catalog.
+- **Two icon sources, one cache.** An embedded icon ships inside the plugin and is read over one op, `icons`, which is the method `Provider.Icons` of the provider contract. A URL icon is fetched by the core. Both happen at `service-provider install` and `upgrade`, the only times `disco` uses the network, and fill a content-addressed cache under the XDG data directory. An offline install takes the icon archive from disk; the flag for that is designed with icons, after 0.1. Export never fetches.
+- **Checked like any download.** Each icon must match its SHA-256. Only SVG and PNG are accepted, under a size cap, and an SVG with scripts or external references is refused.
+- **Generated, like collectors.** Categories come from the provider's own taxonomy where it publishes one. A default table maps common category names to shapes, such as database to `Cylinder`, and declarative hints override it for a category, a service or a type. Icons are matched by name against the files in the provider's icon package, with hints for the misses, and `coverage` counts the types that resolve at each level. AWS Labs publishes the official AWS icons with category colors ([AWS Labs](https://github.com/awslabs/aws-icons-for-plantuml)). Structurizr's themes ([Structurizr](https://docs.structurizr.com/ui/diagrams/themes)) and Powerpipe's categories ([Powerpipe](https://powerpipe.io/docs/powerpipe-hcl/graph)) show the same shape of data works across providers. Not tested: the matching of icons by name.
+- **In the draw.io file.** A shape node is a native draw.io shape with its label inside, stroked in its color and filled with a light tint of it. An icon node is an image shape with its label underneath; draw.io's `image` style key takes a URL or a data URI ([draw.io](https://www.drawio.com/docs/reference/diagram-generation/style-reference/)). In 0.1 every node is drawn as its shape. Not designed: whether the writer puts the data URI in the file, so that the file opens anywhere and offline, or the icon's URL. That choice and its flags are designed with icons, after 0.1.
+- **Embedding costs file size.** draw.io stores a full copy of an embedded image in every shape that uses it. A shared-definition form stores one copy, but it is experimental and off by default, and draw.io builds older than January 2026 show those shapes blank ([draw.io](https://www.drawio.com/docs/reference/style-compression/)). The writer starts with full copies. Not measured: file size at 1,000 nodes. The draw.io export spike measures it. The icon spike, after 0.1, pins the exact data URI form, because a style value cannot hold a semicolon ([draw.io](https://www.drawio.com/docs/manual/styles/svg-css-variables/)).
+- **Terminal.** The TUI uses the category colors for box borders. It draws neither icons nor shapes: every node is a box.
+
+**Provider icons are not the project's to license.** AWS says customers and partners may use its icons to create architecture diagrams ([AWS](https://aws.amazon.com/architecture/icons)), and the AWS Labs package states CC-BY-ND 2.0 for the icons. Microsoft permits use in architectural diagrams, allows copying and distribution only for that use, and forbids cropping, flipping or rotating ([Microsoft](https://learn.microsoft.com/en-us/azure/architecture/icons/)). Google's icon library says its product icons may be used freely to reference its technology, for instance in architecture diagrams ([Google Cloud](https://cloud.google.com/icons)). None of that is MIT.
+
+The two icon sources separate who redistributes the files. By URL, the user's machine fetches the provider's official package and `disco` redistributes nothing, as AWS's awsdac does ([awsdac](https://github.com/awslabs/diagram-as-code)). Embedded, the plugin redistributes the files, which the provider's terms must allow.
+
+So the order is:
+
+1. Every plugin ships colors and shapes first, which need no one's artwork.
+2. The first three provider plugins then add icons by URL. The cost: official package URLs change between releases. Not measured: the sizes of the providers' icon packages.
+3. A plugin embeds icons only after a legal read clears it.
+
+**Useful metadata.**
+
+- **Node:** shape or icon, ResourceName and short type. Chosen tags and property paths by flag. The rest travels as shape data: ResourceId, ResourceType, Sub Account, Region, tags and the scan.
+- **Edge:** labeled with the property that holds the reference and styled by relationship type. Every relationship has the type `References` for now.
+- **Diff:** with `--diff`, nodes and edges added, removed or changed between two scans are colored. Each resource version stores its own edges, which makes this exact.
+- **Frame:** provider, scope and filters, scan and time, tool version and a legend.
+- **Redaction:** only properties that have been through redaction reach a diagram.
+
+**TUI diagram: Lip Gloss canvas and layers, picked by a PoC.** The TUI draws the diagram of one resource as boxes and connectors on the canvas and layers of Lip Gloss, a library the TUI already uses beside Bubble Tea.
+
+- **Boxes or tree.** The TUI draws boxes when the pane is wide enough and a tree when it is narrow. Candidate (not confirmed): a key to switch between the two.
+- **Folding.** More than 8 neighbors of one type fold into one counted node.
+
+Lip Gloss was picked over mermaid-ascii by a proof of concept (PoC). Measured on December 2, 2026: one neighborhood of 17 resources and 19 references around an EC2 instance was drawn by both candidates at depths 1 to 3. A harder variant added a self-reference, a mutual reference and a reference between two neighbors. Versions: Lip Gloss v2.0.0 ([Charm](https://github.com/charmbracelet/lipgloss/releases/tag/v2.0.0)) and mermaid-ascii 1.6.2 ([mermaid-ascii](https://github.com/AlexanderGrooff/mermaid-ascii)).
+
+| Measure | Lip Gloss canvas and layers | mermaid-ascii |
+| --- | --- | --- |
+| Depth 1, columns × rows | 105 × 26 | 114 × 55, or 89 × 67 with two-line labels |
+| Depth 2, columns × rows | 179 × 26 | 190 × 55, or 142 × 67 |
+| Depth 2 in 120 columns | Fits with edge labels hidden: 108 × 26 | Fits with edge labels hidden: 96 × 67 |
+| Depth 2 in 80 columns | Does not fit: 92 wide | Fits with two-line labels and edge labels hidden: 80 × 47 |
+| One render at depth 2 | About 2 ms | About 25 ms |
+| Hub with 50, then 200 neighbors | 8 ms, then 34 ms | 453 ms, then 6.5 s |
+| Edge labels | Each sits on the outer resource's own row | They sit on shared trunks, and two overprinted each other |
+| Lines | Edges merge only where they share an endpoint | Edges with different endpoints merge, so a line reads as a reference that does not exist |
+| Self-reference under a width limit | Drawn inside the box | Panic: index out of range |
+| Names holding `-->` or `"]` | Drawn as text | Split into extra boxes and edges. No escape syntax found |
+| Selection, mouse, scrolling | Positions come from `disco`'s own layout: a hit test returned the resource, and an 80 × 24 window clipped cleanly | Positions are not exported |
+| Per-resource style | Any Lip Gloss style | Text color only. With one colored node its width check counted escape codes: 514 columns reported for 114 |
+| Added to a stripped binary | Nothing beyond Lip Gloss, plus about 300 lines of layout code in `disco` | 0.5 MB, with logrus, gookit/color and orderedmap |
+
+The canvas renderer at depth 1, colors stripped. The resource sits in the middle, what it references runs right, and what references it runs left.
+
+```text
+                                                                                     ╭────────────────╮
+                                                                                     │ al2023-2026.11 │
+                                                          ╭─────────────── ImageId ─▶│ AMI            │
+                                                          │                          ╰────────────────╯
+                                                          │                          ╭──────────────────╮
+                                                          │                          │ web-profile      │
+╭──────────────╮                                          ├──── IamInstanceProfile ─▶│ Instance Profile │
+│ 203.0.113.10 │                                          │                          ╰──────────────────╯
+│ Elastic IP   │──────── InstanceId ─╮                    │                          ╭────────────────╮
+╰──────────────╯                     │                    │                          │ ssh-sg         │
+╭───────────────────╮                │   ╔══════════════╗ ├──────── SecurityGroups ─▶│ Security Group │
+│ eni-07c2          │                │   ║ web-1        ║ │                          ╰────────────────╯
+│ Network Interface │─┬─ Attachment ─┼──▶║ EC2 Instance ║─┤                          ╭────────────────╮
+╰───────────────────╯ │              │   ╚══════════════╝ │                          │ web-sg         │
+╭──────────────╮      │              │                    ├──────── SecurityGroups ─▶│ Security Group │
+│ web-tg       │      │              │                    │                          ╰────────────────╯
+│ Target Group │──────┼─ Targets ────╯                    │                          ╭──────────╮
+╰──────────────╯      │                                   │                          │ public-a │
+                      │                                   ├─┬──────────── SubnetId ─▶│ Subnet   │
+                      │                                   │ │                        ╰──────────╯
+                      │                                   │ │                        ╭────────────╮
+                      │                                   │ │                        │ vol-0a41   │
+                      │                                   ╰─┼─ BlockDeviceMappings ─▶│ EBS Volume │
+                      │                                     │                        ╰────────────╯
+                      │                                     │
+                      ╰─ SubnetId ──────────────────────────╯
+```
+
+- **Why the canvas wins.** Not chosen: mermaid-ascii, because it failed on correctness, not looks: lines that mislead, a crash on a self-reference, and resource names that change the graph. Those come from feeding free text to a general flowchart engine. Its real advantage, no layout code, is small here, because a neighborhood lays out as columns by distance.
+- **Where mermaid-ascii did better.** Its compact layout is narrower at the tight end. It fit depth 2 into 80 columns and depth 3 into 120, where the canvas did not. It paid in height: 47 rows against 26.
+- **What the PoC renderer still lacks.** Folding for hubs: 200 neighbors drew 600 rows. Fewer crossings, and a crossing glyph that cannot be read as a junction. A rule for two different labels on one row, which it joins with a slash today.
+- **Narrow panes.** Past depth 1, neither candidate fits 80 columns with edge labels. The canvas clips to a scrolling window. Lip Gloss's tree package drew the same neighborhood in 58 columns at every depth, which is why the tree serves narrow panes. Its limit: it omits a reference between two neighbors that is not on a path through the center.
+- **Limits of the run.** Output was rendered to strings, not inside Bubble Tea. Lip Gloss v2.0.0 was tested, not the newest release, because the sandbox had Go 1.24. Timings come from one shared machine. Not checked: mermaid-ascii's issue tracker, for the panic.
+
+**Checked and set aside.**
+
+- Not planned: Mermaid, Graphviz DOT and PlantUML exports. draw.io is the format for now and D2 the next.
+- Not chosen: mermaid-ascii, because it lost the TUI PoC above ([mermaid-ascii](https://github.com/AlexanderGrooff/mermaid-ascii)).
+- Not chosen: gogv, a pure-Go Graphviz, because it draws no images or HTML labels yet ([gogv](https://github.com/ekalinin/gogv)).
+- Not chosen: AWS's awsdac, because it draws AWS-style PNG and draw.io files but expects a declared layout.
+- Not chosen: D2 as a linked renderer. It is not needed, because the CLI only writes files, and its text renderer for terminals is beta ([D2](https://d2lang.com/tour/exports/)).
+- As an export target D2 carries a smaller risk, though one worth knowing: its company closed in 2026 and it continues as a non-profit with one part-time maintainer ([D2](https://d2lang.com/blog/d2-non-profit/)).
+
+**The command.** `--format` has one value today, so adding `d2` later breaks nothing. Not designed: the icon flags `--icons` and `--icons-from`. They are designed with icons, after 0.1.
+
+```text
+disco diagram (--resource <ResourceId> [--depth N] | [--sub-account ID] [--region ID] [--service NAME])
+              [--as-of SCAN|TIME] [--diff SCAN] [--format drawio]
+              [--label-tag KEY]... [--show PATH]... [--max-nodes N] [-o FILE]
+```
+
+## Operations
+
+This section sets how a scan behaves while it runs, how the database is kept safe from a crash, where settings and files live, and how releases are versioned and licensed. "Unit" means a scan unit throughout.
+
+- **API pressure.** Fast by default: many units in flight, with each SDK backing off only when the provider throttles. `--concurrency` lowers it. The cost is that a scan can use up request allowance the account's other tooling needs while it runs. The default number comes from sandbox measurements. Not measured: that number.
+- **Time-outs.** A unit that outlives `--unit-timeout` is cancelled. It is recorded as `Partial` if records had arrived and as `Failed` if none had. The clock runs only while the core is ready to read. A plugin that stops answering is killed and restarted.
+- **Cancellation.** The first interrupt stops new units and cancels those in flight, which are recorded by the same rule as a time-out, so that `scan resume` picks them up. A second interrupt exits at once.
+- **Retries.** A unit that ended `Failed` or `Partial` for a reason that may pass is run once more, after every other unit has finished. Those reasons are throttling the SDK gave up on, a provider or network fault, an unknown error, a time-out and a plugin that died. No unit runs a third time in one scan. The unit keeps the second outcome and a count of attempts, and `scan resume` remains the way to try again later.
+- **Expired credentials.** A unit that ends with `CredentialsExpired` stops the scan. No new unit starts, units in flight are cancelled and recorded as for a cancellation, and finished units keep their results. The command names the identity, prints the `scan resume` line to run after signing in again, and exits with code 5. `scan resume` continues only under the same principal. Each plugin maps its SDK's expiry errors to the code: on AWS those include `ExpiredToken` and `ExpiredTokenException` ([AWS](https://docs.aws.amazon.com/STS/latest/APIReference/CommonErrors.html)).
+- **Scan resume.** Best effort. `scan resume` runs the units of an interrupted scan that have no outcome or were cut short. It refuses when the plugin's version or the signed-in principal has changed since, and a new scan is then the way forward. A scan row holds a state and a heartbeat, and the next command marks a scan whose process died as interrupted.
+- **Crash safety.** Seven measures keep a crash from leaving corrupt or half-written data.
+  1. Everything a unit produces, its records, versions, changes, edges and outcome row, is written in one transaction, so a unit is either all there or absent.
+  2. The scan row holds a state and a heartbeat, as under Scan resume.
+  3. The file carries an application ID and a schema version. disco refuses a file that is not its own or is newer, and migrates inside one transaction after a safe copy.
+  4. `db check` runs SQLite's integrity checks and `db backup` makes a consistent copy. The live file is never copied by hand.
+  5. The documentation says not to keep the database on a network filesystem, where SQLite's write-ahead log does not work ([SQLite](https://www.sqlite.org/wal.html)). disco does not look for one.
+  6. A full disk fails the unit cleanly and stops the scan.
+  7. A CI test kills the core and the plugin at random points, hundreds of times, then checks integrity and that no half-written unit is visible.
+
+  Not ruled out: a drive that reports data as written when it is not, someone copying or editing the file while a scan runs, and silent decay of the disk.
+- **Durability.** SQLite runs with `synchronous=NORMAL` in write-ahead log mode, and with `checkpoint_fullfsync` on macOS. SQLite's documentation, read on December 6, 2026, says a killed process loses no committed transaction at any setting, and that with `NORMAL` a power cut or operating-system crash cannot corrupt the file but may roll back the last commits ([SQLite](https://www.sqlite.org/pragma.html#pragma_synchronous)). A unit lost that way is scanned again. On macOS an ordinary sync does not reach the drive, so the full sync is asked for at each checkpoint ([SQLite](https://www.sqlite.org/pragma.html#pragma_checkpoint_fullfsync)). Inferred from that documentation and not tested: the file stays sound on macOS with the full sync at checkpoints only. Build step 1 tests it. Not chosen: a full sync on every commit, which loses nothing in a power cut and costs one disk flush per unit. Not measured: that cost.
+- **Logging.** `log/slog` to stderr, as text or JSON. Plugin stderr passes through the redactor into the same log. SDK wire logging stays off unless a debug flag asks for it, because it can include raw responses.
+- **Untrusted strings.** Names, tags and property values are written by whoever can write to the account. Table and TUI output strip control characters. CSV output puts a single quote before a cell that starts with `=`, `+`, `-` or `@`, unless `--csv-raw` is set. JSON output is exact.
+- **Configuration.** Flags, `DISCO_` environment variables and a config file. The file is TOML at `$XDG_CONFIG_HOME/disco/config.toml`, and `--config PATH` names another. A flag wins over an environment variable, which wins over the file. The file never holds credentials. One yes-or-no setting lets a plugin run when the core cannot verify it as first-party. It is off by default: `plugins.allow-unverified` in the file, `--allow-unverified-plugins` as a flag and `DISCO_ALLOW_UNVERIFIED_PLUGINS` in the environment.
+- **Paths.** XDG base directories on Linux and macOS: the database, plugins and icon sets under the data directory, cached descriptors under the cache directory, the config file under the config directory. `--db` overrides the database path, and `db path` prints it.
+- **Network.** The core uses the network only to install or upgrade a plugin, including that plugin's icon set when it comes by URL, and it honors the standard proxy variables. `service-provider install --from` installs from a local archive and its manifest with the same signature check. There is no telemetry and no update check.
+- **Releases.**
+  - Semantic versioning. The core and each plugin are released separately and carry their own versions.
+  - Because they are released separately, the plugin contract has a version of its own. A plugin reports the contract version it speaks in its first answer, and the core runs it only when the major number matches, with a message that says which side to upgrade. The contract version is two numbers, MAJOR.MINOR.
+  - Each plugin has a repository of its own, such as icearp/disco-aws. The contract package is a Go module of its own inside the core's repository, github.com/icearp/disco/plugin, and the first two numbers of its version are the contract version.
+  - From 1.0, a breaking change to a documented view or to JSON output needs a new major version. Before that, a 0.x release may make one and says so in its notes.
+  - Release archives carry the license notices of the linked dependencies.
+  - Each core release also publishes a checksum file of its archives, named `SHA256SUMS`, for Homebrew and for people. It is not signed: only the self-update command would read a signature, and that command is parked (see Self-update (parked)).
+- **License.** MIT.
+
+## Threat model and release integrity
+
+disco runs with the user's cloud credentials and writes a map of the user's estate to disk. The table lists each threat, what limits it and what is left. The points under the table describe how a release is made trustworthy: build provenance, plugin verification, the signing key, the toolchain and the dependencies.
+
+| Threat | What limits it | What is left |
+| --- | --- | --- |
+| A fake or altered disco download | Every release archive carries signed build provenance, checked with `gh attestation verify` | A user who skips the check. Provenance shows where a binary was built, not that its code is safe |
+| An altered plugin | Each plugin release publishes a manifest signed with the project's ECDSA P-384 key, naming the plugin, its version, the contract version and the SHA-256 of each archive. The core embeds two public keys, the current and the next, checks the signature, then checks the archive. The manifest also lists the SHA-256 of each executable, and the core checks the signature and the executable again each time it starts a plugin. The current key is in AWS KMS and cannot be copied out; only the release workflow may ask for a signature. The next key is a second KMS key that the release workflow may not use. Every archive also carries signed build provenance. Nothing is fetched during a scan | A stolen signing key signs anything until a core release retires it, and no public log shows the misuse; the provenance on each archive is the record to check against. Nothing signed says which release is the latest, so someone who controls the download path can hide a newer one. The check at each start identifies a plugin. It is no defence against someone who can write to the plugin folder as the user, because they can replace the core as well. With unverified plugins allowed, a replaced plugin runs after a warning |
+| A plugin misuses the user's credentials | First-party plugins are generated, and a plugin the core cannot verify as first-party is refused unless the user opts in. Collectors call only operations classed as read-only and control-plane, minus the two deny-lists: the secret reads that are never called, and reads known to change the account. Scanning under the role that `service-provider policy` prints makes the provider enforce it | A third-party plugin the user chose to allow: only the permissions of the scan role limit it. Actions the provider has not classified. A read that changes the account and is not yet on the list: the provider's flags marked the one measured case as not a write. Both deny-lists are empty for the six AWS services of build step 3, as checked on December 12, 2026 (part 5 of Provider plugin code structure, and `docs/research/generator-spike.md`). Not checked: services beyond the six |
+| Secrets in provider responses | The core redacts them before anything is hashed or written, and redacts when in doubt. Plugin stderr passes through the redactor, and SDK wire logging stays off | A secret that no rule matches |
+| Someone copies the inventory file | Mode 0600. disco does not encrypt it, so use the machine's disk encryption | The file still maps the user's estate. Backups, and the CI cache that carries it between runs, need the same care |
+| Hostile names, tags and values | Control characters are stripped from tables and the TUI, formula cells are quoted in CSV, and an SVG icon holding a script is refused. A diagram label is never parsed as HTML: draw.io does that only when a style sets `html=1` ([draw.io](https://www.drawio.com/docs/reference/file-format/)), and the writer leaves it unset | Not tested until the export spike: how draw.io treats shape data |
+| A huge or endless response | `MaxRecordBytes`, unit time-outs and bounded concurrency | Disk growth, which `db prune` bounds |
+| Another local user | Both processes run as the user over anonymous pipes, and nothing listens on a socket | Anyone already running as the user holds the user's credentials too. Out of scope |
+| A compromised dependency or build step | go.sum pins every module. CI fails on a govulncheck finding and on a licence outside the allow-list. Release builds use one pinned Go version, and the workflow's actions are pinned by commit. Each archive's provenance names the workflow and the commit that built it | A vulnerability nobody has reported yet, and a dependency that was malicious from the start. Whoever can change the release workflow can have the current key sign while they are in. They cannot copy it and cannot use the next key. Whoever takes over the AWS account that holds the keys can use both |
+
+**Provenance.** The release workflow attests every archive, of the core and of each plugin, with GitHub's artifact attestations: a statement of the repository, commit and workflow that built it, signed through Sigstore, with no key for the project to keep ([GitHub](https://docs.github.com/en/actions/concepts/security/artifact-attestations)). `gh attestation verify disco_linux_arm64.tar.gz -R OWNER/disco` checks one ([GitHub CLI](https://cli.github.com/manual/gh_attestation_verify)), and it can run offline from a downloaded bundle ([GitHub](https://docs.github.com/en/enterprise-cloud@latest/actions/how-tos/secure-your-work/use-artifact-attestations/verify-attestations-offline)). The archive name is only an example.
+
+Its limits: GitHub rates this SLSA v1.0 Build Level 2. Level 3 needs the build in a reusable workflow, which can follow. On GitHub's free plans attestations exist only for public repositories, so the repository must be public by the first release.
+
+**Plugin verification.** Plugins are released apart from the core, so the core cannot carry their checksums. Each plugin release publishes one signed manifest of its own, and the core holds only the public keys.
+
+- **The manifest.** The files are `manifest.json` and `manifest.json.sig`, as release assets and beside the installed plugin. The fields are Name, Version, ContractVersion, and Archives with OS, Arch, FileName, SHA256 and ExecutableSHA256 for each platform. The signature covers the exact bytes of `manifest.json` and is in ASN.1 DER. Not checked: that AWS KMS returns the signature in that form.
+- **At install.** The core checks the manifest's signature against the public keys it embeds, then checks the archive's SHA-256 against the manifest.
+- **At each start.** The core keeps the manifest and its signature beside the installed plugin and checks both each time it starts the plugin, together with the SHA-256 of the executable.
+- **First-party.** A plugin is first-party only when that check passes, never because it says so. A plugin that fails it is refused unless the setting that allows unverified plugins is on. There is no partner grade, no store of other publishers' keys and no registry.
+- **The core does not verify the Sigstore attestation itself**, because of what that adds to the binary. Measured on December 6, 2026 (`docs/research/plugin-signing.md`), with sigstore-go v1.4.1 and Go 1.27 on linux/amd64: a program that downloads an archive and verifies its attestation is 18.6 MB, against 5.9 MB without the verification and 6.6 MB with an Ed25519 signature check. It links `text/template` and `html/template`, and the linker's pruning of unused methods is off in it. Not measured: the size with the ECDSA P-384 check that the design uses. Inferred: no difference, because the core's HTTPS client already links that curve.
+- **Where this sits in practice.** A review of how other tools check their plugins (`docs/research/plugin-signing.md`, December 6, 2026) found no industry standard. Practice runs from no check at all (gh extensions, kubectl plugins), through a pinned checksum (Packer, krew), to a signature checked against a key the host embeds (Terraform, Helm 4), which is where this design sits. Read second-hand; the Sources section lists the pages.
+- **The limit.** Someone who can write to the plugin folder as the user can replace the core too, so the check identifies a plugin and does not defend against a local attacker.
+- Not measured: the time to hash an executable at each start.
+
+**Signing key.** Signatures are ECDSA with the NIST P-384 curve and SHA-384.
+
+- **Reasons for the algorithm.** Compliance rules name NIST curves. Key services hold such keys. Two events of early December 2026 point the same way:
+  - OpenSSH changed the default key that `ssh-keygen` makes from Ed25519 to ECDSA with a 384-bit curve on December 3, 2026 ([OpenSSH](https://github.com/openssh/openssh-portable/commit/5b63da24d393ec5f08ec4371e09b692fc86587a8), read on December 6, 2026; the commit message gives no reason).
+  - An NSA advisory of December 1 or 2, 2026 is reported to tell owners of National Security Systems to flag elliptic curves other than P-384 or P-521, and EdDSA ([Network World](https://www.networkworld.com/article/4256431/nsa-urges-immediate-post-quantum-shift-after-ai-labs-report-cryptography-breakthroughs-2.html), read second-hand on December 6, 2026). Not verified: the advisory itself could not be read. The reports say no break of any curve has been published.
+- **Not post-quantum.** P-384 is not post-quantum. Not chosen: P-384 together with ML-DSA, the post-quantum signature standard that Go 1.27's standard library includes. A later core release can require a second signature.
+- **Where the keys are.** Both private keys are AWS KMS keys in one AWS account, and neither can be copied out. The account is a new one, used only for release signing. The cost of one account: whoever takes it over can use both keys, where a key kept offline would have stayed out of reach.
+- **The current key.** Each plugin's release workflow holds no secret. It proves its repository and its protected environment to AWS through GitHub's identity federation, and may only ask KMS to sign with the current key.
+- **The next key.** It is a second KMS key that the workflow's role may not use. It is used by hand at a rotation. Its policy names the project's owner alone, requires multi-factor authentication and denies the release role.
+- **Two embedded keys.** The core embeds the current public key and the next one, so a key is retired by an ordinary core release.
+- **Rotation.** A key is rotated only when needed: after suspected misuse, or to change the algorithm. The steps:
+  1. Create a new next key.
+  2. Release a core that embeds the old next key as current and the new one as next.
+  3. Point the release role at the new current key.
+  4. Release each plugin again, signed with it.
+  5. Disable the retired key.
+- **After a rotation.** A new core no longer trusts the retired key, so a plugin installed under it is refused at start until it is upgraded. The message says so and names the upgrade command. A core two rotations behind refuses newer plugin releases and says to upgrade the core.
+
+**Toolchain.** Both `go.mod` files require Go 1.27. Release builds use one pinned Go version. Developers and CI may use a newer one. The cost is that a size or pruning regression can first show at release time.
+
+**Dependencies.** `go.sum` pins every module. CI fails on a `govulncheck` finding, and on a licence outside MIT, BSD, ISC, Apache-2.0 and MPL-2.0. The EPL-2.0 layout engine is the one named exception: allowed in 0.x, with a legal read needed before 1.0.
+
+### Self-update (parked)
+
+This section holds a parked design. It is not part of the first release: 0.x has no self-update command, and Homebrew, the install script and `go install` upgrade the core. The design is kept so that it need not be worked out again. Candidate (not confirmed): everything below. None of it is built. The signature on the core's checksum file is parked with it, because this command is the only thing that would read it.
+
+```text
+disco self upgrade [--check] [--version VERSION]
+```
+
+The command replaces the running `disco` file with a newer release, after checking that release with the keys the running core embeds. `--check` reports the installed and the newest version and changes nothing. `--version` names a release, and is the only way to go to an older one. The name follows `service-provider upgrade`: same verb, noun first.
+
+**It is plugin install with a different target.** Downloading over HTTPS, checking a signature against the two embedded keys, comparing a SHA-256, taking one executable out of an archive and putting a file in place by rename are all needed for plugins already. One internal package does them for both. The parts that are new: finding the core's own file, refusing where an upgrade would break an installation, and swapping a file that is running.
+
+**Steps.** Each one must pass before the next starts.
+
+1. **Find the file.** The path of the running executable, with symbolic links resolved.
+2. **Refuse where it should not run.** The command never asks for more rights. It refuses in three cases:
+   - A build that the release workflow did not make, such as one from `go install` or a local build. It carries no release marker, and a release would replace it with something else.
+   - A file inside a Homebrew installation. Homebrew owns it, and the message says to use Homebrew.
+   - A directory the user cannot write to. The message names the directory.
+3. **Fetch the checksum file and its signature.** `SHA256SUMS` and `SHA256SUMS.sig`, from the latest core release, or from the release that `--version` names. Both are small, and a size cap bounds them.
+4. **Verify the signature** against either embedded key, before anything in the file is parsed.
+5. **Read the version from a signed name.** Exactly one line must name the archive for this platform, as `disco_<version>_<os>_<arch>.tar.gz`. The version comes from that name and from nowhere else. A version that is not higher than the running one is refused unless `--version` asked for it. `--check` stops here.
+6. **Download the archive** to a temporary file in the directory of the executable, hashing as it is written and stopping at a size cap, then compare the SHA-256 with the signed line.
+7. **Take out the executable** from the verified archive, into a new file beside the old one, and flush it to disk.
+8. **Run the new file once**, asking only for its version and for the contract version it speaks. It must report the version of step 5. This catches a file that cannot run on this machine before the old one is gone. If an installed plugin speaks another major version of the contract, the command names that plugin and the command that upgrades it, and goes on.
+9. **Swap.** Rename the new file over the old one and flush the directory. The process that is running keeps the old file open until it exits. Any failure before this step removes the temporary files and leaves the old file untouched.
+
+**What it does not do.** No check in the background and no check by any other command. No upgrade of plugins, which have their own releases and their own command. No database migration: `db migrate` stays the only command that migrates. No Windows: the swap above is the Linux and macOS one.
+
+**What it asks of a core release.**
+
+- **The archive name carries the version**, as in `disco_1.4.0_linux_arm64.tar.gz`. The signed checksum file then ties a version to a digest. Without that, someone on the download path could serve an old, validly signed release as the newest one. The checksum file that each core release publishes is enough once names have this form.
+- **Fixed names for the two files**, so that one address finds them. GitHub documents a link of the form `/releases/latest/download/<asset-name>` for an asset of the latest release ([GitHub](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases), read second-hand on December 6, 2026).
+- **Only a core release is marked latest.** GitHub marks each new release latest unless the release is created with `make_latest` set to false ([GitHub](https://docs.github.com/en/rest/releases/releases), read second-hand on December 6, 2026). Each plugin has a repository of its own, so the core's repository holds only core releases and nothing has to be set.
+- **A release marker in the binary**, set by the release workflow at link time, for step 2.
+
+**Key rotation.** A core one rotation behind verifies the new release, because it already trusts the next key. A core two rotations behind cannot: the command fails and says to install a release by hand and check it with `gh attestation verify`. `--version` can also step through a release signed with a key the old core still knows.
+
+**What is left.**
+
+- **The new core brings its own keys.** Whoever can sign a release replaces what the installation trusts, and runs with the user's cloud credentials. That is one person with the current key and control of the download path, or anyone who can publish a release. Plugin install has the same exposure.
+- **A hidden release.** Someone on the download path can answer that nothing newer exists, or serve a release that is newer than the installed one and older than the newest. Nothing signed says which release is the latest. Closing this needs signed files that expire, as The Update Framework has, and that is not proposed.
+- **No revocation.** A stolen key stays trusted by every core that has not upgraded. Not chosen: a signed revocation list, because it is more than the design needs.
+- **macOS, not checked.** From memory and not verified: a signed executable must be replaced by a new file and a rename, never overwritten in place, or the system can kill it. Apple's page on updating software did not load on December 6, 2026. Inferred and not tested: a file that disco downloads itself carries no quarantine mark. The build order must test both on Apple silicon.
+
+**The alternative.** A core release could publish the same signed manifest as a plugin release, with the version and the contract version as fields. That is one format in place of two, and no version read from a file name. Not chosen, because each core release already publishes the checksum file, Homebrew and people already read that format, and parsing it is a few lines. The cost of the checksum file is that the archive's name becomes part of what is signed, so the name's form can never change loosely.
+
+**Tests.** An altered archive, a signature from an unknown key, and an older signed release offered as the newest are each refused. A run killed at any step leaves a `disco` that still works. A file under Homebrew and a build without the release marker are refused. On Apple silicon the swapped file runs.
+
+## Testing
+
+This section lists the kinds of test and what each one guards.
+
+- **Core.** A fake provider runs in-process. Golden tests for the change rules run through the `Store` conformance suite, and a second test rejects FOCUS synonyms in the schema.
+- **Transports.** One conformance suite runs against every transport: ordering, concurrent streams, cancellation, backpressure, the record size cap, error codes, the complete claim, the record count and exit on stdin close. The transports are the in-process transport and JSON Lines. Another test walks the plugin module's types and rejects shapes protobuf cannot carry.
+- **Generator.** Golden output per snapshot of the provider's API definitions, so a model update shows up as a reviewable diff in generated code.
+- **Plugins.** A sandbox account per provider is scanned live by a scheduled job, and again by a run before each release. Pull-request CI tests the generated code on made-up data and needs no credentials. The sandbox keeps one resource the scanning role may list but not describe. Nothing from the sandbox is recorded or committed. Not chosen: recorded responses replayed in CI. What they alone would test is small: the SDK's own decoding of real answers, which is the provider's code, and real quirks, which are pinned as made-up test cases. Their cost is a tool to rewrite them, stale files, a weekly pull request and sandbox data in a public repository. The cost of having none: a break that only real answers show is found after merge, by the scheduled scan. Each quirk a live scan finds becomes a made-up test case.
+- **Learning jobs.** The same sandbox job scans an unchanged account twice to find volatile paths, and matches property values against known IDs to propose reference paths. Both feed generated metadata.
+- **Throughput.** Once the first real scans have set a budget, a benchmark on the fake provider guards records per second through redaction, diff and storage.
+- **Canonical form.** Golden vectors for key order, numbers, nulls and list order, plus two generated tests. One applies a diff to the old document and expects the new one. The other returns the same resource in another order, with new volatile values, and expects the same hash.
+- **Sandbox mutations.** A script makes known changes between two live scans of the sandbox, and the expected change log is the golden file. The generator spike, a throwaway Python prototype in poc/generator-spike/ of the handoff folder, holds prototypes of this: `make_stack.py` writes a stack of 53 fixtures, `identity_fixtures.sh` renames, moves and re-creates resources between two scans, and `compare_runs.py` names the changes. A fixture is created only where it has no fixed monthly charge, and is deleted after the run.
+
+## Build order
+
+This section gives the order in which the parts are built, what the first release contains, and the check each step must pass. The order proves the change semantics on a fake provider before any cloud code exists.
+
+1. **The plugin module, the wire protocol and the core, against a fake provider plugin.** Golden tests for the change rules run through the `Store` conformance suite, partial units first. Scan locks are proven here too, and so is the transport conformance suite. A schema test rejects synonyms for FOCUS terms.
+2. **Secret redaction.** Link Betterleaks, confirm it scans offline, measure what it adds, then build the redactor, the 8-bit checksum and `db redact`.
+3. **The generator and the AWS plugin, on six services:** IAM, EC2 and VPC, S3, RDS, Lambda and KMS.
+   - The generator: measure how much of each collector is generated with no hand-written input, and turn every miss into a general rule or a declarative hint. A throwaway Python spike tested the generation rules on these six services against a sandbox account from December 3 to 12, 2026. It is in `poc/generator-spike/` of the handoff folder and written up in `docs/research/generator-spike.md`, and the Open questions section has its status.
+   - Set up the scheduled sandbox scan.
+   - The AWS plugin at depth for those services, from generated collectors, with relationships and Service Quotas.
+   - Binary sizes are measured here, and each budget is set at that size plus 10%.
+4. **Plugin install and upgrade, `doctor` and `coverage`.**
+5. **The TUI.** Read-only browsing first, with the per-resource relationship diagram, then scan launch.
+6. **Diagram export.** The diagram model, the plugin theme of colors and shapes, and the draw.io writer with its layout. Icons follow as an optional layer, then D2 as the second format.
+7. **FOCUS import in the AWS plugin**, then `coverage --billed`.
+8. **The AWS long tail, then Azure and Google Cloud.** Generated collectors cover the AWS tail. An AWS scan calls each service's own API directly, so neither Cloud Control nor an aggregating index is a scan source for AWS. The scan sources of Azure and Google Cloud are decided when each plugin starts. OCI, Cloudflare and DigitalOcean stay on the roadmap; their account mapping and collection sources are settled when each plugin starts.
+
+**First release.** 0.1 is steps 1 to 6: the CLI on AWS, the TUI, and draw.io export in colors and shapes. Icons and D2, the tail of step 6, come after 0.1. The cost of going beyond step 4 is two more spikes, layout and draw.io export, on the path to the first release.
+
+Each step is done when its check passes. The table is the bar each step must pass.
+
+| Step | Done when |
+| --- | --- |
+| 1 | The golden tests for the change rules, the canonical-form vectors and the generated diff test pass through the `Store` conformance suite. The transport suite passes in-process and over JSON Lines. A stream that ends without the claim, or with a wrong record count, deletes nothing. A test kills the plugin and the core at random points, hundreds of times; each time the file passes the integrity check and shows no half-written unit, and scan resume continues from it where it can. A million fake resources scan twice in flat memory. |
+| 2 | Betterleaks scans with the network unreachable. In a corpus of cloud-shaped JSON, every planted secret is redacted and no identifier is. `db redact` after a ruleset change logs no change, and leaves no planted secret in a stored version or a diff entry. The core's size is measured and its budget set. |
+| 3, the generator | On the six services, every Unproven row of the generation table is proven or replaced, no resource collector is written by hand, and every hint is of a kind listed under Expected hints and is used only where no general rule and no published provider metadata gives the fact. |
+| 3, the plugin | In the sandbox, no unit ends `Failed` under the printed policy, and the one resource the role cannot describe does not stop its unit: the call is listed as unread. A second scan of the unchanged account logs no change to a resource. A quota whose usage moved may log Modified, since usage is content. A scripted run of creates, edits, deletes, a replacement, a tag change and a list reorder logs exactly the changes expected. Binary budgets are set. |
+| 4 | A release installs from the network and from a file. An altered archive, an archive whose manifest signature does not verify, and a plugin that speaks another major version of the contract are each refused. An installed plugin whose executable was replaced, and a plugin with no signed manifest, are each refused at start by default, and run after a warning when unverified plugins are allowed. An upgrade to an older plugin version is refused without the downgrade flag. The time to hash a plugin executable at start is measured. A plugin signed with a key the core does not embed is refused with a message that names the plugin upgrade command. `doctor` names a permission taken away from the sandbox role. `coverage` prints the AWS ratio. |
+| 5 | Every action shows its CLI command, and a test runs each one. Browsing works while a scan writes. The diagram stays readable in an 80 × 24 terminal on the sandbox's hub, self-reference and mutual reference. |
+| 6 | The sandbox's network neighborhood opens in draw.io with no overlapping nodes and no truncated label. Each of the 12 shapes has been opened once. File size and editor response are measured at 1,000 nodes. No cloud-supplied string is parsed as HTML. |
+| 7 | A real AWS export imports, and `coverage --billed` names a resource planted where no collector reaches. |
+| 8 | Step 3's checks pass on each new provider's sandbox. |
+
+`coverage` counts collector hints, entries in `Ordered` included. Theme hints are counted apart. There is no limit on either count.
+
+## Open questions
+
+The design decisions are settled and summarised under Decisions. This section lists what is left: proposals that nobody has confirmed, things that are not designed yet, things that are not verified or not measured, and the spikes and tasks that settle them. Each section also marks its own open points where they apply. The generator spike named here is a throwaway Python prototype in `poc/generator-spike/` of the handoff folder, written up in `docs/research/generator-spike.md`.
+
+**Candidates (not confirmed).** Each is a proposal that is used in this doc and that nobody has confirmed.
+
+- [ ] **`MaxRecordBytes`.** 16 MiB is the proposed value. Measured on December 12, 2026 (`measure_saved_runs.py` in the spike's folder) on the 5,598 records of 86 types that the spike's sandbox scans saved, each taken as compact JSON of the listed item and the reads: the largest record is 158,343 bytes, an IAM managed policy, and the next is an RDS parameter group at 125,760 bytes. 16 MiB is about 100 times the largest. The sandbox is small, so this is a floor, and the limit is not set from it.
+- [ ] **A changed ResourceId rule.** Proposed: the generator stops when the ResourceId rule of a type that already ships changes, until someone accepts the change by name. Left open until it first happens. Part 4 of Provider plugin code structure has the context.
+- [ ] **File names in the generator's diagram** (part 2 of Provider plugin code structure). The names of single files in a plugin's layout may also still change when the code is written.
+- [ ] **Skipping a scan unit in a Region that lacks the service.** Capabilities by Region and the SSM public parameters are the two candidate sources. This is settled when the plugin runtime is built, in build step 3. Not designed: what a scan unit reports when its Region lacks the service. Not tested: which source is right on the 685 service and Region pairs where the two disagree. The AWS source map has the measurements.
+- [ ] **Build step 4's check for another publisher's plugin.** Proposed addition to the done-when check: an install from OWNER/REPO is refused with the setting for unverified plugins off, and a release with no manifest is refused.
+- [ ] **Diagrams.** The preferred layout engine (ELK through elk-go), the "Suggested for" column of the shape table, a key that switches the TUI diagram between boxes and tree, and the details of icon delivery. Diagram export marks each.
+- [ ] **Self-update.** The whole parked design under Self-update (parked).
+
+**Not designed.**
+
+- [ ] **FOCUS 1.5.** The names in this design were read from FOCUS 1.4, and `internal/focus/` is described as holding FOCUS 1.4 column IDs. FOCUS 1.5 was published on December 3, 2026. Not read: what 1.5 changes for the terms this design uses, apart from `AvailabilityZone`. To decide: whether the design moves to 1.5.
+- [ ] **Exit codes for an interrupt, a kill and a panic.** CLI surface gives codes 0 to 5 and none for a run that the user interrupts, that is killed, or that panics.
+- [ ] **Where logs go while the TUI runs.** Operations sends logs to stderr. While `disco tui` runs, stderr is the same terminal, so a log line would corrupt the screen. Bubble Tea's README says to log to a file for that reason ([Charm](https://github.com/charmbracelet/bubbletea), read second-hand on December 12, 2026). To be decided at build step 5. The choices seen so far: a log file by default with mode 0600, a file only when a flag asks for one, or a log view inside the TUI.
+- [ ] **Release signing in AWS KMS.** The role the release workflows assume and how it trusts GitHub's identity federation. With one repository per plugin, the role has to name each plugin's repository. Inferred: the core's repository needs no access to the keys, because a core release is not signed with them. Also not designed: the exact text of the two key policies, and the signing step in the release workflow.
+- [ ] **The private store for generator inputs.** It holds the copies of the inputs that have no version upstream: the IAM Service Reference files, the CloudFormation schemas and the type list. Part 1 of Provider plugin code structure has the rule.
+- [ ] **Counts for a dropped record.** How a record that the core drops at the end of a scan, under the in-use rule, shows in the scan's counts.
+- [ ] **`Fields` in a shape that contains itself.** Where the list of paths stops.
+- [ ] **Relationship types beyond `References`.** Every edge is `References` for now. Types that say more, or that imply a direction, are designed later. Measured on December 10, 2026 for that work: this doc defines neither `Contains` nor `AttachedTo`, diagrams need containment to draw nesting, and the best rule without hints sorted 57 of 71 hand-labelled references correctly, so a rule alone does not do it. The relationship work in the predecessor tool, icearp/disco-cli, is possible inspiration and not the model. `docs/research/relationship-types.md` holds the measurements and a summary of what that tool's typing cost; the detailed review of that private repository is in the handoff folder, read second-hand apart from four citations that were checked.
+- [ ] **Where shared generator code lives.** Nothing is shared between providers until a second provider shows what is common. Part 8 of Provider plugin code structure lists the choices.
+- [ ] **A child whose parent has another scope.** The generator stops on one. No plan of the six services needs the rule.
+- [ ] **A plugin that scans from an aggregating index.** Which schema it publishes for change rule 8, and the rule for a lagging source that would take the unused number 7.
+- [ ] **Null members for a provider other than AWS.** The core keeps a null member that a plugin sends. The AWS plugin never sends one. Whether another provider's plugin sends them, and what that costs in false changes, is open.
+- [ ] **Sorting the error codes of calls about one resource.** On the six services, sort the codes into not configured, denied or gone, and stream-ending, and count the hints that takes. The models cannot do it alone: they declare no errors for EC2 or for S3's 24 `GetBucket` calls. The rule that a snapshot which is not found is no error relies on this sorting.
+- [ ] **Ordered lists of the AWS plugin.** Write the plugin's `Ordered` entries. Start with S3's CORS rules and Lambda's container `Command` and `EntryPoint`. Then review, in the six namespaces, the 47 lists CloudFormation marks ordered and the 161 it leaves unmarked, and confirm on the sandbox that each list added comes back in a stable order. Measured on December 12, 2026 on the saved sandbox scans, comparing each list of the same resource from one scan to the next where its elements were the same: of 149 list paths, in 6,495 comparisons, 2 came back in another order. Both are the same list, the Service principals in an IAM role's trust policy, once in the listed item and once in the read of the role, in 9 of 21 comparisons each. It is a set, so sorting it for the hash is right. Not checked: whether the saved scans hold any of the lists named above.
+- [ ] **Volatile paths.** The learning job that finds them is not built. Measured on December 4, 2026: 5 untouched resources showed as modified between two scans, because fields that change on their own are not removed.
+
+**Not verified or not measured.**
+
+- [ ] **Default concurrency.** Pick it from sandbox measurements, including how each SDK behaves once throttled. Tried on December 12, 2026 and not answered: the spike's runner starts one AWS CLI process per call and makes the reads of a type one after another, so it reached about 5 calls a second whether 4, 16 or 64 plans ran at once (353 calls each time, retries off, none throttled). The measurement waits for the Go plugin. It also answers how slow one call at a time is for a type with many reads per resource.
+- [ ] **Crash safety, to prove in build step 1.** Reported from SQLite's documentation and not tested: with `synchronous=NORMAL` a power cut cannot corrupt the file. Inferred, not tested: the same holds on macOS with a full sync only at checkpoints. Not verified: that a change to `user_version` rolls back with its transaction, which the migration design relies on. Not checked: the pure-Go driver's default sync level on Linux, and its issue tracker.
+- [ ] **Betterleaks through its Go SDK.** Confirm that it scans fully offline, measure what it adds to the core, and tune false positives on cloud JSON. Also check whether it finds a secret inside base64 text: an EC2 instance's user data, which AWS's model does not mark as sensitive, is stored as returned and scanned.
+- [ ] **Plugin trust.** Not measured: the time to hash a plugin executable at each start; build step 4 measures it. Not checked: a review's report that macOS blocks a browser download of a binary that is not notarized and does not block one fetched by `curl` or a Homebrew formula. `docs/research/plugin-signing.md` has the review.
+- [ ] **KMS signing keys.** Not checked: the monthly cost per key. From memory: that KMS returns the signature as ASN.1 DER, the form Go's standard library verifies. From a search summary, not from the page: that KMS offers P-384 signing keys. Not read: the NSA advisory of December 2026, whose site refused the download. Not measured: binary size with an ECDSA P-384 check. Put off by choice: a second, post-quantum signature with ML-DSA.
+- [ ] **Deny-list of secret reads.** Empty for the six services. Not checked: services beyond the six, where the second class gets its first entries. An example of that class is `secretsmanager:GetSecretValue`; that `DescribeSecret` already shows a change is from memory. Not tested against a real resource: the reads `ec2:DescribeInstanceAttribute` and `lambda:GetLayerVersion`, because the sandbox holds no instance and no layer.
+- [ ] **Deny-list of reads that write.** Empty for the six services. Measured on December 12, 2026: a sandbox scan in us-east-1 made 207 calls under 166 plans. In the scan's 42 seconds CloudTrail's event history logged 227 read-only events for that session and no event that it marks as not read-only, from that session or from anyone else. Limits: one account and one Region, management events only, and a read that writes only in some state of the account would not show. For other services, two entries are known, both from December 3, 2026. `redshift-serverless:GetExpressConfiguration` is measured in a sandbox: it creates the Redshift service-linked role, so it is called only when that role already exists. `controltower:ListLandingZones` is from its documentation only, which says it "also creates an ARN"; it has no role to check and is never called. The measurements are in `docs/research/cloudcontrol-poc.md`.
+- [ ] **Generator spike, status.** Measured at 03:24 UTC on December 7, 2026, in a full fixture run: 166 plans ran, 62 types returned a resource, every one of them has an ARN or a whole child identifier, and the two refusals were the two expected. Buckets were listed per Region, the Multi-Region Access Point was found from both Regions through us-west-2, 21 AWS-managed policies were kept and marked, and the read of a network connector answered. Plans have been added and changed since that run, for example by the hints and reads added on December 12, 2026. Not recorded: a full fixture run after it.
+- [ ] **Generator spike, not tested against a real resource.** The local gateway route and the SQL standby instance; the reads planned for Lambda runtimes; two announcements over one transit gateway peering; which transit gateway attachment types support NAT; whether the versions and aliases of a Lambda runtime carry policies; whether any other planned call needs an IAM action that is not its own name; and Smithy models in place of botocore's.
+- [ ] **The `RevisionId` of a Lambda function's own policy.** Measured on December 12, 2026 with a fixture that was deleted afterwards: it stayed the same when the function's description changed, the function's own `RevisionId` changed, and the two were different values before and after. One function, one change.
+- [ ] **The account's own custom RDS engine versions.** No filter of `rds:DescribeDBEngineVersions` returns only them (checked on December 6, 2026). The spike keeps an engine version only when it carries `DBEngineVersionArn`, by a hint. Measured that day: none of the 1,631 versions AWS offers in us-east-1 has the field. Not measured: an own version, because the sandbox has none. AWS's sample outputs show the field on a customer's version, and show that `DBEngineMediaType` is not a safe mark ([AWS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/custom-viewing-sqlserver.html), read second-hand on December 6, 2026). The hint stays, marked not proven, and no version is made to test it. The first scan of an account that has a custom engine version proves or disproves it.
+- [ ] **Known AWS accounts.** Not verified: whether the four accounts seen on network interfaces are AWS's. A search on December 10, 2026 found no page that says so. Inferred from public test data of two open-source projects, read that day: two of the four fill the same field in unrelated customers' accounts in us-east-1, one on instances that CloudFormation launched and one on transit gateway interfaces, which fits an account that AWS runs. Nothing was found for the other two. Not done: a new scan under the list's current pin. Tested on made-up records only: a scanned account's name winning over a name in the list.
+- [ ] **Generator and plugin, not measured or not tried.** Not tried: the generated test that fills every member of each SDK answer type. Not measured: the Go generator's run time, the size of the generated code, and how long a live sandbox scan takes. Not checked: where a quota's usage figure comes from, whether the Go SDK plans to drop endpoints.json, and what RDS means by `SnapshotAvailabilityZone`.
+- [ ] **Record size.** A few kilobytes of JSON per resource is the planning figure. Measured on December 12, 2026 on the 5,598 saved sandbox records, each as compact JSON of the listed item and the reads, before redaction: the median is 973 bytes, the mean 3,369 and the 99th percentile 103,487. So the figure holds on average, and the tail is policy documents and parameter groups. Not measured: an account that is not a sandbox.
+- [ ] **Canonical form.** The prototype that checked the rules ran with null members dropped. It has not been run again with nulls kept, which is the rule now. The spike's saved sandbox scans could not test it either: they hold no null in 5,598 records, because botocore, which the spike uses, drops a null member when it parses an answer (read in `botocore/parsers.py` at the pinned version).
+- [ ] **`ServiceName` before an import.** Measure how closely API model service titles match the billing ServiceName in a real FOCUS export.
+- [ ] **`Moved`.** No AWS case has been found, so the change type is checked on made-up records only.
+- [ ] **Derived ID.** Test the grammar on a provider other than AWS.
+
+**Spikes for diagrams.**
+
+- [ ] **Layout.** Try elk-go against Graphviz in WebAssembly and a plain nested grid on real inventories. Both engines are EPL-licensed. That is allowed in 0.x, and a legal read is needed before 1.0.
+- [ ] **draw.io export.** Measure file size and editor responsiveness at 1,000 nodes, confirm that labels lay out well as plain text, without `html=1`, and find out how draw.io treats shape data.
+- [ ] **Shapes.** Open every shape of the set in draw.io, and settle the default table from category names to shapes.
+- [ ] **Icons, after 0.1.** Get a legal read on embedding provider icons in a plugin, pin the data URI form draw.io accepts, measure the providers' icon package sizes, and measure how many ResourceTypes of the six AWS services match a file in AWS's icon package by name. The flags `--icons` and `--icons-from` are designed then.
+
+**Parked.**
+
+- [ ] **Self-update.** The command, and the signature on the core's checksum file. Self-update (parked) keeps the design, with its own unchecked points on macOS.
+- [ ] **Keyed lists.** Choose how a list gets its key member, so that a change inside an element shows as a path. After 0.1.
+- [ ] **A second transport.** Revisit protobuf over gRPC when third-party plugins want generated stubs, or if measured scans spend a real share of their time on the wire.
+
+## Sources
+
+Every link the body cites, by topic. The last group holds links that fit no topic above. A date in brackets is the day a page was read, where the doc depends on its wording at that time.
+
+**FOCUS**
+
+- [FOCUS releases on GitHub](https://github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS_Spec/releases) (read on December 12, 2026)
+- [FinOps Foundation: Introducing FOCUS 1.4](https://www.finops.org/insights/introducing-focus-1-4/)
+- [FOCUS specification, the page without a version](https://focus.finops.org/focus-specification/)
+- [FOCUS 1.4: Host Provider Name](https://focus.finops.org/docs/specification/v1-4/columns/cost-and-usage/host-provider-name/)
+- [FOCUS 1.4: participating entity examples](https://focus.finops.org/docs/specification/v1-4/sections/appendix/participating-entity-identification/)
+- [FOCUS 1.1: grouping constructs appendix](https://focus.finops.org/docs/specification/v1-1/sections/appendix/grouping-constructs-for-resources-and-or-services/)
+- [FOCUS 1.5: the AvailabilityZone column](https://github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS_Spec/blob/v1.5/specification/datasets/cost_and_usage/columns/availabilityzone.md) (read on December 11, 2026)
+- [Microsoft: convert cost data to FOCUS](https://learn.microsoft.com/cloud-computing/finops/focus/convert)
+- [AWS: FOCUS 1.2 with AWS columns](https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-focus-1-2-aws.md)
+- [AWS: Amazon VPC codes in billing and usage reports](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-billing-usage-reports.md)
+
+**AWS API definitions and metadata**
+
+- [AWS: account identifiers](https://docs.aws.amazon.com/accounts/latest/reference/manage-acct-identifiers.html) (read second-hand on December 12, 2026)
+- [AWS: introducing AWS API models](https://aws.amazon.com/blogs/aws/introducing-aws-api-models-and-publicly-available-resources-for-aws-api-definitions)
+- [AWS API models on GitHub](https://github.com/aws/api-models-aws)
+- [AWS SDK for Go v2: the Smithy models and endpoints.json, at the tag release-2026-12-09](https://github.com/aws/aws-sdk-go-v2/tree/release-2026-12-09/codegen) (read on December 10, 2026)
+- [AWS: service reference information](https://docs.aws.amazon.com/service-authorization/latest/reference/service-reference.html)
+- [AWS: SDK operation to action mapping](https://aws.amazon.com/about-aws/whats-new/2025/11/aws-service-reference-information-sdk-operation-action-mapping)
+- [AWS: CloudFormation resource type schema](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html)
+- [AWS: CloudFormation resource provider schemas](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/resource-type-schemas.html)
+- [terraform-provider-awscc: CloudFormation schema mirror](https://github.com/hashicorp/terraform-provider-awscc)
+- [AWS CDK: awscdk-service-spec](https://github.com/cdklabs/awscdk-service-spec)
+- [AWS: Capabilities by Region datasets in Amazon S3](https://aws.amazon.com/blogs/storage/building-automated-aws-regional-availability-checks-with-amazon-s3)
+- [AWS Systems Manager: public parameters for global infrastructure](https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-public-parameters-global-infrastructure.html)
+- [AWS Resource Explorer: supported resource types](https://docs.aws.amazon.com/resource-explorer/latest/userguide/supported-resource-types.html)
+- [AWS Resource Explorer: ResourceCount](https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_ResourceCount.html)
+- [AWS CloudFormation: IaC generator](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/generate-IaC.html)
+- [AWS Labs: aws-config-resource-schema](https://github.com/awslabs/aws-config-resource-schema)
+- [AWS CLI](https://github.com/aws/aws-cli)
+- [botocore](https://github.com/boto/botocore)
+- [boto3](https://github.com/boto/boto3)
+- [Boto3: Amazon S3 bucket CORS configuration](https://boto3.readthedocs.io/guide/s3-example-configuring-buckets.html)
+- [iam-dataset](https://github.com/iann0036/iam-dataset)
+- [Cloud Copilot: iam-data](https://www.npmjs.com/package/@cloud-copilot/iam-data)
+- [Cloud Custodian](https://github.com/cloud-custodian/cloud-custodian)
+- [Terraform AWS provider: names data](https://github.com/hashicorp/terraform-provider-aws/blob/main/names/data/names_data.hcl)
+- [aws-arn](https://github.com/gabrielsoltz/aws-arn)
+- [AWS managed policy reference: ReadOnlyAccess](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/ReadOnlyAccess.html) (read on December 10, 2026)
+- [AWS STS: common errors](https://docs.aws.amazon.com/STS/latest/APIReference/CommonErrors.html)
+- [AWS: ExpiredToken errors](https://aws.amazon.com/premiumsupport/knowledge-center/ec2-expired-token/)
+- [AWS: testing CORS](https://docs.aws.amazon.com/AmazonS3/latest/userguide/testing-cors.html)
+
+**AWS terms for the generator's inputs.** Read second-hand on December 12, 2026.
+
+- [AWS Site Terms](https://aws.amazon.com/terms/) (last updated June 4, 2025)
+- [AWS Intellectual Property License](https://aws.amazon.com/legal/aws-ip-license-terms/) (last updated October 27, 2025)
+
+**Other providers**
+
+- [Google AIP-217: unreachable resources](https://google.aip.dev/217)
+- [Microsoft: Azure Resource Graph overview](https://learn.microsoft.com/azure/governance/resource-graph/overview)
+- [Microsoft: working with large Azure resource data sets](https://learn.microsoft.com/azure/governance/resource-graph/concepts/work-with-data)
+
+**Go, binary size and libraries**
+
+- [Go: release history and support policy](https://go.dev/doc/devel/release) (read December 12, 2026)
+- [Bubble Tea](https://github.com/charmbracelet/bubbletea)
+- [TinyGo: packages supported](https://tinygo.org/lang-support/stdlib)
+- [whydeadcode](https://github.com/aarzilli/whydeadcode)
+- [cobra pull request 1956](https://github.com/spf13/cobra/pull/1956)
+- [grpc-go pull request 6954](https://github.com/grpc/grpc-go/pull/6954)
+- [grpc-go v1.80.0: default receive limit](https://github.com/grpc/grpc-go/blob/v1.80.0/server.go)
+- [protobuf-go v1.36.11: Struct stores numbers as doubles](https://github.com/protocolbuffers/protobuf-go/blob/v1.36.11/types/known/structpb/struct.pb.go)
+- [HashiCorp go-plugin: internals](https://github.com/hashicorp/go-plugin/blob/main/docs/internals.md)
+- [HashiCorp go-plugin on pkg.go.dev](https://pkg.go.dev/github.com/hashicorp/go-plugin)
+- [Go blog: package names](https://go.dev/blog/package-names)
+- [Betterleaks](https://github.com/betterleaks/betterleaks)
+- [Gitleaks](https://github.com/gitleaks/gitleaks)
+- [Charm: v2 announcement](https://charm.land/blog/v2/)
+- [Lip Gloss v2.0.0](https://github.com/charmbracelet/lipgloss/releases/tag/v2.0.0)
+
+**Storage, canonical form and paths**
+
+- [modernc.org/sqlite on pkg.go.dev](https://pkg.go.dev/modernc.org/sqlite)
+- [SQLite: PRAGMA statements (`synchronous`, `checkpoint_fullfsync`)](https://www.sqlite.org/pragma.html)
+- [SQLite: Write-Ahead Logging](https://www.sqlite.org/wal.html)
+- [RFC 8785: JSON Canonicalization Scheme](https://www.rfc-editor.org/rfc/rfc8785)
+- [RFC 8259: the JSON data interchange format](https://rfc-editor.org/rfc/rfc8259)
+- [JMESPath specification](https://jmespath.org/specification.html)
+- [AWS CLI: filtering output](https://docs.aws.amazon.com/cli/latest/userguide/cli-usage-filter.html)
+- [Azure CLI: querying command output](https://learn.microsoft.com/cli/azure/query-az-cli2)
+
+**Diagrams**
+
+- [draw.io: generating diagram files](https://www.drawio.com/docs/reference/diagram-generation/)
+- [draw.io: style reference](https://www.drawio.com/docs/reference/diagram-generation/style-reference/)
+- [draw.io: shape data](https://www.drawio.com/docs/manual/shapes/shape-data/)
+- [draw.io: the .drawio file format](https://www.drawio.com/docs/reference/file-format/)
+- [draw.io: style compression](https://www.drawio.com/docs/reference/style-compression/)
+- [draw.io: style embedded SVG images](https://www.drawio.com/docs/manual/styles/svg-css-variables/)
+- [draw.io: create and edit complex custom shapes](https://drawio.com/doc/faq/shape-complex-create-edit)
+- [Lucid: import files into Lucidchart](https://help.lucid.co/hc/en-us/articles/16389149809428)
+- [AWS: Workload Discovery features](https://docs.aws.amazon.com/solutions/latest/workload-discovery-on-aws/features-and-benefits.html)
+- [D2: exports](https://d2lang.com/tour/exports/)
+- [D2: icons](https://d2lang.com/tour/icons/)
+- [D2: shapes](https://d2lang.com/tour/shapes/)
+- [D2 release v0.8.2](https://github.com/d2lang/d2/releases/tag/v0.8.2)
+- [D2 release v0.9.0](https://github.com/d2lang/d2/releases/tag/v0.9.0)
+- [D2 is non-profit](https://d2lang.com/blog/d2-non-profit/)
+- [elk-go](https://github.com/d2lang/elk-go)
+- [go-graphviz](https://pkg.go.dev/github.com/goccy/go-graphviz)
+- [gogv](https://github.com/ekalinin/gogv)
+- [mermaid-ascii](https://github.com/AlexanderGrooff/mermaid-ascii)
+- [Eclipse Public License 2.0](https://www.eclipse.org/org/documents/epl-2.0/EPL-2.0.pdf)
+- [AWS Labs: AWS icons for PlantUML](https://github.com/awslabs/aws-icons-for-plantuml)
+- [AWS Labs: diagram-as-code](https://github.com/awslabs/diagram-as-code)
+- [Structurizr themes](https://docs.structurizr.com/ui/diagrams/themes)
+- [Powerpipe: graph and category](https://powerpipe.io/docs/powerpipe-hcl/graph)
+- [AWS architecture icons](https://aws.amazon.com/architecture/icons)
+- [Microsoft: Azure architecture icons](https://learn.microsoft.com/en-us/azure/architecture/icons/)
+- [Google Cloud icons](https://cloud.google.com/icons)
+
+**Release integrity and plugin trust**
+
+- [GitHub: artifact attestations](https://docs.github.com/en/actions/concepts/security/artifact-attestations)
+- [GitHub: verifying attestations offline](https://docs.github.com/en/enterprise-cloud@latest/actions/how-tos/secure-your-work/use-artifact-attestations/verify-attestations-offline)
+- [GitHub CLI: gh attestation verify](https://cli.github.com/manual/gh_attestation_verify)
+- [GitHub: linking to releases](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases)
+- [GitHub: REST API endpoints for releases](https://docs.github.com/en/rest/releases/releases)
+- [sigstore-go](https://github.com/sigstore/sigstore-go), the library measured for `docs/research/plugin-signing.md`
+- [OpenSSH: commit that makes ECDSA with a 384-bit curve the default key type](https://github.com/openssh/openssh-portable/commit/5b63da24d393ec5f08ec4371e09b692fc86587a8)
+- [Network World: report on the NSA advisory of December 2026](https://www.networkworld.com/article/4256431/nsa-urges-immediate-post-quantum-shift-after-ai-labs-report-cryptography-breakthroughs-2.html)
+- [AWS KMS: key spec reference](https://docs.aws.amazon.com/kms/latest/developerguide/symm-asymm-choose-key-spec.html) (from a search summary on December 6, 2026; the page itself was not opened)
+
+**How other tools verify plugins.** Read second-hand on December 6, 2026, for the survey under Plugin verification.
+
+- [Terraform: provider package authentication, source](https://raw.githubusercontent.com/hashicorp/terraform/main/internal/getproviders/package_authentication.go)
+- [HashiCorp go-plugin: client, source](https://raw.githubusercontent.com/hashicorp/go-plugin/main/client.go)
+- [GitHub CLI: extension manager, source](https://raw.githubusercontent.com/cli/cli/trunk/pkg/cmd/extension/manager.go)
+- [Kubernetes: kubectl plugins](https://kubernetes.io/docs/tasks/extend-kubectl/kubectl-plugins/)
+- [Packer: installing plugins](https://developer.hashicorp.com/packer/docs/plugins/install)
+- [krew: plugin manifest](https://krew.sigs.k8s.io/docs/developer-guide/plugin-manifest/)
+- [Helm: plugins](https://helm.sh/docs/topics/plugins/)
+
+**Also cited in the body**
+
+- [FOCUS 1.4: the ResourceId column](https://focus.finops.org/docs/specification/v1-4/columns/cost-and-usage/resource-id)
+- [AWS: the Service Reference](https://servicereference.us-east-1.amazonaws.com/)
+- [AWS SDK for Go v2: tags](https://github.com/aws/aws-sdk-go-v2/tags)
+- [npm: @aws-cdk/aws-service-spec](https://www.npmjs.com/package/@aws-cdk/aws-service-spec)
+- [AWS EC2: instance user data](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-add-user-data.html) (read second-hand on December 12, 2026)
+- [AWS RDS Custom for SQL Server: viewing engine versions](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/custom-viewing-sqlserver.html) (read second-hand on December 6, 2026)
+- [AWS Lambda: publishing versions on managed instances](https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances-version-publishing.html)
+- [AWS FPGA: CLI commands, at a pinned commit](https://github.com/aws/aws-fpga/blob/e023d3b325a1c2215f30a16d7865322daa820929/hdk/docs/AWS_CLI_FPGA_Commands.md)
+- [fwdcloudsec: known_aws_accounts](https://github.com/fwdcloudsec/known_aws_accounts), its [accounts.yaml at a pinned commit](https://github.com/fwdcloudsec/known_aws_accounts/blob/226d4f276a8269436ae2b53b5276c99063ea9ff3/accounts.yaml), issues [92](https://github.com/fwdcloudsec/known_aws_accounts/issues/92) and [93](https://github.com/fwdcloudsec/known_aws_accounts/issues/93), and pull requests [94](https://github.com/fwdcloudsec/known_aws_accounts/pull/94) and [95](https://github.com/fwdcloudsec/known_aws_accounts/pull/95)
+- [Azure: REST API specifications](https://github.com/Azure/azure-rest-api-specs)
+- [Azure Resource Manager: Resources, List](https://learn.microsoft.com/en-us/rest/api/resources/resources/list)
+- [Azure Resource Manager templates: the resourceId function](https://learn.microsoft.com/en-us/azure/azure-resource-manager/templates/template-functions-resource#resourceid)
+- [Google: API Discovery Service](https://developers.google.com/discovery/v1/getting_started)
+- [Go modules reference: workspaces](https://go.dev/ref/mod#workspaces)
+- [Go: the marker for generated code](https://go.dev/s/generatedcode)
+- [SQLite: PRAGMA synchronous](https://www.sqlite.org/pragma.html#pragma_synchronous)
+- [SQLite: PRAGMA checkpoint_fullfsync](https://www.sqlite.org/pragma.html#pragma_checkpoint_fullfsync)
