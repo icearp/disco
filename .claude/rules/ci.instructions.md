@@ -3,6 +3,7 @@ paths:
   - ".github/**"
   - "Makefile"
   - ".golangci.yml"
+  - "**/go.mod"
 ---
 
 # CI and tools
@@ -22,9 +23,14 @@ paths:
 
 ## Pinned tools
 
-- Every tool has one pinned version, in the `Makefile`. Never run a tool at `@latest`.
+- Every tool that `make check` runs has one pinned version, in the `Makefile`. Never run a tool at `@latest`.
 - `golangci-lint` is installed as its release binary, in the version the `Makefile`
   pins. `make lint` stops when the installed version differs.
+- Both `go.mod` files carry a `toolchain` line. It names a patch release of Go, because
+  Go has no way to ask for the newest one. Raise it in both files together, in a pull
+  request of its own, when a newer patch release fixes a vulnerability. The sign is a
+  `govulncheck` failure on your machine that CI does not show: CI installs the newest
+  patch release.
 - To move a pin, change the version in a pull request of its own, run `make check`, and
   list in the description any finding that appeared or went away.
 - To add or drop a linter, or to change a limit, ask the project owner first. Every
