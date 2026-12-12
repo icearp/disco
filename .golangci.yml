@@ -1,0 +1,196 @@
+# Lint rules for disco. Every linter here was chosen by the project owner; the comment
+# beside each says what it is for. Nothing is on by default: `default: none` means an
+# upgrade of golangci-lint cannot switch a new linter on by itself. To add or drop a
+# linter, ask the project owner, then change this file in a pull request and give the
+# reason.
+#
+# Silencing one finding: `//nolint:<linter> // <why>` on that line. nolintlint rejects a
+# directive that names no linter or gives no reason.
+version: "2"
+
+linters:
+  default: none
+  enable:
+    # golangci-lint's own default set.
+    - errcheck # a returned error that nobody checks
+    - govet # what `go vet` reports
+    - ineffassign # a value assigned and never used
+    - staticcheck # bugs and misuse of the standard library
+    - unused # dead code: unused constants, variables, functions and types
+
+    # Size limits. Test files are exempt from all three (see exclusions).
+    - gocyclo # cyclomatic complexity of a function
+    - gocognit # cognitive complexity: weighs nesting more than gocyclo does
+    - funlen # length of a function
+
+    # Rules written in CLAUDE.md, .claude/rules/ or docs/architecture.md.
+    - revive # nesting depth, doc comments, os.Exit only in main, naming
+    - depguard # which package may import what
+    - forbidigo # calls that are never allowed
+    - gomoddirectives # no `replace` in go.mod: a plugin depends on plugin/ at a tag
+    - errorlint # wrap with %w; compare with errors.Is and errors.As
+    - nolintlint # an exemption names its linter and says why
+    - gochecknoglobals # no package-level variables
+    - tagliatelle # a JSON name equals its field name, which is a column ID
+
+    # A failure that would be reported as success.
+    - rowserrcheck # rows.Err is checked after a loop over SQL rows
+    - sqlclosecheck # SQL rows and statements are closed
+    - nilerr # an error was seen and nil was returned
+    - nilnil # a nil error returned with no value: "nothing found" must be explicit
+    - errchkjson # a type that encoding/json cannot encode
+    - musttag # a struct that is encoded or decoded has explicit tags
+    - exhaustive # a switch over an enum names every member
+    - noctx # a child process, query or request started without a context
+    - contextcheck # a new context made where the caller's should be passed on
+    - wrapcheck # an error from another package is wrapped before it is returned
+
+    # Tests.
+    - testpackage # tests sit in package x_test and use only what callers can use
+    - paralleltest # every test calls t.Parallel
+    - thelper # a test helper calls t.Helper, so a failure names the caller's line
+
+    # Security.
+    - gosec
+
+    # Tidiness.
+    - misspell
+    - dupword
+    - unconvert
+    - whitespace
+    - modernize # the current form of a Go idiom, such as `any` for `interface{}`
+
+  settings:
+    errcheck:
+      check-blank: true # `_ = f()` drops an error too
+      check-type-assertions: true # `v := x.(T)` panics instead of failing
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment # reorders struct fields to save bytes; not worth the churn
+    gocyclo:
+      min-complexity: 15 # reports a function above 15
+    gocognit:
+      min-complexity: 15 # reports a function above 15
+    funlen:
+      lines: 60
+      statements: 40
+      ignore-comments: true
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+      allow-unused: false
+    tagliatelle:
+      case:
+        # Record fields are FOCUS column IDs (`SubAccountId`), and the design says
+        # "JSON field names equal column IDs". The wire envelope's lower-case keys
+        # (`id`, `op`) are the one exception. It is made by an exclusion rule for the
+        # file that declares the envelope, never by `nolint`.
+        use-field-name: true
+        rules:
+          json: pascal
+    revive:
+      severity: error
+      rules:
+        # Known gap: nesting made of `for ... range` loops is not reported. Measured on
+        # December 12, 2026 with golangci-lint 2.14.0 and 2.16.0: four nested `if`s and
+        # four nested three-clause `for` loops are reported.
+        - name: max-control-nesting
+          arguments: [3]
+        - name: deep-exit # os.Exit only in main: exit codes are set in one place
+        - name: early-return
+        - name: indent-error-flow
+        - name: unused-parameter
+        - name: exported # an exported name has a doc comment
+        - name: package-comments
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: blank-imports
+        - name: dot-imports
+        - name: error-return
+        - name: error-strings
+        - name: error-naming
+        - name: errorf
+        - name: if-return
+        - name: increment-decrement
+        - name: range
+        - name: receiver-naming
+        - name: time-naming
+        - name: unexported-return
+        - name: var-declaration
+        - name: var-naming
+          # `Id`, not `ID`: field names mirror FOCUS column IDs.
+          arguments: [["ID"], []]
+    forbidigo:
+      forbid:
+        - pattern: ^time\.Sleep$
+          msg: wait on a channel, a context or a condition; never sleep
+        - pattern: ^(fmt\.Print(|f|ln)|print|println)$
+          msg: write to an io.Writer that the caller passes in
+    depguard:
+      rules:
+        no-templates:
+          files: ["$all"]
+          deny:
+            - pkg: text/template
+              desc: it makes the linker keep unused methods
+            - pkg: html/template
+              desc: it makes the linker keep unused methods
+        core-no-cloud-sdk:
+          files: ["$all"]
+          deny:
+            - pkg: github.com/aws/aws-sdk-go-v2
+              desc: the core links no cloud SDK
+            - pkg: github.com/Azure/azure-sdk-for-go
+              desc: the core links no cloud SDK
+            - pkg: cloud.google.com/go
+              desc: the core links no cloud SDK
+        plugin-stdlib-only:
+          files: ["**/plugin/**"]
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/icearp/disco/plugin
+        front-ends-call-app-only:
+          files: ["**/internal/tui/**", "**/cmd/**"]
+          deny:
+            - pkg: database/sql
+              desc: neither front end holds SQL
+            - pkg: github.com/icearp/disco/internal/store
+              desc: a front end calls internal/app and no other layer of the core
+            - pkg: github.com/icearp/disco/internal/host
+              desc: neither front end talks to a plugin
+            - pkg: github.com/icearp/disco/internal/engine
+              desc: a front end calls internal/app and no other layer of the core
+        change-rules-no-sql:
+          files: ["**/internal/change/**"]
+          deny:
+            - pkg: database/sql
+              desc: the change rules hold no SQL, so a second store need not repeat them
+            - pkg: github.com/icearp/disco/internal/store/sqlite
+              desc: the change rules hold no SQL, so a second store need not repeat them
+
+  exclusions:
+    # Only a file with the standard "Code generated ... DO NOT EDIT." header is skipped.
+    generated: strict
+    rules:
+      # A test walks its cases in a line, which the size limits read as complexity;
+      # a test returns no error to a caller, so wrapcheck has nothing to protect.
+      - path: _test\.go$
+        linters: [gocyclo, gocognit, funlen, wrapcheck]
+
+issues:
+  # Show every finding at once. By default golangci-lint shows one finding per line
+  # and a capped number per linter, which hides the rest until the first is fixed.
+  uniq-by-line: false
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/icearp/disco
