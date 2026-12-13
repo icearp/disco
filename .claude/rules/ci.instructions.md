@@ -48,6 +48,18 @@ paths:
 - Check out with `persist-credentials: false`.
 - Pull-request CI uses no secret and no cloud credentials. Its tests run on made-up
   data.
-- Name the runner's version, such as `ubuntu-24.04`, and not `ubuntu-latest`.
-- The repository is private, so GitHub meters the minutes of every run. Ask the project
-  owner before you add a runner, a job or a schedule.
+- A job with no secret, no cloud credentials and no `id-token` permission runs on a
+  Ubicloud runner, not on GitHub's. The `check` job is one.
+- Where a job with a secret, cloud credentials or the `id-token` permission runs is not
+  decided, on Ubicloud or on GitHub: ask the project owner. The design plans such jobs,
+  for release signing, build provenance and the sandbox scan.
+- Name the Ubuntu version in the label, as in `ubicloud-standard-2-ubuntu-2604`. Never
+  use a label without one, such as `ubicloud-standard-2` or `ubuntu-latest`: it is an
+  alias, and its owner can point it at a newer Ubuntu.
+- Copy a label from Ubicloud's
+  [`github_runner_labels.yml`](https://github.com/ubicloud/ubicloud/blob/main/config/github_runner_labels.yml):
+  an entry with `boot_image`, not one with `alias_for`. Inferred, not tested: a job
+  whose label Ubicloud does not know gets no runner and waits in the queue until GitHub
+  cancels it. Not checked: whether `timeout-minutes` counts that wait.
+- Ubicloud bills runner time by the minute, and a larger runner costs more per minute.
+  Ask the project owner before you add a job or a schedule, or change the runner.
