@@ -125,9 +125,10 @@ command, then `View` draws. The interface is only as fast as `Update` and `View`
 
 - `Program.Run` returns an error for an interrupt (`tea.ErrInterrupted`), a kill or a
   cancelled context (`tea.ErrProgramKilled`) and a recovered panic
-  (`tea.ErrProgramPanic`). Tell them apart with `errors.Is`. The design gives no exit code
-  for these three yet: `docs/architecture.md` lists it under Open questions. Ask before
-  you choose one.
+  (`tea.ErrProgramPanic`). Tell them apart with `errors.Is`. The design gives code 130
+  to a run that an interrupt signal stopped. It gives none yet for a kill, for a panic,
+  or for quitting the TUI with `ctrl+c`, which is a key there and no signal:
+  `docs/architecture.md` lists these under Open questions. Ask before you choose one.
 - Leave panic catching on. It is what restores the terminal.
 - A scan that is running when the user quits is cancelled the way the design says, not
   abandoned.
