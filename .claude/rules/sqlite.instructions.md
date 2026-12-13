@@ -14,8 +14,9 @@ code under `internal/store/sqlite/` must respect, and the tests those facts dema
   SQLite 3.53.3. That is not the version this project will pin. A measured line that
   the code relies on gets a test among the store's tests, which measures the pinned
   version.
-- Where a fact leaves a choice open, the file says "Ask": the choice is the project
-  owner's.
+- "The design decides" marks a choice that a fact left open and that
+  `docs/architecture.md` settles. Where a fact leaves a choice open that the design
+  does not settle, ask the project owner.
 
 ## Connections
 
@@ -29,7 +30,9 @@ code under `internal/store/sqlite/` must respect, and the tests those facts dema
 - A misspelled key is not an error: "every key the driver does not interpret is
   silently ignored" (driver).
 - Foreign keys are off unless asked for, and "must be enabled separately for each
-  database connection" ([SQLite](https://www.sqlite.org/foreignkeys.html)).
+  database connection" ([SQLite](https://www.sqlite.org/foreignkeys.html)). The design
+  decides: the store's read and write connections enforce them, and `db migrate` alone
+  does not.
 - A test opens the database through the store's own open function, holds two
   connections of every pool that may have two, and reads back on each one every
   setting that the connection string sets.
@@ -37,15 +40,19 @@ code under `internal/store/sqlite/` must respect, and the tests those facts dema
   `SQLITE_BUSY_SNAPSHOT` when another connection wrote in between
   ([SQLite](https://www.sqlite.org/rescode.html#busy_snapshot)). Measured. The driver's
   `_txlock=immediate` makes every transaction not marked read-only begin as a write
-  transaction, which avoids that error. Read in `tx.go` of driver v1.56.0. Not designed:
-  whether the store does that, or retries. Ask.
+  transaction, which avoids that error. Read in `tx.go` of driver v1.56.0. The design
+  decides: on the write pool, every transaction takes the write lock when it begins.
+- The read pool's connection string leaves `_txlock` out. Measured: with
+  `_txlock=immediate` and `_query_only` together, a transaction not marked read-only
+  failed to begin, with code 8.
 - A transaction that begins as a write "might fail with SQLITE_BUSY if another write
   transaction is already active" ([SQLite](https://www.sqlite.org/lang_transaction.html)),
-  and the design lets several scans write one file. Not designed: how long a writer
-  waits for another, and what the user is told when the wait runs out. Ask.
-- "database/sql opens connections without limit by default" (driver). The design says
-  "one writer goroutine per process, any number of readers". Not designed: the limit of
-  each pool, and whether reads and writes share a pool. Ask.
+  and the design lets several scans write one file. The design decides: the writer
+  waits up to a fixed time, which is a candidate value, and the unit then ends `Failed`
+  and is tried again once.
+- "database/sql opens connections without limit by default" (driver). The design
+  decides: a write pool of one connection, and a read pool that is opened with
+  `query_only` and has a fixed limit, which is a candidate value.
 - `sql.TxOptions{ReadOnly: true}` does not stop a write. Measured: a write inside such
   a transaction succeeded. Never rely on it to keep a read path from writing. SQLite's
   `query_only` setting, the driver's `_query_only` key, "prevents data changes"
@@ -71,26 +78,32 @@ code under `internal/store/sqlite/` must respect, and the tests those facts dema
   constraint violations" ([SQLite](https://www.sqlite.org/foreignkeys.html)).
 - Measured: a parent table with one child row was rebuilt under that pragma by create,
   copy, drop and rename. `PRAGMA foreign_key_check` then reported no row, and the
-  commit failed with code 787, `SQLITE_CONSTRAINT_FOREIGNKEY`. Two routes committed:
+  commit failed with code 787, `SQLITE_CONSTRAINT_FOREIGNKEY`. Without the pragma the
+  `DROP TABLE` itself failed with that code (Python's SQLite 3.46.1). Two routes committed:
   `PRAGMA defer_foreign_keys=OFF` just before the commit, and a connection that never
-  turned foreign keys on. The second was measured with Python's SQLite 3.46.1 only.
+  turned foreign keys on.
 - SQLite warns about the first route: it "resets the internal foreign-key tracking
   state of the database connection, so that it becomes possible to commit the current
-  transaction even if there are foreign key violations". Not designed: how a migration
-  rebuilds such a table. Ask.
+  transaction even if there are foreign key violations". The design decides: `db
+  migrate` uses a connection of its own with enforcement off, and runs
+  `PRAGMA foreign_key_check` before the commit.
 - `VACUUM` fails while its own connection has a transaction open
   ([SQLite](https://www.sqlite.org/lang_vacuum.html)), and so does `VACUUM INTO`. A
   second connection can run `VACUUM INTO` while the first holds a write transaction,
-  and the copy lacks the rows not yet committed. Both measured with Python's SQLite
-  3.46.1. The design migrates "inside one transaction after a safe copy". Not designed:
-  what keeps another process from writing between the copy and the migration. Ask.
+  and the copy lacks the rows not yet committed. Both measured, on the driver and with
+  Python's SQLite 3.46.1. The design decides the order, under Migrations: the write
+  lock first, then a check for a running scan, then the copy from a second connection,
+  then the pending migrations, all in one transaction.
+- Under umask 002, `VACUUM INTO` gave the copy of a mode-0600 file the mode 0644, and
+  it kept mode 0600 on an empty file that was made first (measured with Python's SQLite
+  3.46.1). The design wants mode 0600 on the copy from the moment it exists. A test
+  sets a umask of 002 and shows that the copy has mode 0600.
 
 ## Checks and copies
 
 - `PRAGMA integrity_check` "does not find FOREIGN KEY errors"
   ([SQLite](https://www.sqlite.org/pragma.html)). `PRAGMA foreign_key_check` does. The
-  design says `db check` "runs SQLite's integrity checks". Not designed: whether that
-  includes `PRAGMA foreign_key_check`. Ask.
+  design decides: `db check` runs both.
 - A copy of the database is made with `VACUUM INTO` or the backup API, never by copying
   the file. A file copied during a transaction "might contain some old and some new
   content, and thus be corrupt" ([SQLite](https://www.sqlite.org/howtocorrupt.html)).
