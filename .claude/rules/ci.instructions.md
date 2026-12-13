@@ -11,8 +11,9 @@ paths:
 ## One list of checks
 
 - The checks are targets of the `Makefile`. CI runs `make check` and decides nothing
-  else. Add a check to the `Makefile`, never to the workflow alone: a check that exists
-  only in CI cannot be run before a push.
+  else. If CI is ever split into jobs, the jobs together run every part of `check`.
+  Add a check to the `Makefile`, never to the workflow alone: a check that exists only
+  in CI cannot be run before a push.
 - Every target runs in each Go module, the core and `plugin/`. A nested module is not
   part of `./...` of the module above it.
 - A check must be able to fail. Before you add one, run it on a deliberate mistake and
@@ -63,3 +64,25 @@ paths:
   cancels it. Not checked: whether `timeout-minutes` counts that wait.
 - Ubicloud bills runner time by the minute, and a larger runner costs more per minute.
   Ask the project owner before you add a job or a schedule, or change the runner.
+
+## Speed
+
+- The project owner wants pull-request CI as fast as reasonably possible. It is a goal
+  with no target and no limit. The measure is the time a developer waits for the
+  result, not the runner time that is billed.
+- When you add or change a check, look for the faster way to the same proof. A repeat
+  that is part of the proof stays, such as the golden tests that run twice.
+- Never buy speed with proof. Every test runs in full on every pull request, the slow
+  ones included: no short form, and no check skipped to save time. Two exceptions: a
+  test that needs the live sandbox needs credentials and stays on its schedule, and a
+  test that needs a platform disco is not yet built for waits for that platform.
+- Do not take `-count=1` or `-race` out of the `Makefile` to save time. A cached test
+  result is not a run. The caches of the Go toolchain, modules, build and linter stay.
+- A second job is worth it only when it shortens the wait by more than the start-up it
+  adds. Ask the project owner before you try one, as the rule on billed runner time
+  says. Then measure both, from the times GitHub records for the run and the job. The
+  time a job waits for a runner is part of the wait.
+- The job's `timeout-minutes` guards against a hang. It is not a limit on speed. When
+  a test that is still making progress reaches it, raise it and tell the project
+  owner. Never shrink the test or take it off the pull request. A test that hangs is a
+  defect: do not raise the timeout for it.

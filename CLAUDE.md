@@ -116,7 +116,7 @@ with `file:line` and the item it breaks. Do not fix it unasked.
 | `.claude/rules/sqlite.instructions.md` | `internal/store/` | Facts about SQLite and its driver that the store must respect, and the tests that prove it |
 | `.claude/rules/plugin-process.instructions.md` | `internal/host/`, `plugin/`, `cmd/` | The child process, reading long lines, signals |
 | `.claude/rules/error-messages.instructions.md` | Text shown to a user | What a message must say, and what it must never show |
-| `.claude/rules/ci.instructions.md` | `.github/`, `Makefile`, `.golangci.yml` | Where a check lives, pinned tools, what a workflow file may do |
+| `.claude/rules/ci.instructions.md` | `.github/`, `Makefile`, `.golangci.yml` | Where a check lives, pinned tools, what a workflow file may do, speed |
 | `.claude/rules/tui.instructions.md` | `internal/tui/` | Bubble Tea: the update loop, drawing, text from the account, keys, colour, logs, tests |
 
 ## Branches, commits and pull requests
