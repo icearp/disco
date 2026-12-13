@@ -116,9 +116,9 @@ code under `internal/store/sqlite/` must respect, and the tests those facts dema
   loss or system crash" ([SQLite](https://www.sqlite.org/pragma.html#pragma_synchronous)).
   Never claim safety in a power cut on the strength of a kill test, in a test name, a
   comment or a message.
-- The design, under Operations, says build step 1 tests that the file stays sound on
-  macOS with a full sync at checkpoints only. A kill test cannot show that. When you
-  reach that test, tell the project owner before you write it.
+- The design, under Operations, puts off the test that the file stays sound on macOS
+  with a full sync at checkpoints only, until disco is built for macOS. A kill test
+  cannot show that. When the test is due, tell the project owner before you write it.
 - Code under `internal/store/sqlite/` tells one SQLite error from another by its code,
   through the driver's `*sqlite.Error`, never by its text. `Code()` returns SQLite's
   extended code. Measured: 517 for the snapshot conflict and 787 for a refused foreign
