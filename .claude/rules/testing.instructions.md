@@ -77,6 +77,10 @@ included. A test written from the design is a second, independent statement of t
 - A test does not depend on map order, on the order tests run in, or on another test's
   leftovers. Use `t.TempDir()` for files.
 - A test that uses random input logs its seed, so a failure can be run again.
+- CI speed is a goal of the project. Every test runs in full on every pull request,
+  but for those that need the live sandbox or a platform disco is not yet built for.
+  Prefer the faster way to the same proof, and never cut what a test proves to save
+  time.
 - The crash test kills the core and the plugin at random points many times. A failure
   there is a real bug until proven otherwise. Do not rerun it until it passes. It tests
   a crash of the process, never a power cut: `.claude/rules/sqlite.instructions.md`,
