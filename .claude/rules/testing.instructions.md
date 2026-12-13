@@ -78,7 +78,9 @@ included. A test written from the design is a second, independent statement of t
   leftovers. Use `t.TempDir()` for files.
 - A test that uses random input logs its seed, so a failure can be run again.
 - The crash test kills the core and the plugin at random points many times. A failure
-  there is a real bug until proven otherwise. Do not rerun it until it passes.
+  there is a real bug until proven otherwise. Do not rerun it until it passes. It tests
+  a crash of the process, never a power cut: `.claude/rules/sqlite.instructions.md`,
+  under What a test can prove, gives SQLite's own words.
 
 ## Reading results
 
