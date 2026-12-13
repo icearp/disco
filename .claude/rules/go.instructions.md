@@ -31,10 +31,11 @@ paths:
   db, err := sql.Open("sqlite", path+"?_txlock=immediate")
 
   // Good: says what goes wrong otherwise, and where the fact comes from.
-  // Every transaction takes the write lock when it begins. One that begins as a
-  // read and writes later fails with SQLITE_BUSY_SNAPSHOT when another connection
-  // wrote in between (https://www.sqlite.org/rescode.html#busy_snapshot), and by
-  // then half of the scan unit has been read for nothing.
+  // A transaction not marked read-only takes the write lock when it begins. One
+  // that begins as a read and writes later fails with SQLITE_BUSY_SNAPSHOT when
+  // another connection wrote in between
+  // (https://www.sqlite.org/rescode.html#busy_snapshot), and by then half of the
+  // scan unit has been read for nothing.
   db, err := sql.Open("sqlite", path+"?_txlock=immediate")
   ```
 
@@ -99,3 +100,6 @@ paths:
 - Before adding a module, check its licence. The allowed licences are MIT, BSD, ISC,
   Apache-2.0 and MPL-2.0. The design names one exception, the EPL-2.0 layout engine.
 - A tool that a check depends on is pinned to a version. Never `@latest`.
+- When `modernc.org/sqlite` is added or raised, `modernc.org/libc` gets exactly the
+  version that the driver's own `go.mod` names. The driver's documentation says so under
+  "Fragile modernc.org/libc dependency".
