@@ -151,12 +151,16 @@ allows starting one review agent at a time, for each commit, without asking each
 a workflow, or more agents than the review needs: ask first for those.
 
 - Every change qualifies: code, tests, configuration and docs.
-- The reviewer is a fresh agent that is given the diff and told to attack it. It is not
-  given your conclusion. It may not edit files.
-- Ask for a verdict on each of: a false report of success, a hidden failure, a test that
-  cannot fail, a claim in a comment or doc that the code does not keep, and anything
-  built beyond the task. Each verdict names the `file:line` that settles it. "No issues"
-  with no evidence is not a pass.
+- The reviewer is a fresh agent that is given the change and told to attack it. It is
+  not given your conclusion. It may not edit files in the repository.
+- The reviewer gets the brief in `.claude/review-brief.md`, with its bracketed parts
+  filled and nothing else added. The brief names the verdicts to ask for and the form
+  of the report.
+- The project owner chose the subjects of the brief's verdicts. When a review should
+  ask for more, propose a change to the brief; do not reword one review. A change to
+  the brief is reviewed with the brief as it is on `main`.
+- A report that skips a verdict, or gives "no issues" with no evidence, is not a pass.
+  Send the same brief again.
 - A finding is a hypothesis. Reproduce it before you accept it or dismiss it.
 - Fix what is real. Report what you dismissed and why.
 - Stop when a round finds nothing that changes behaviour or text a user reads. Two
