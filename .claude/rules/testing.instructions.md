@@ -67,6 +67,12 @@ included. A test written from the design is a second, independent statement of t
   file, and say in the change what moved and why.
 - Never regenerate a golden file to make a failing test pass without knowing why it
   failed.
+- A tool that writes a file can replace a JSON escape, a backslash and `u` with four
+  hex digits, by the character it stands for. The input then tests nothing about
+  escapes. Measured on December 13, 2026: four inputs of a probe lost their escapes this
+  way. A test whose input must hold an escape asserts that the bytes it feeds in hold
+  a backslash. A search of the source file is not enough: Go's own string syntax can
+  hold the escape while the bytes do not.
 - Nothing from a real account goes into `testdata/`. Test data is made up. Account
   numbers are the ones AWS uses in its own documentation: `123456789012`, `111122223333`
   and `444455556666`.

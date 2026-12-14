@@ -97,6 +97,20 @@ paths:
 - The standard library first. A new module needs a reason that outweighs its size: every
   dependency is weighed against the binary's size budget.
 - `plugin/` takes no dependency outside the standard library.
+- JSON is put in the design's stored form by the standard library:
+  `jsontext.Value.Canonicalize(jsontext.CanonicalizeRawInts(false))`. Write no code of
+  disco's own for member order, the form of a number or the escapes of a string. The
+  hash form's sorting of lists and the removal of volatile paths are disco's own.
+- The option set to `false` keeps integers as written. Never leave it out, and never
+  set it to `true`: an integer beyond 2^53 then loses digits. Measured on December 13,
+  2026 on Go 1.27.5: 18446744073709551615 came back as 18446744073709552000.
+- `Resource.Properties` arrives as raw JSON. Measured the same day: `encoding/json`,
+  decoding it into `any` and encoding it again, kept one of two equal member names,
+  replaced invalid UTF-8 and rounded that integer, each with no error.
+- Not designed: where that call runs, how redaction and the removal of volatile paths
+  change `Properties` without decoding its numbers, and what happens to a duplicate
+  name or invalid text in a record's other fields. The design holds candidates that
+  the project owner has not confirmed. Ask before you write that code.
 - Before adding a module, check its licence. The allowed licences are MIT, BSD, ISC,
   Apache-2.0 and MPL-2.0. The design names one exception, the EPL-2.0 layout engine.
 - A tool that a check depends on is pinned to a version. Never `@latest`.
