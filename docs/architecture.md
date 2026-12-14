@@ -21,7 +21,7 @@ Decisions summarises the main design decisions, each with its reason where one w
 | Name | The tool is `disco`. Provider plugins are `disco-aws`, `disco-azure` and so on. | Not recorded. |
 | Language | Standard Go. | TinyGo, the alternative, fails the tests of standard-library packages that the tool's dependencies sit on. The TinyGo note below this section's tables has the detail. |
 | Platforms | Linux on x86-64, and that alone up to and including release 0.1. Intended after 0.1, with no build step or date set: Linux on ARM64, macOS on ARM64 and Windows on x86-64. Nothing is planned for macOS on x86-64. | Each platform added before 0.1 adds release, signing and test work that does not prove the product. Not recorded: the reason for the three later platforms, and for none on macOS on x86-64. |
-| License | MIT. | Not recorded. |
+| License | MIT. The copyright holder is Icearp Consulting, LLC. | Not recorded. |
 | Module path | `github.com/icearp/disco`. | Not recorded. |
 | Repository visibility | The core's repository is private until shortly before the 0.1 release, then public. | Making a repository public is easy, and un-publishing a mistake is not. Costs while it is private: a plugin's repository needs `GOPRIVATE` set to fetch the contract module, and on GitHub's Free plan branch rules are not enforced on a private repository, so "pull requests only" holds by discipline. The plan limit was read second-hand on December 12, 2026 in GitHub's documentation. |
 | Change tracking | Detect and record only. The tool never writes to a cloud. | Not recorded. |
@@ -1997,7 +1997,7 @@ This section sets how a scan behaves while it runs, how the database is kept saf
   - From 1.0, a breaking change to a documented view or to JSON output needs a new major version. Before that, a 0.x release may make one and says so in its notes.
   - Release archives carry the license notices of the linked dependencies.
   - Each core release also publishes a checksum file of its archives, named `SHA256SUMS`, for Homebrew and for people. It is not signed: only the self-update command would read a signature, and that command is parked (see Self-update (parked)).
-- **License.** MIT.
+- **License.** MIT. The copyright holder is Icearp Consulting, LLC.
 
 ## Threat model and release integrity
 
