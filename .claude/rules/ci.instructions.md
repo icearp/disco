@@ -49,11 +49,25 @@ paths:
 - Check out with `persist-credentials: false`.
 - Pull-request CI uses no secret and no cloud credentials. Its tests run on made-up
   data.
-- A job with no secret, no cloud credentials and no `id-token` permission runs on a
-  Ubicloud runner, not on GitHub's. The `check` job is one.
-- Where a job with a secret, cloud credentials or the `id-token` permission runs is not
-  decided, on Ubicloud or on GitHub: ask the project owner. The design plans such jobs,
-  for release signing, build provenance and the sandbox scan.
+- Every job runs on a Ubicloud runner, and none on a runner that GitHub hosts. The
+  project owner decided it for every job, those with a secret, cloud credentials or the
+  `id-token` permission included. The design plans such jobs, for release signing, build
+  provenance and the sandbox scan.
+- Not verified: that a job on a Ubicloud runner can get GitHub's identity token, which
+  release signing and build provenance need, and whether GitHub counts the runner as
+  self-hosted. So the first job that asks for `id-token: write` is a probe, and no
+  other job asks for it before the probe has run. Ask the project owner before you add
+  the probe, as for any job. It is started by hand, reads the token's
+  `runner_environment` claim and prints that claim, never the token. It needs no public
+  repository and no release: do not publish anything to make it. Take it out again
+  after its run.
+- Tell the project owner what the probe showed: whether a token came, and the value of
+  the claim. Whatever it shows, do not move a job to a GitHub runner: the owner decides
+  what follows.
+- Ubicloud's quickstart names Linux runners only, on x64 and arm64. The design intends
+  macOS and Windows after release 0.1, and the decision covers their jobs too. How such
+  a job can run on Ubicloud is not designed. Ask the project owner before you write a
+  job for either. Do not put it on a GitHub runner on your own.
 - Name the Ubuntu version in the label, as in `ubicloud-standard-2-ubuntu-2604`. Never
   use a label without one, such as `ubicloud-standard-2` or `ubuntu-latest`: it is an
   alias, and its owner can point it at a newer Ubuntu.
