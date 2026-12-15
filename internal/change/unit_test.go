@@ -10,6 +10,7 @@ import (
 
 	"github.com/icearp/disco/internal/canon"
 	"github.com/icearp/disco/internal/change"
+	"github.com/icearp/disco/internal/change/changetest"
 )
 
 // errStub is the error of a stub inventory that was told to fail.
@@ -417,4 +418,13 @@ func TestContentHashRefuses(t *testing.T) {
 	if _, err := schema.ContentHash(change.Version{ResourceId: "thing/a", Relationships: []change.Edge{edge}}); !errors.Is(err, canon.ErrNotStorable) {
 		t.Errorf("with an edge to a target that is not valid UTF-8 ContentHash gave %v, want canon.ErrNotStorable", err)
 	}
+}
+
+// TestGeneratedDiffs is the generated diff test of the design's section "Testing",
+// with no store: the diff the rules log, applied to the old document, gives the new
+// one.
+func TestGeneratedDiffs(t *testing.T) {
+	t.Parallel()
+
+	changetest.RunGenerated(t, changetest.NewMemory())
 }

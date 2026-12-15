@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/icearp/disco/internal/canon"
+	"github.com/icearp/disco/internal/canon/canontest"
 )
 
 // entriesAsJSON writes entries as the design shows them, one to a line.
@@ -420,7 +421,7 @@ func TestDiffOfSequencesFarApart(t *testing.T) {
 		if len(entries) != far.entries {
 			t.Fatalf("%s: the diff has %d entries, want %d", far.name, len(entries), far.entries)
 		}
-		if got := applied(t, before, entries)["seq"]; !reflect.DeepEqual(got, now) {
+		if got := canontest.Applied(t, before, entries)["seq"]; !reflect.DeepEqual(got, now) {
 			t.Errorf("%s: the diff applied to the old list does not give the new one", far.name)
 		}
 		first, added := entries[0], entries[far.firstAdded]
