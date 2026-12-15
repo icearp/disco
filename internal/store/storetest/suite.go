@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/icearp/disco/internal/canon"
+	"github.com/icearp/disco/internal/canon/canontest"
 	"github.com/icearp/disco/internal/change"
 	"github.com/icearp/disco/internal/change/changetest"
 	"github.com/icearp/disco/internal/store"
@@ -30,6 +32,11 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 			return &ledger{store: newStore(t)}
 		})
 	})
+	t.Run("GeneratedDiffs", func(t *testing.T) {
+		t.Parallel()
+
+		changetest.RunGenerated(t, &ledger{store: newStore(t)})
+	})
 	for name, test := range map[string]func(*testing.T, *played){
 		"ChangePeriods":               changePeriods,
 		"ChangePeriodOfAMove":         changePeriodOfAMove,
@@ -41,6 +48,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"AbsentPartsAreAbsent":        absentParts,
 		"AUnitLargerThanOneRead":      largeUnit,
 		"CollectorsAreApart":          collectorsAreApart,
+		"StoredFormVectors":           storedFormVectors,
 		"AResourceAnotherUnitSaw":     resourceAnotherUnitSaw,
 		"ChangePeriodAfterASecondTry": changePeriodAfterASecondTry,
 		"TwoGoneUnderOneResourceId":   twoGoneUnderOneResourceId,
@@ -842,6 +850,72 @@ func resourceAnotherUnitSaw(t *testing.T, p *played) {
 		south = in("sa-east-1", `{"Size":3}`)
 		p.complete(five, south)
 		p.wantPeriods(five, period{change.Modified, "thing/a", "", fourStarted, south.ended})
+	}
+}
+
+// storedFormVectors covers the golden vectors of the stored form: the store gives the
+// properties of a version back byte for byte, with every digit of a large number and
+// every character as it was, and a second scan of the same text logs nothing. A third
+// scan empties each resource, and the store gives back each diff as the rules made it.
+func storedFormVectors(t *testing.T, p *played) {
+	t.Helper()
+
+	vectors := canontest.StoredVectors()
+	records := make([]store.Record, 0, len(vectors))
+	for number, vector := range vectors {
+		records = append(records, p.thing(fmt.Sprintf("thing/%02d", number), vector.Stored))
+	}
+	p.complete(p.scan(), &run{records: records})
+	for number, vector := range vectors {
+		got, found := p.current(provider, records[number].ResourceId)
+		if !found || string(got.Properties) != vector.Stored {
+			t.Errorf("%s: the store gives back\n     %s\nwant %s", vector.Name, got.Properties, vector.Stored)
+		}
+	}
+
+	again := p.scan()
+	p.complete(again, &run{records: records})
+	p.wantPeriods(again)
+
+	emptied := p.scan()
+	for number := range records {
+		records[number] = p.thing(records[number].ResourceId, `{}`)
+	}
+	p.complete(emptied, &run{records: records})
+	p.wantVectorDiffs(emptied, vectors, records)
+}
+
+// wantVectorDiffs fails the test unless a scan logged, for each vector's resource, the
+// diff from the vector's stored form to no properties, with each value byte for byte.
+// So a store that writes a diff's values as numbers of its own fails here.
+func (p *played) wantVectorDiffs(scanId int64, vectors []canontest.Vector, records []store.Record) {
+	p.t.Helper()
+
+	logged, err := p.store.Changes(p.t.Context(), scanId)
+	if err != nil {
+		p.t.Fatalf("Changes gave the error %v", err)
+	}
+	diffs := map[string][]canon.Entry{}
+	for _, entry := range logged {
+		diffs[entry.ResourceId] = append(diffs[entry.ResourceId], entry.Diff...)
+	}
+	schema := p.schema()
+	empty := canontest.HashForm(p.t, json.RawMessage(`{}`), schema.Volatile, schema.Ordered)
+	for number, vector := range vectors {
+		before := canontest.HashForm(p.t, json.RawMessage(vector.Stored), schema.Volatile, schema.Ordered)
+		want, err := canon.Diff(before, empty, canontest.InDocument(schema.Ordered))
+		if err != nil {
+			p.t.Fatalf("%s: Diff gave the error %v", vector.Name, err)
+		}
+		if len(want) == 0 {
+			p.t.Fatalf("%s: the vector has no member, so its diff tests nothing", vector.Name)
+		}
+		same := func(a, b canon.Entry) bool {
+			return a.Path == b.Path && string(a.Before) == string(b.Before) && string(a.After) == string(b.After)
+		}
+		if got := diffs[records[number].ResourceId]; !slices.EqualFunc(got, want, same) {
+			p.t.Errorf("%s: the store gives back the diff\n%v\nwant\n%v", vector.Name, got, want)
+		}
 	}
 }
 

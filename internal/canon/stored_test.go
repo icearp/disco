@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/icearp/disco/internal/canon"
+	"github.com/icearp/disco/internal/canon/canontest"
 )
 
 // storedWith returns the stored form the design gives a document that holds nothing but
@@ -22,45 +23,17 @@ func storedWith(properties string) string {
 func TestStoredForm(t *testing.T) {
 	t.Parallel()
 
-	vectors := []struct {
-		name       string
-		properties string
-		want       string
-		// escaped says that the input must hold a backslash, so that the vector tests
-		// an escape and not the character a tool wrote in its place.
-		escaped bool
-	}{
-		{name: "members sorted by name", properties: `{"b":1,"a":2,"C":3}`, want: `{"C":3,"a":2,"b":1}`},
-		{name: "members sorted at every depth", properties: `{"z":{"y":1,"x":[{"q":1,"p":2}]}}`, want: `{"z":{"x":[{"p":2,"q":1}],"y":1}}`},
-		{
-			name:       "names compared as UTF-16 code units, not as UTF-8 bytes",
-			properties: "{\"\ue000\":1,\"\U0001f600\":2}", want: "{\"\U0001f600\":2,\"\ue000\":1}",
-		},
-		{name: "a null member is kept", properties: `{"a":null}`, want: `{"a":null}`},
-		{name: "empty values are kept", properties: `{"s":"","l":[],"o":{}}`, want: `{"l":[],"o":{},"s":""}`},
-		{name: "minus zero", properties: `{"n":-0}`, want: `{"n":0}`},
-		{name: "the largest 64-bit unsigned integer keeps its digits", properties: `{"n":18446744073709551615}`, want: `{"n":18446744073709551615}`},
-		{name: "a 30-digit integer keeps its digits", properties: `{"n":-123456789012345678901234567890}`, want: `{"n":-123456789012345678901234567890}`},
-		{name: "a fraction is written as a double", properties: `{"n":1.50,"m":1.0,"k":0.1e1}`, want: `{"k":1,"m":1,"n":1.5}`},
-		{name: "an exponent is written as a double", properties: `{"n":1E2,"m":1e21}`, want: `{"m":1e+21,"n":100}`},
-		{name: "beyond a double's range", properties: `{"n":1e400,"m":-1e400}`, want: `{"m":-1.7976931348623157e+308,"n":1.7976931348623157e+308}`},
-		{name: "too small for a double", properties: `{"n":1e-400,"m":-1e-400}`, want: `{"m":0,"n":0}`},
-		{name: "strings are not normalized", properties: "{\"a\":\"\u00e9\",\"b\":\"e\u0301\",\"c\":\" Mixed Case \"}", want: "{\"a\":\"\u00e9\",\"b\":\"e\u0301\",\"c\":\" Mixed Case \"}"},
-		{name: "an escape is rewritten to its shortest form", properties: `{"a":"\u0041\u00e9\/"}`, want: "{\"a\":\"A\u00e9/\"}", escaped: true},
-		{name: "no whitespace between tokens", properties: "{ \"a\" : [ 1 ,\n\t2 ] }", want: `{"a":[1,2]}`},
-		{name: "a list keeps the provider's order", properties: `{"l":[3,1,2,{"b":1,"a":2},1]}`, want: `{"l":[3,1,2,{"a":2,"b":1},1]}`},
-	}
-	for _, v := range vectors {
-		if v.escaped && !strings.Contains(v.properties, `\`) {
-			t.Fatalf("the vector %q is meant to hold an escape, and its input holds no backslash", v.name)
+	for _, v := range canontest.StoredVectors() {
+		if v.Escaped && !strings.Contains(v.Properties, `\`) {
+			t.Fatalf("the vector %q is meant to hold an escape, and its input holds no backslash", v.Name)
 		}
-		got, err := canon.Document{Properties: jsontext.Value(v.properties)}.Stored()
+		got, err := canon.Document{Properties: jsontext.Value(v.Properties)}.Stored()
 		if err != nil {
-			t.Errorf("%s: Stored gave the error %v", v.name, err)
+			t.Errorf("%s: Stored gave the error %v", v.Name, err)
 			continue
 		}
-		if want := storedWith(v.want); string(got) != want {
-			t.Errorf("%s: the stored form is\n     %s\nwant %s", v.name, got, want)
+		if want := storedWith(v.Stored); string(got) != want {
+			t.Errorf("%s: the stored form is\n     %s\nwant %s", v.Name, got, want)
 		}
 	}
 }
