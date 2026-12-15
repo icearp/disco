@@ -25,6 +25,17 @@ import (
 	"github.com/icearp/disco/internal/store/storetest"
 )
 
+// lockFor takes the scan lock of the tests' Sub Account under a service provider, as a
+// scan does before it writes a unit.
+func lockFor(t *testing.T, database store.Store, scanId int64, provider string, now time.Time) {
+	t.Helper()
+
+	subAccount := store.SubAccount{ServiceProviderName: provider, SubAccountId: "111122223333"}
+	if err := database.Lock(t.Context(), scanId, []store.SubAccount{subAccount}, now); err != nil {
+		t.Fatalf("Lock gave the error %v", err)
+	}
+}
+
 // opened returns a store in a new file, and closes it when the test ends.
 func opened(t *testing.T) store.Store {
 	t.Helper()
@@ -274,6 +285,7 @@ func TestStagedRecordsGoWithTheirUnit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginScan gave the error %v", err)
 	}
+	lockFor(t, database, scanId, "Test", now)
 	begin := func(collector string) store.Staging {
 		staging, err := database.BeginUnit(t.Context(), store.Unit{
 			ScanId: scanId, ServiceProviderName: "Test", CollectorId: collector, ServiceName: "Test Service",
@@ -429,13 +441,18 @@ func TestWriteLockAtBegin(t *testing.T) {
 	}
 }
 
-// TestForeignKeysAreEnforced covers a unit of a scan that was never begun: SQLite
-// refuses its rows, and nothing of it is stored.
+// TestForeignKeysAreEnforced covers a scan that was never begun: SQLite refuses its
+// scan lock, so its unit has none, and nothing of the unit is stored.
 func TestForeignKeysAreEnforced(t *testing.T) {
 	t.Parallel()
 
 	database := opened(t)
 	const never = 41
+	subAccount := store.SubAccount{ServiceProviderName: "Test", SubAccountId: "111122223333"}
+	err := database.Lock(t.Context(), never, []store.SubAccount{subAccount}, time.Date(2026, time.December, 1, 6, 0, 0, 0, time.UTC))
+	if code := codeOf(err); code != sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY {
+		t.Errorf("Lock gave %v, want an error with the code SQLITE_CONSTRAINT_FOREIGNKEY", err)
+	}
 	staging, err := database.BeginUnit(t.Context(), store.Unit{
 		ScanId: never, ServiceProviderName: "Test", CollectorId: "t.thing", ServiceName: "Test Service", SubAccountId: "111122223333",
 	})
@@ -448,8 +465,8 @@ func TestForeignKeysAreEnforced(t *testing.T) {
 		t.Fatalf("Stage gave the error %v", err)
 	}
 	err = staging.Complete(t.Context(), store.End{Outcome: store.Complete}, change.Apply)
-	if code := codeOf(err); code != sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY {
-		t.Errorf("Complete gave %v, want an error with the code SQLITE_CONSTRAINT_FOREIGNKEY", err)
+	if !errors.Is(err, store.ErrNoLock) {
+		t.Errorf("Complete gave %v, want store.ErrNoLock", err)
 	}
 	if _, found, err := database.Current(t.Context(), "Test", "thing/a"); err != nil || found {
 		t.Errorf("Current found the resource: %t (error %v), want it absent", found, err)
@@ -582,6 +599,7 @@ func TestStoredRows(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BeginScan gave the error %v", err)
 		}
+		lockFor(t, database, scanId, "Test", now)
 		staging, err := database.BeginUnit(t.Context(), store.Unit{
 			ScanId: scanId, ServiceProviderName: "Test", CollectorId: "t.thing", ServiceName: fmt.Sprintf("Service %d", number+1),
 			SubAccountId: "111122223333", ResourceTypes: []string{"T::Thing"}, Schema: schema,
@@ -597,6 +615,9 @@ func TestStoredRows(t *testing.T) {
 		}
 		if err := staging.Complete(t.Context(), store.End{Outcome: store.Complete, Ended: now}, change.Apply); err != nil {
 			t.Fatalf("Complete gave the error %v", err)
+		}
+		if err := database.Unlock(t.Context(), scanId); err != nil {
+			t.Fatalf("Unlock gave the error %v", err)
 		}
 	}
 

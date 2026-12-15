@@ -33,8 +33,12 @@ type ledger struct {
 	scanId int64
 }
 
-// BeginScan starts the next scan.
+// BeginScan starts the next scan. The scan before it gives up its scan locks, as a
+// scan does when it ends.
 func (l *ledger) BeginScan(ctx context.Context) error {
+	if err := l.store.Unlock(ctx, l.scanId); err != nil {
+		return fmt.Errorf("give up the scan locks: %w", err)
+	}
 	scanId, err := l.store.BeginScan(ctx, l.clock.next())
 	if err != nil {
 		return fmt.Errorf("begin a scan: %w", err)
@@ -45,6 +49,10 @@ func (l *ledger) BeginScan(ctx context.Context) error {
 
 // Unit stages what one unit sent and ends the unit with its outcome.
 func (l *ledger) Unit(ctx context.Context, unit changetest.Unit, records []change.Version) error {
+	subAccount := store.SubAccount{ServiceProviderName: provider, SubAccountId: unit.SubAccountId}
+	if err := l.store.Lock(ctx, l.scanId, []store.SubAccount{subAccount}, l.clock.next()); err != nil {
+		return fmt.Errorf("lock the unit's Sub Account: %w", err)
+	}
 	staging, err := l.store.BeginUnit(ctx, store.Unit{
 		ScanId: l.scanId, ServiceProviderName: provider, CollectorId: unit.CollectorId, ServiceName: "Test Service",
 		SubAccountId: unit.SubAccountId, RegionId: unit.RegionId, ResourceTypes: unit.ResourceTypes,

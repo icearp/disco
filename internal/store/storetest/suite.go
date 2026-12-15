@@ -73,6 +73,13 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 			test(t, &played{t: t, store: newStore(t)})
 		})
 	}
+	for name, test := range lockTests() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			test(t, &played{t: t, store: newStore(t)})
+		})
+	}
 }
 
 // elsewhere is a time zone that is not UTC. The suite hands a store its times in it,
@@ -87,6 +94,9 @@ type played struct {
 	t     *testing.T
 	store store.Store
 	clock clock
+
+	// scanId is the scan that the suite began last.
+	scanId int64
 }
 
 // run is one unit of a test, and how it ends.
@@ -103,6 +113,10 @@ type run struct {
 	failure   string
 	rules     store.Rules
 	records   []store.Record
+
+	// unlocked is set by a test that takes the scan locks itself. For any other unit
+	// the suite takes the lock of the unit's Sub Account as the unit begins.
+	unlocked bool
 
 	// started and ended are set when the unit is played.
 	started time.Time
@@ -144,15 +158,20 @@ func (p *played) scan() int64 {
 	return scanId
 }
 
-// scanAt begins a scan and returns when it began, too.
+// scanAt begins a scan and returns when it began, too. The scan before it gives up its
+// scan locks, as a scan does when it ends.
 func (p *played) scanAt() (int64, time.Time) {
 	p.t.Helper()
 
+	if err := p.store.Unlock(p.t.Context(), p.scanId); err != nil {
+		p.t.Fatalf("Unlock gave the error %v", err)
+	}
 	started := p.clock.next()
 	scanId, err := p.store.BeginScan(p.t.Context(), started)
 	if err != nil {
 		p.t.Fatalf("BeginScan gave the error %v", err)
 	}
+	p.scanId = scanId
 	return scanId, started
 }
 
@@ -168,6 +187,9 @@ func (p *played) begin(scanId int64, unit *run) store.Staging {
 		unit.collector, resourceType = "t.thing", "T::Thing"
 	}
 	unit.started = p.clock.next()
+	if !unit.unlocked {
+		p.lock(scanId, unit.started, store.SubAccount{ServiceProviderName: unit.provider, SubAccountId: "111122223333"})
+	}
 	staging, err := p.store.BeginUnit(p.t.Context(), store.Unit{
 		ScanId: scanId, ServiceProviderName: unit.provider, CollectorId: unit.collector, ServiceName: "Test Service",
 		SubAccountId: "111122223333", RegionId: unit.region, ResourceTypes: []string{resourceType},
