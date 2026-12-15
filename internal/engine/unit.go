@@ -1,0 +1,275 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/icearp/disco/internal/canon"
+	"github.com/icearp/disco/internal/change"
+	"github.com/icearp/disco/internal/store"
+	"github.com/icearp/disco/plugin"
+)
+
+// ErrNoClaim is what ended a unit whose stream ended with no complete claim and no
+// error.
+var ErrNoClaim = errors.New("the stream ended without the complete claim")
+
+// ErrNotStoredYet is the error of a record that the core cannot store yet: a
+// [plugin.Quota], and a [plugin.Resource] marked KeepIfReferenced. One that was dropped,
+// or stored as a plain resource, without a word would read as one that was handled.
+var ErrNotStoredYet = errors.New("the core does not store quotas or resources marked KeepIfReferenced yet")
+
+// ErrBrokenStream is the error of a stream that the engine cannot read: one with a
+// record that is not a [plugin.Resource], a [plugin.Quota] or a [plugin.Complete]
+// value, as a nil record and a pointer to a record are, or with a record after the
+// complete claim. A transport gives the engine values only and ends a stream at its
+// claim, the one of [plugin.InProcess] included, so the error shows a session that is
+// used with no transport.
+var ErrBrokenStream = errors.New("the provider's stream broke the contract")
+
+// Runner runs the scan units of one provider's session into one store.
+type Runner struct {
+	// From is the session of the scan's provider.
+	From plugin.Session
+
+	// Into is the inventory.
+	Into store.Store
+
+	// Now gives the time at which a unit's run starts and ends.
+	Now func() time.Time
+}
+
+// Unit is one scan unit to run: one collector in one scope, in one scan.
+type Unit struct {
+	// ScanId is the scan that the unit belongs to, as [store.Store.BeginScan] gave it.
+	ScanId int64
+
+	// ServiceProviderName is the provider's name, from its descriptor.
+	ServiceProviderName string
+
+	// Collector is the unit's entry in the provider's catalog.
+	Collector plugin.Collector
+
+	// PartitionId is the partition of the unit's Sub Account.
+	PartitionId string
+
+	// SubAccountId is the Sub Account that the unit lists. The scan holds its lock.
+	SubAccountId string
+
+	// RegionId is the Region that the unit lists. It is empty for a collector that is
+	// not regional.
+	RegionId string
+}
+
+// Ended is how a unit's run ended.
+type Ended struct {
+	// Outcome is the unit's outcome, as the design's table of unit outcomes gives it.
+	Outcome store.Outcome
+
+	// Cause is what ended a unit that is not [store.Complete]. Where the provider's
+	// stream ended with an error, Cause is that error or wraps it.
+	Cause error
+
+	// Again says that the table has the unit tried once more at the end of the scan.
+	Again bool
+
+	// Stored says that the unit's records and its outcome row are in the store. It is
+	// false for a unit whose write could not start because another process kept the
+	// database locked, which is [store.ErrBusy]: nothing of that unit is stored, its
+	// outcome row included.
+	Stored bool
+}
+
+// stream is what a unit's stream gave.
+type stream struct {
+	// arrived counts the records that were staged.
+	arrived int
+
+	// claim says that the complete claim arrived.
+	claim bool
+
+	// err is the error that ended the stream: the provider's, or the core's own for a
+	// record it refused.
+	err error
+}
+
+// RunUnit runs one unit to its end and ends it in the store. The outcome of a unit is
+// not an error: RunUnit gives an error only where the scan cannot go on, as for a
+// fault of the store, a scan that has lost its scan lock, which is [store.ErrNoLock],
+// a catalog entry with a path that is no path, which is [canon.ErrBadPath], or with an
+// unknown sign of a replacement, which is [change.ErrUnknownReplacement], and
+// [ErrBrokenStream].
+//
+// The unit is ended in the store also when ctx has ended, so that a unit that was
+// cancelled has its outcome row.
+func (r Runner) RunUnit(ctx context.Context, unit Unit) (Ended, error) {
+	schema, err := schemaOf(unit.Collector)
+	if err != nil {
+		return Ended{}, err
+	}
+	stored := store.Unit{
+		ScanId: unit.ScanId, ServiceProviderName: unit.ServiceProviderName,
+		CollectorId: unit.Collector.CollectorId, ServiceName: unit.Collector.ServiceName,
+		SubAccountId: unit.SubAccountId, RegionId: unit.RegionId,
+		ResourceTypes: unit.Collector.ResourceTypes, Schema: schema, Replacement: unit.Collector.Replacement,
+		Started: r.Now(),
+	}
+	staging, err := r.Into.BeginUnit(ctx, stored)
+	if err != nil {
+		return Ended{}, fmt.Errorf("begin the unit of %s: %w", stored.CollectorId, err)
+	}
+	got, err := r.read(ctx, staging, unit, stored)
+	if err != nil {
+		return Ended{}, errors.Join(err, staging.Discard(context.WithoutCancel(ctx)))
+	}
+
+	ended := classify(got)
+	end := store.End{Outcome: ended.Outcome, Ended: r.Now(), Error: reason(ended.Cause)}
+	err = staging.Complete(context.WithoutCancel(ctx), end, change.Apply)
+	switch {
+	case err == nil:
+		ended.Stored = true
+		return ended, nil
+	case errors.Is(err, store.ErrBusy):
+		return whenBusy(ended, err), nil
+	}
+	return Ended{}, fmt.Errorf("end the unit of %s: %w", stored.CollectorId, err)
+}
+
+// read reads the unit's stream to its end and stages its records. The error it returns
+// is a fault of the store, or ErrBrokenStream. What ended the stream is in the stream it
+// returns.
+//
+// Inside the loop it makes no call on the provider or the session, as the contract of
+// Collect asks.
+func (r Runner) read(ctx context.Context, staging store.Staging, unit Unit, stored store.Unit) (stream, error) {
+	var got stream
+	wire := plugin.Unit{
+		CollectorId: unit.Collector.CollectorId, PartitionId: unit.PartitionId,
+		SubAccountId: unit.SubAccountId, RegionId: unit.RegionId,
+	}
+	for record, err := range r.From.Collect(ctx, wire) {
+		if err != nil {
+			got.err = err
+			break
+		}
+		refused, err := stage(ctx, staging, record, stored, &got)
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			// The store gave the staging up because the unit's context ended. That is
+			// how the stream ended, and the unit still gets its outcome row.
+			got.err = err
+			break
+		}
+		if err != nil {
+			return stream{}, err
+		}
+		if refused != nil {
+			// Leaving the loop cancels the request. The core's own error decides the
+			// outcome, and not the Canceled that the plugin then answers with.
+			got.err = refused
+			break
+		}
+	}
+	return got, nil
+}
+
+// stage stages one record of a stream. It returns the core's own error for a record
+// that the core refuses, and as its second result a fault that stops the scan.
+func stage(ctx context.Context, staging store.Staging, record plugin.Record, unit store.Unit, got *stream) (refused, fault error) {
+	if got.claim {
+		return nil, fmt.Errorf("the unit of %s: %w: a record came after the complete claim", unit.CollectorId, ErrBrokenStream)
+	}
+	switch record := record.(type) {
+	case plugin.Complete:
+		got.claim = true
+		return nil, nil
+	case plugin.Quota:
+		return ErrNotStoredYet, nil
+	case plugin.Resource:
+		ready, err := storedRecord(record, unit)
+		if err != nil {
+			return fmt.Errorf("the record %q: %w", record.ResourceId, err), nil
+		}
+		err = staging.Stage(ctx, ready)
+		if errors.Is(err, store.ErrNoResourceId) {
+			return store.ErrNoResourceId, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("stage a record of %s: %w", unit.CollectorId, err)
+		}
+		got.arrived++
+		return nil, nil
+	}
+	return nil, fmt.Errorf("the unit of %s: %w: a record of the type %T", unit.CollectorId, ErrBrokenStream, record)
+}
+
+// classify gives a stream its row in the design's table of unit outcomes.
+func classify(got stream) Ended {
+	switch {
+	case got.err == nil && got.claim:
+		return Ended{Outcome: store.Complete}
+	case got.err == nil:
+		return Ended{Outcome: store.Failed, Cause: ErrNoClaim, Again: true}
+	case errors.Is(got.err, plugin.ErrRecordCount):
+		// The table gives a wrong record count Failed, also after records.
+		return Ended{Outcome: store.Failed, Cause: got.err, Again: true}
+	}
+	ended := byError(got.err)
+	if got.arrived > 0 {
+		ended.Outcome = store.Partial
+	}
+	return ended
+}
+
+// byError gives the row of an error that ended a stream before a record arrived.
+func byError(err error) Ended {
+	ended := Ended{Outcome: store.Failed, Cause: err}
+	switch {
+	case errors.Is(err, plugin.ErrAccessDenied):
+		ended.Outcome = store.Denied
+	case errors.Is(err, plugin.ErrNotEnabled):
+		ended.Outcome = store.NotEnabled
+	case errors.Is(err, plugin.ErrUnsupported):
+		ended.Outcome = store.Unsupported
+	case errors.Is(err, plugin.ErrRecordTooLarge), refusedByTheCore(err):
+		// It would fail the same way.
+	case errors.Is(err, plugin.ErrCredentialsExpired), errors.Is(err, context.Canceled):
+		// The scan stops, or `scan resume` picks the unit up.
+	default:
+		// Throttled, Unavailable and Internal: a reason that may pass.
+		ended.Again = true
+	}
+	return ended
+}
+
+// refusedByTheCore reports whether an error is the core's own, for a record that it
+// refused.
+func refusedByTheCore(err error) bool {
+	return errors.Is(err, canon.ErrNotStorable) || errors.Is(err, store.ErrNoResourceId) ||
+		errors.Is(err, ErrOtherSubAccount) || errors.Is(err, ErrNotStoredYet)
+}
+
+// whenBusy gives the row of a unit whose write could not start: Failed, with nothing
+// stored, and tried again unless the stream ended with expired credentials or a
+// cancellation.
+func whenBusy(read Ended, busy error) Ended {
+	stops := errors.Is(read.Cause, plugin.ErrCredentialsExpired) || errors.Is(read.Cause, context.Canceled)
+	return Ended{Outcome: store.Failed, Cause: errors.Join(read.Cause, busy), Again: !stops}
+}
+
+// reason is the text of what ended a unit, for its outcome row: the contract's code of
+// a provider's error, and one fixed sentence for anything else. The text of a record
+// that could not be stored quotes parts of the record, so it is left out.
+func reason(cause error) string {
+	own := []error{
+		ErrNoClaim, plugin.ErrRecordCount, canon.ErrNotStorable, store.ErrNoResourceId, ErrOtherSubAccount, ErrNotStoredYet,
+	}
+	for _, sentinel := range own {
+		if errors.Is(cause, sentinel) {
+			return sentinel.Error()
+		}
+	}
+	return plugin.ErrorCode(cause)
+}
