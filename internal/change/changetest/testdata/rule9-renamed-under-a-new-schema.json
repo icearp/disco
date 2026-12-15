@@ -1,0 +1,170 @@
+{
+ "About": "Rules 8 and 9 together: a resource that is renamed in the scan that brings a new schema is compared on the fields both schemas emit. With no difference there it is Renamed and nothing else, and no Rebaselined change is logged beside the rename. With one it is Renamed and Modified. The two halves have the same resource type: a user that is gone and a group that is new are Deleted and Created, although they have one unique ID. Candidate (not confirmed): the design lists this under \"What the change rules leave open\".",
+ "Schemas": {
+  "v1": {
+   "Fields": [
+    "Path"
+   ]
+  },
+  "v2": {
+   "Fields": [
+    "Path",
+    "Extra"
+   ]
+  }
+ },
+ "Scans": [
+  {
+   "Units": [
+    {
+     "CollectorId": "t.user",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::User"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::User": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "user/bob",
+       "UniqueId": "U1",
+       "Properties": {
+        "Path": "/"
+       }
+      },
+      {
+       "ResourceId": "user/carl",
+       "UniqueId": "U2",
+       "Properties": {
+        "Path": "/"
+       }
+      },
+      {
+       "ResourceId": "user/dan",
+       "UniqueId": "U9",
+       "Properties": {
+        "Path": "/"
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.group",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::Group"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Group": "UniqueId"
+     },
+     "Records": []
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "user/bob"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "user/carl"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "user/dan"
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.user",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::User"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v2",
+     "Replacement": {
+      "T::User": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "user/robert",
+       "UniqueId": "U1",
+       "Properties": {
+        "Path": "/",
+        "Extra": 1
+       }
+      },
+      {
+       "ResourceId": "user/carla",
+       "UniqueId": "U2",
+       "Properties": {
+        "Path": "/team/",
+        "Extra": 1
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.group",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::Group"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v2",
+     "Replacement": {
+      "T::Group": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "group/dan",
+       "UniqueId": "U9",
+       "Properties": {
+        "Path": "/"
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Created",
+     "ResourceId": "group/dan"
+    },
+    {
+     "ChangeType": "Renamed",
+     "ResourceId": "user/carla",
+     "PreviousResourceId": "user/carl"
+    },
+    {
+     "ChangeType": "Modified",
+     "ResourceId": "user/carla",
+     "Diff": [
+      {
+       "Path": "Properties.Path",
+       "Before": "/",
+       "After": "/team/"
+      }
+     ]
+    },
+    {
+     "ChangeType": "Deleted",
+     "ResourceId": "user/dan"
+    },
+    {
+     "ChangeType": "Renamed",
+     "ResourceId": "user/robert",
+     "PreviousResourceId": "user/bob"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,263 @@
+{
+ "About": "Rule 9: a resource that is gone and a resource that is new in the same scan, with the same type and unique ID, are one resource whose ResourceId changed. It is Renamed when its Sub Account, Region and parent are as before. A resource renamed and edited in the same scan gets two changes, the rename and then the modification. Without a unique ID nothing is inferred. The two halves must be gone and new in the same scan: in scan 3 a partial unit sends a new ResourceId with the unique ID of a resource it does not send, and in scan 4 that resource is Deleted, although the other is modified in that scan.",
+ "Schemas": {
+  "v1": {
+   "Fields": [
+    "UserName",
+    "Path"
+   ]
+  }
+ },
+ "Scans": [
+  {
+   "Units": [
+    {
+     "CollectorId": "t.user",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::User",
+      "T::Group"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::User": "UniqueId",
+      "T::Group": "None"
+     },
+     "Records": [
+      {
+       "ResourceId": "user/alice",
+       "UniqueId": "AIDA1",
+       "Properties": {
+        "UserName": "alice",
+        "Path": "/"
+       }
+      },
+      {
+       "ResourceId": "user/carol",
+       "UniqueId": "AIDA2",
+       "Properties": {
+        "Path": "/"
+       }
+      },
+      {
+       "ResourceId": "user/bob",
+       "UniqueId": "AIDA3",
+       "Properties": {
+        "UserName": "bob",
+        "Path": "/"
+       }
+      },
+      {
+       "ResourceId": "group/ops",
+       "ResourceType": "T::Group",
+       "Properties": {
+        "Path": "/"
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "group/ops"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "user/alice"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "user/bob"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "user/carol"
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.user",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::User",
+      "T::Group"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::User": "UniqueId",
+      "T::Group": "None"
+     },
+     "Records": [
+      {
+       "ResourceId": "user/alicia",
+       "UniqueId": "AIDA1",
+       "Properties": {
+        "UserName": "alicia",
+        "Path": "/"
+       }
+      },
+      {
+       "ResourceId": "user/caroline",
+       "UniqueId": "AIDA2",
+       "Properties": {
+        "Path": "/"
+       }
+      },
+      {
+       "ResourceId": "user/bob",
+       "UniqueId": "AIDA3",
+       "Properties": {
+        "UserName": "bob",
+        "Path": "/"
+       }
+      },
+      {
+       "ResourceId": "group/operations",
+       "ResourceType": "T::Group",
+       "Properties": {
+        "Path": "/"
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Deleted",
+     "ResourceId": "group/ops"
+    },
+    {
+     "ChangeType": "Created",
+     "ResourceId": "group/operations"
+    },
+    {
+     "ChangeType": "Renamed",
+     "ResourceId": "user/alicia",
+     "PreviousResourceId": "user/alice"
+    },
+    {
+     "ChangeType": "Modified",
+     "ResourceId": "user/alicia",
+     "Diff": [
+      {
+       "Path": "Properties.UserName",
+       "Before": "alice",
+       "After": "alicia"
+      }
+     ]
+    },
+    {
+     "ChangeType": "Renamed",
+     "ResourceId": "user/caroline",
+     "PreviousResourceId": "user/carol"
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.user",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::User",
+      "T::Group"
+     ],
+     "Outcome": "Partial",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::User": "UniqueId",
+      "T::Group": "None"
+     },
+     "Records": [
+      {
+       "ResourceId": "user/robert",
+       "UniqueId": "AIDA3",
+       "Properties": {
+        "UserName": "robert",
+        "Path": "/"
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Created",
+     "ResourceId": "user/robert"
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.user",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::User",
+      "T::Group"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::User": "UniqueId",
+      "T::Group": "None"
+     },
+     "Records": [
+      {
+       "ResourceId": "user/alicia",
+       "UniqueId": "AIDA1",
+       "Properties": {
+        "UserName": "alicia",
+        "Path": "/"
+       }
+      },
+      {
+       "ResourceId": "user/caroline",
+       "UniqueId": "AIDA2",
+       "Properties": {
+        "Path": "/"
+       }
+      },
+      {
+       "ResourceId": "user/robert",
+       "UniqueId": "AIDA3",
+       "Properties": {
+        "UserName": "robert",
+        "Path": "/team/"
+       }
+      },
+      {
+       "ResourceId": "group/operations",
+       "ResourceType": "T::Group",
+       "Properties": {
+        "Path": "/"
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Deleted",
+     "ResourceId": "user/bob"
+    },
+    {
+     "ChangeType": "Modified",
+     "ResourceId": "user/robert",
+     "Diff": [
+      {
+       "Path": "Properties.Path",
+       "Before": "/",
+       "After": "/team/"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

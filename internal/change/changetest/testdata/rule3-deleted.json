@@ -1,0 +1,41 @@
+{
+  "About": "Rule 3: a resource that a unit did not send is Deleted only when the unit is Complete. In any other outcome nothing is inferred. A resource that comes back after it was deleted is a new resource.",
+  "Schemas": {"v1": {"Fields": ["Size"]}},
+  "Scans": [
+    {
+      "Units": [
+        {"CollectorId": "t.widget", "SubAccountId": "111122223333", "RegionId": "us-east-1", "ResourceTypes": ["T::Widget"], "Outcome": "Complete", "SchemaName": "v1",
+         "Records": [{"ResourceId": "widget/a", "Properties": {"Size": 1}}, {"ResourceId": "widget/b", "Properties": {"Size": 2}}]},
+        {"CollectorId": "t.widget", "SubAccountId": "111122223333", "RegionId": "us-west-2", "ResourceTypes": ["T::Widget"], "Outcome": "Complete", "SchemaName": "v1",
+         "Records": [{"ResourceId": "widget/w", "Properties": {"Size": 9}}]}
+      ],
+      "Changes": [{"ChangeType": "Discovered", "ResourceId": "widget/a"}, {"ChangeType": "Discovered", "ResourceId": "widget/b"}, {"ChangeType": "Discovered", "ResourceId": "widget/w"}]
+    },
+    {
+      "Units": [
+        {"CollectorId": "t.widget", "SubAccountId": "111122223333", "RegionId": "us-east-1", "ResourceTypes": ["T::Widget"], "Outcome": "Partial", "SchemaName": "v1",
+         "Records": [{"ResourceId": "widget/a", "Properties": {"Size": 1}}]}
+      ]
+    },
+    {
+      "Units": [
+        {"CollectorId": "t.widget", "SubAccountId": "111122223333", "RegionId": "us-east-1", "ResourceTypes": ["T::Widget"], "Outcome": "Failed", "SchemaName": "v1"},
+        {"CollectorId": "t.widget", "SubAccountId": "111122223333", "RegionId": "us-west-2", "ResourceTypes": ["T::Widget"], "Outcome": "Denied", "SchemaName": "v1"}
+      ]
+    },
+    {
+      "Units": [
+        {"CollectorId": "t.widget", "SubAccountId": "111122223333", "RegionId": "us-east-1", "ResourceTypes": ["T::Widget"], "Outcome": "Complete", "SchemaName": "v1",
+         "Records": [{"ResourceId": "widget/a", "Properties": {"Size": 1}}]}
+      ],
+      "Changes": [{"ChangeType": "Deleted", "ResourceId": "widget/b"}]
+    },
+    {
+      "Units": [
+        {"CollectorId": "t.widget", "SubAccountId": "111122223333", "RegionId": "us-east-1", "ResourceTypes": ["T::Widget"], "Outcome": "Complete", "SchemaName": "v1",
+         "Records": [{"ResourceId": "widget/a", "Properties": {"Size": 1}}, {"ResourceId": "widget/b", "Properties": {"Size": 2}}]}
+      ],
+      "Changes": [{"ChangeType": "Created", "ResourceId": "widget/b"}]
+    }
+  ]
+}

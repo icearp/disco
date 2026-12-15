@@ -1,0 +1,463 @@
+{
+ "About": "Rule 4: when a parent is replaced, each child follows it and is Replaced too, also a child of that child. The children of a parent that was not replaced are left alone. In scan 3 a parent is modified, and its child is left alone. In scan 4 the parent is replaced again and the unit of its children is tried twice. A child is Replaced once, and a child that the first try logged as Created is not Replaced by the second. Candidate (not confirmed): the design lists this under \"What the change rules leave open\".",
+ "Schemas": {
+  "v1": {
+   "Fields": [
+    "Path",
+    "Document"
+   ]
+  }
+ },
+ "Scans": [
+  {
+   "Units": [
+    {
+     "CollectorId": "t.role",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::Role"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Role": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "role/deploy",
+       "UniqueId": "AROA1",
+       "Properties": {
+        "Path": "/"
+       }
+      },
+      {
+       "ResourceId": "role/kept",
+       "UniqueId": "AROA9",
+       "Properties": {
+        "Path": "/"
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.rolepolicy",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::RolePolicy",
+      "T::RoleAlias"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::RolePolicy": "None",
+      "T::RoleAlias": "None"
+     },
+     "Records": [
+      {
+       "ResourceId": "disco:T::RolePolicy;PolicyName=admin@role/deploy",
+       "ParentResourceId": "role/deploy",
+       "Properties": {
+        "Document": {
+         "Version": 1
+        }
+       }
+      },
+      {
+       "ResourceId": "disco:T::RolePolicy;PolicyName=admin@role/kept",
+       "ParentResourceId": "role/kept",
+       "Properties": {
+        "Document": {
+         "Version": 1
+        }
+       }
+      },
+      {
+       "ResourceId": "alias/deploy/live",
+       "ResourceType": "T::RoleAlias",
+       "ParentResourceId": "role/deploy",
+       "Properties": {
+        "Path": "/"
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.policynote",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::PolicyNote"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Records": [
+      {
+       "ResourceId": "disco:T::PolicyNote@disco:T::RolePolicy;PolicyName=admin@role/deploy",
+       "ParentResourceId": "disco:T::RolePolicy;PolicyName=admin@role/deploy",
+       "Properties": {
+        "Path": "/"
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "alias/deploy/live"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "disco:T::PolicyNote@disco:T::RolePolicy;PolicyName=admin@role/deploy"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "disco:T::RolePolicy;PolicyName=admin@role/deploy"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "disco:T::RolePolicy;PolicyName=admin@role/kept"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "role/deploy"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "role/kept"
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.role",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::Role"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Role": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "role/deploy",
+       "UniqueId": "AROA2",
+       "Properties": {
+        "Path": "/"
+       }
+      },
+      {
+       "ResourceId": "role/kept",
+       "UniqueId": "AROA9",
+       "Properties": {
+        "Path": "/"
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.rolepolicy",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::RolePolicy",
+      "T::RoleAlias"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::RolePolicy": "None",
+      "T::RoleAlias": "None"
+     },
+     "Records": [
+      {
+       "ResourceId": "disco:T::RolePolicy;PolicyName=admin@role/deploy",
+       "ParentResourceId": "role/deploy",
+       "Properties": {
+        "Document": {
+         "Version": 1
+        }
+       }
+      },
+      {
+       "ResourceId": "disco:T::RolePolicy;PolicyName=admin@role/kept",
+       "ParentResourceId": "role/kept",
+       "Properties": {
+        "Document": {
+         "Version": 1
+        }
+       }
+      },
+      {
+       "ResourceId": "alias/deploy/live",
+       "ResourceType": "T::RoleAlias",
+       "ParentResourceId": "role/deploy",
+       "Properties": {
+        "Path": "/"
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.policynote",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::PolicyNote"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Records": [
+      {
+       "ResourceId": "disco:T::PolicyNote@disco:T::RolePolicy;PolicyName=admin@role/deploy",
+       "ParentResourceId": "disco:T::RolePolicy;PolicyName=admin@role/deploy",
+       "Properties": {
+        "Path": "/"
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Replaced",
+     "ResourceId": "alias/deploy/live"
+    },
+    {
+     "ChangeType": "Replaced",
+     "ResourceId": "disco:T::PolicyNote@disco:T::RolePolicy;PolicyName=admin@role/deploy"
+    },
+    {
+     "ChangeType": "Replaced",
+     "ResourceId": "disco:T::RolePolicy;PolicyName=admin@role/deploy"
+    },
+    {
+     "ChangeType": "Replaced",
+     "ResourceId": "role/deploy"
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.role",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::Role"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Role": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "role/deploy",
+       "UniqueId": "AROA2",
+       "Properties": {
+        "Path": "/"
+       }
+      },
+      {
+       "ResourceId": "role/kept",
+       "UniqueId": "AROA9",
+       "Properties": {
+        "Path": "/team/"
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.rolepolicy",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::RolePolicy",
+      "T::RoleAlias"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::RolePolicy": "None",
+      "T::RoleAlias": "None"
+     },
+     "Records": [
+      {
+       "ResourceId": "disco:T::RolePolicy;PolicyName=admin@role/deploy",
+       "ParentResourceId": "role/deploy",
+       "Properties": {
+        "Document": {
+         "Version": 1
+        }
+       }
+      },
+      {
+       "ResourceId": "disco:T::RolePolicy;PolicyName=admin@role/kept",
+       "ParentResourceId": "role/kept",
+       "Properties": {
+        "Document": {
+         "Version": 1
+        }
+       }
+      },
+      {
+       "ResourceId": "alias/deploy/live",
+       "ResourceType": "T::RoleAlias",
+       "ParentResourceId": "role/deploy",
+       "Properties": {
+        "Path": "/"
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Modified",
+     "ResourceId": "role/kept",
+     "Diff": [
+      {
+       "Path": "Properties.Path",
+       "Before": "/",
+       "After": "/team/"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.role",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::Role"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Role": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "role/deploy",
+       "UniqueId": "AROA3",
+       "Properties": {
+        "Path": "/"
+       }
+      },
+      {
+       "ResourceId": "role/kept",
+       "UniqueId": "AROA9",
+       "Properties": {
+        "Path": "/team/"
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.rolepolicy",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::RolePolicy",
+      "T::RoleAlias"
+     ],
+     "Outcome": "Partial",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::RolePolicy": "None",
+      "T::RoleAlias": "None"
+     },
+     "Records": [
+      {
+       "ResourceId": "disco:T::RolePolicy;PolicyName=admin@role/deploy",
+       "ParentResourceId": "role/deploy",
+       "Properties": {
+        "Document": {
+         "Version": 1
+        }
+       }
+      },
+      {
+       "ResourceId": "disco:T::RolePolicy;PolicyName=new@role/deploy",
+       "ParentResourceId": "role/deploy",
+       "Properties": {
+        "Document": {
+         "Version": 1
+        }
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.rolepolicy",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::RolePolicy",
+      "T::RoleAlias"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::RolePolicy": "None",
+      "T::RoleAlias": "None"
+     },
+     "Records": [
+      {
+       "ResourceId": "disco:T::RolePolicy;PolicyName=admin@role/deploy",
+       "ParentResourceId": "role/deploy",
+       "Properties": {
+        "Document": {
+         "Version": 1
+        }
+       }
+      },
+      {
+       "ResourceId": "disco:T::RolePolicy;PolicyName=admin@role/kept",
+       "ParentResourceId": "role/kept",
+       "Properties": {
+        "Document": {
+         "Version": 1
+        }
+       }
+      },
+      {
+       "ResourceId": "alias/deploy/live",
+       "ResourceType": "T::RoleAlias",
+       "ParentResourceId": "role/deploy",
+       "Properties": {
+        "Path": "/"
+       }
+      },
+      {
+       "ResourceId": "disco:T::RolePolicy;PolicyName=new@role/deploy",
+       "ParentResourceId": "role/deploy",
+       "Properties": {
+        "Document": {
+         "Version": 1
+        }
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Replaced",
+     "ResourceId": "alias/deploy/live"
+    },
+    {
+     "ChangeType": "Created",
+     "ResourceId": "disco:T::RolePolicy;PolicyName=new@role/deploy"
+    },
+    {
+     "ChangeType": "Replaced",
+     "ResourceId": "disco:T::RolePolicy;PolicyName=admin@role/deploy"
+    },
+    {
+     "ChangeType": "Replaced",
+     "ResourceId": "role/deploy"
+    }
+   ]
+  }
+ ]
+}

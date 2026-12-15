@@ -1,0 +1,41 @@
+{
+  "About": "Rule 2, with the example of the design's section on diffs: an instance changes type, swaps one security group, and has one tag changed and one added. A volatile member also changed, and the group it kept only moved, so neither shows.",
+  "Schemas": {"v1": {
+    "Fields": ["InstanceType", "SecurityGroups[*].GroupId", "SecurityGroups[*].GroupName", "State.Counter"],
+    "Volatile": ["State.Counter"], "References": ["SecurityGroups[*].GroupId"]}},
+  "Scans": [
+    {
+      "Units": [
+        {"CollectorId": "t.instance", "SubAccountId": "123456789012", "RegionId": "us-east-1", "ResourceTypes": ["T::Instance"], "Outcome": "Complete", "SchemaName": "v1",
+         "Records": [{
+           "ResourceId": "arn:aws:ec2:us-east-1:123456789012:instance/i-1", "ResourceName": "web-1", "Tags": {"env": "dev"},
+           "Properties": {"InstanceType": "m5.large", "State": {"Counter": 1},
+             "SecurityGroups": [{"GroupId": "sg-0abc", "GroupName": "default"}, {"GroupId": "sg-0def", "GroupName": "web-sg"}]},
+           "Relationships": [
+             {"PropertyPath": "SecurityGroups[*].GroupId", "RelationshipType": "References", "TargetResourceId": "arn:aws:ec2:us-east-1:123456789012:security-group/sg-0abc"},
+             {"PropertyPath": "SecurityGroups[*].GroupId", "RelationshipType": "References", "TargetResourceId": "arn:aws:ec2:us-east-1:123456789012:security-group/sg-0def"}]}]}
+      ],
+      "Changes": [{"ChangeType": "Discovered", "ResourceId": "arn:aws:ec2:us-east-1:123456789012:instance/i-1"}]
+    },
+    {
+      "Units": [
+        {"CollectorId": "t.instance", "SubAccountId": "123456789012", "RegionId": "us-east-1", "ResourceTypes": ["T::Instance"], "Outcome": "Complete", "SchemaName": "v1",
+         "Records": [{
+           "ResourceId": "arn:aws:ec2:us-east-1:123456789012:instance/i-1", "ResourceName": "web-1", "Tags": {"env": "prod", "owner": "platform"},
+           "Properties": {"InstanceType": "m5.xlarge", "State": {"Counter": 2},
+             "SecurityGroups": [{"GroupId": "sg-0123", "GroupName": "db-sg"}, {"GroupId": "sg-0abc", "GroupName": "default"}]},
+           "Relationships": [
+             {"PropertyPath": "SecurityGroups[*].GroupId", "RelationshipType": "References", "TargetResourceId": "arn:aws:ec2:us-east-1:123456789012:security-group/sg-0123"},
+             {"PropertyPath": "SecurityGroups[*].GroupId", "RelationshipType": "References", "TargetResourceId": "arn:aws:ec2:us-east-1:123456789012:security-group/sg-0abc"}]}]}
+      ],
+      "Changes": [{"ChangeType": "Modified", "ResourceId": "arn:aws:ec2:us-east-1:123456789012:instance/i-1", "Diff": [
+        {"Path": "Properties.InstanceType", "Before": "m5.large", "After": "m5.xlarge"},
+        {"Path": "Properties.SecurityGroups[*]", "After": {"GroupId": "sg-0123", "GroupName": "db-sg"}},
+        {"Path": "Properties.SecurityGroups[*]", "Before": {"GroupId": "sg-0def", "GroupName": "web-sg"}},
+        {"Path": "Relationships[*]", "After": {"PropertyPath": "SecurityGroups[*].GroupId", "RelationshipType": "References", "TargetResourceId": "arn:aws:ec2:us-east-1:123456789012:security-group/sg-0123"}},
+        {"Path": "Relationships[*]", "Before": {"PropertyPath": "SecurityGroups[*].GroupId", "RelationshipType": "References", "TargetResourceId": "arn:aws:ec2:us-east-1:123456789012:security-group/sg-0def"}},
+        {"Path": "Tags.env", "Before": "dev", "After": "prod"},
+        {"Path": "Tags.owner", "After": "platform"}]}]
+    }
+  ]
+}

@@ -1,0 +1,250 @@
+{
+ "About": "Rule 4: the same ResourceId with a different unique ID is Replaced, and so is one with a different creation time where the type has no unique ID. A type whose collector says a replacement cannot be detected shows as unchanged. A replacement is one change, also when the content differs. A unique ID or a creation time that only one of the two versions has decides nothing.",
+ "Schemas": {
+  "v1": {
+   "Fields": [
+    "Path",
+    "Size"
+   ]
+  }
+ },
+ "Scans": [
+  {
+   "Units": [
+    {
+     "CollectorId": "t.identity",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::Role",
+      "T::Provider",
+      "T::ParameterGroup"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Role": "UniqueId",
+      "T::Provider": "CreatedTime",
+      "T::ParameterGroup": "None"
+     },
+     "Records": [
+      {
+       "ResourceId": "role/deploy",
+       "ResourceType": "T::Role",
+       "UniqueId": "AROA1",
+       "CreatedTime": "2026-01-01T00:00:00Z",
+       "Properties": {
+        "Path": "/"
+       }
+      },
+      {
+       "ResourceId": "role/kept",
+       "ResourceType": "T::Role",
+       "UniqueId": "AROA9",
+       "CreatedTime": "2026-01-01T00:00:00Z",
+       "Properties": {
+        "Path": "/"
+       }
+      },
+      {
+       "ResourceId": "provider/oidc",
+       "ResourceType": "T::Provider",
+       "CreatedTime": "2026-01-01T00:00:00Z",
+       "Properties": {
+        "Size": 1
+       }
+      },
+      {
+       "ResourceId": "group/params",
+       "ResourceType": "T::ParameterGroup",
+       "CreatedTime": "2026-01-01T00:00:00Z",
+       "Properties": {
+        "Size": 1
+       }
+      },
+      {
+       "ResourceId": "role/late-id",
+       "ResourceType": "T::Role",
+       "Properties": {
+        "Path": "/"
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "group/params"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "provider/oidc"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "role/deploy"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "role/kept"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "role/late-id"
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.identity",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::Role",
+      "T::Provider",
+      "T::ParameterGroup"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Role": "UniqueId",
+      "T::Provider": "CreatedTime",
+      "T::ParameterGroup": "None"
+     },
+     "Records": [
+      {
+       "ResourceId": "role/deploy",
+       "ResourceType": "T::Role",
+       "UniqueId": "AROA2",
+       "CreatedTime": "2026-06-01T00:00:00Z",
+       "Properties": {
+        "Path": "/"
+       }
+      },
+      {
+       "ResourceId": "role/kept",
+       "ResourceType": "T::Role",
+       "UniqueId": "AROA9",
+       "CreatedTime": "2026-06-01T00:00:00Z",
+       "Properties": {
+        "Path": "/"
+       }
+      },
+      {
+       "ResourceId": "provider/oidc",
+       "ResourceType": "T::Provider",
+       "CreatedTime": "2026-06-01T00:00:00Z",
+       "Properties": {
+        "Size": 2
+       }
+      },
+      {
+       "ResourceId": "group/params",
+       "ResourceType": "T::ParameterGroup",
+       "CreatedTime": "2026-06-01T00:00:00Z",
+       "Properties": {
+        "Size": 1
+       }
+      },
+      {
+       "ResourceId": "role/late-id",
+       "ResourceType": "T::Role",
+       "Properties": {
+        "Path": "/"
+       },
+       "UniqueId": "AROA5"
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Replaced",
+     "ResourceId": "provider/oidc"
+    },
+    {
+     "ChangeType": "Replaced",
+     "ResourceId": "role/deploy"
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.identity",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::Role",
+      "T::Provider",
+      "T::ParameterGroup"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Role": "UniqueId",
+      "T::Provider": "CreatedTime",
+      "T::ParameterGroup": "None"
+     },
+     "Records": [
+      {
+       "ResourceId": "role/deploy",
+       "ResourceType": "T::Role",
+       "UniqueId": "AROA2",
+       "CreatedTime": "2026-06-01T00:00:00Z",
+       "Properties": {
+        "Path": "/team/"
+       }
+      },
+      {
+       "ResourceId": "role/kept",
+       "ResourceType": "T::Role",
+       "UniqueId": "AROA9",
+       "CreatedTime": "2026-06-01T00:00:00Z",
+       "Properties": {
+        "Path": "/"
+       }
+      },
+      {
+       "ResourceId": "provider/oidc",
+       "ResourceType": "T::Provider",
+       "CreatedTime": "2026-06-01T00:00:00Z",
+       "Properties": {
+        "Size": 2
+       }
+      },
+      {
+       "ResourceId": "group/params",
+       "ResourceType": "T::ParameterGroup",
+       "CreatedTime": "2026-06-01T00:00:00Z",
+       "Properties": {
+        "Size": 1
+       }
+      },
+      {
+       "ResourceId": "role/late-id",
+       "ResourceType": "T::Role",
+       "Properties": {
+        "Path": "/"
+       },
+       "UniqueId": "AROA5",
+       "CreatedTime": "2026-06-01T00:00:00Z"
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Modified",
+     "ResourceId": "role/deploy",
+     "Diff": [
+      {
+       "Path": "Properties.Path",
+       "Before": "/",
+       "After": "/team/"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

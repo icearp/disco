@@ -1,0 +1,394 @@
+{
+ "About": "Rule 9: a resource whose ResourceId changed is Moved when its Sub Account, Region or parent differs. The two halves are then in two units, and either may finish first. In scan 2 a child with a unique ID turns up under another parent of the same unit. In scan 3 the unit that lost a resource finishes first, and in scan 4 the unit that gained one does. In scan 5 a resource turns up in another Sub Account.",
+ "Schemas": {
+  "v1": {
+   "Fields": [
+    "Size"
+   ]
+  }
+ },
+ "Scans": [
+  {
+   "Units": [
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "east/db/x",
+       "UniqueId": "db-1",
+       "Properties": {
+        "Size": 1
+       }
+      },
+      {
+       "ResourceId": "east/db/home",
+       "UniqueId": "db-9",
+       "Properties": {
+        "Size": 9
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-west-2",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "west/db/y",
+       "UniqueId": "db-2",
+       "Properties": {
+        "Size": 2
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.kid",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Kid"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Kid": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "disco:T::Kid@east/db/x",
+       "ParentResourceId": "east/db/x",
+       "UniqueId": "kid-1",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "disco:T::Kid@east/db/x"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "east/db/home"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "east/db/x"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "west/db/y"
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "east/db/x",
+       "UniqueId": "db-1",
+       "Properties": {
+        "Size": 1
+       }
+      },
+      {
+       "ResourceId": "east/db/home",
+       "UniqueId": "db-9",
+       "Properties": {
+        "Size": 9
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-west-2",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "west/db/y",
+       "UniqueId": "db-2",
+       "Properties": {
+        "Size": 2
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.kid",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Kid"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Kid": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "disco:T::Kid@east/db/home",
+       "ParentResourceId": "east/db/home",
+       "UniqueId": "kid-1",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Moved",
+     "ResourceId": "disco:T::Kid@east/db/home",
+     "PreviousResourceId": "disco:T::Kid@east/db/x"
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "east/db/home",
+       "UniqueId": "db-9",
+       "Properties": {
+        "Size": 9
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-west-2",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "west/db/y",
+       "UniqueId": "db-2",
+       "Properties": {
+        "Size": 2
+       }
+      },
+      {
+       "ResourceId": "west/db/x",
+       "UniqueId": "db-1",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Moved",
+     "ResourceId": "west/db/x",
+     "PreviousResourceId": "east/db/x"
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "east/db/home",
+       "UniqueId": "db-9",
+       "Properties": {
+        "Size": 9
+       }
+      },
+      {
+       "ResourceId": "east/db/y",
+       "UniqueId": "db-2",
+       "Properties": {
+        "Size": 2
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-west-2",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "west/db/x",
+       "UniqueId": "db-1",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Moved",
+     "ResourceId": "east/db/y",
+     "PreviousResourceId": "west/db/y"
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "444455556666",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "other/db/home",
+       "UniqueId": "db-9",
+       "Properties": {
+        "Size": 9
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "east/db/y",
+       "UniqueId": "db-2",
+       "Properties": {
+        "Size": 2
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-west-2",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "west/db/x",
+       "UniqueId": "db-1",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Moved",
+     "ResourceId": "other/db/home",
+     "PreviousResourceId": "east/db/home"
+    }
+   ]
+  }
+ ]
+}

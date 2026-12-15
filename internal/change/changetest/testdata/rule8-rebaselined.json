@@ -1,0 +1,637 @@
+{
+ "About": "Rule 8: when a record's collector schema differs from the schema of the stored version, the two are compared only on the fields both schemas emit. No difference there is Rebaselined, and a difference is Modified with the diff limited to those fields. A path that either schema declares volatile is ignored, a list that only one schema declares ordered is compared as a bag, and an edge from a reference rule that only one schema has is left out. So is an edge at a field that only one schema emits. Both schemas emit a field only when both list its path: a field that one schema emits whole and the other in parts is left out whole, so a change inside it in the scan that brings the new schema is not logged. A list that only the new schema declares ordered is compared as a bag too. A record with no such difference at all is Rebaselined too, because its version now belongs to the new schema. Candidate (not confirmed): the design lists this under \"What the change rules leave open\".",
+ "Schemas": {
+  "v1": {
+   "Fields": [
+    "Size",
+    "Mode",
+    "Seen",
+    "Count",
+    "Steps",
+    "Target",
+    "Owner",
+    "Legacy.Flag",
+    "Config",
+    "Marks",
+    "Nest.Old"
+   ],
+   "Volatile": [
+    "Count"
+   ],
+   "Ordered": [
+    "Steps"
+   ],
+   "References": [
+    "Owner"
+   ]
+  },
+  "v2": {
+   "Fields": [
+    "Size",
+    "Mode",
+    "Seen",
+    "Count",
+    "Steps",
+    "Target",
+    "Owner",
+    "Config.Mode",
+    "Extra.Level",
+    "Extra.Ref",
+    "Marks",
+    "Nest.Old",
+    "Nest.New"
+   ],
+   "Volatile": [
+    "Seen"
+   ],
+   "References": [
+    "Target"
+   ],
+   "Ordered": [
+    "Marks"
+   ]
+  }
+ },
+ "Scans": [
+  {
+   "Units": [
+    {
+     "CollectorId": "t.widget",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Widget"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Records": [
+      {
+       "ResourceId": "widget/new-field",
+       "Properties": {
+        "Size": 1,
+        "Mode": "x"
+       }
+      },
+      {
+       "ResourceId": "widget/new-field-and-edit",
+       "Properties": {
+        "Size": 2,
+        "Mode": "y"
+       }
+      },
+      {
+       "ResourceId": "widget/now-volatile",
+       "Properties": {
+        "Size": 3,
+        "Seen": 1
+       }
+      },
+      {
+       "ResourceId": "widget/no-longer-volatile",
+       "Properties": {
+        "Size": 3,
+        "Count": 1
+       }
+      },
+      {
+       "ResourceId": "widget/no-longer-ordered",
+       "Properties": {
+        "Size": 4,
+        "Steps": [
+         "b",
+         "a"
+        ]
+       }
+      },
+      {
+       "ResourceId": "widget/new-reference",
+       "Properties": {
+        "Size": 5,
+        "Target": "widget/new-field"
+       }
+      },
+      {
+       "ResourceId": "widget/dropped-reference",
+       "Properties": {
+        "Size": 5,
+        "Owner": "widget/new-field"
+       },
+       "Relationships": [
+        {
+         "PropertyPath": "Owner",
+         "RelationshipType": "References",
+         "TargetResourceId": "widget/new-field"
+        }
+       ]
+      },
+      {
+       "ResourceId": "widget/dropped-field",
+       "Properties": {
+        "Size": 6,
+        "Legacy": {
+         "Flag": true
+        }
+       }
+      },
+      {
+       "ResourceId": "widget/refined-field",
+       "Properties": {
+        "Size": 9,
+        "Config": {
+         "Mode": "a",
+         "Other": 1
+        }
+       }
+      },
+      {
+       "ResourceId": "widget/plain",
+       "Properties": {
+        "Size": 10
+       }
+      },
+      {
+       "ResourceId": "widget/refined-field-and-edit",
+       "Properties": {
+        "Size": 9,
+        "Config": {
+         "Mode": "a"
+        }
+       }
+      },
+      {
+       "ResourceId": "widget/now-ordered",
+       "Properties": {
+        "Marks": [
+         "a",
+         "b"
+        ]
+       }
+      },
+      {
+       "ResourceId": "widget/now-ordered-and-edit",
+       "Properties": {
+        "Marks": [
+         "a",
+         "b"
+        ]
+       }
+      },
+      {
+       "ResourceId": "widget/new-field-beside-an-edit",
+       "Properties": {
+        "Nest": {
+         "Old": 1
+        }
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "widget/new-field"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "widget/new-field-and-edit"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "widget/now-volatile"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "widget/no-longer-volatile"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "widget/no-longer-ordered"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "widget/new-reference"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "widget/dropped-reference"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "widget/dropped-field"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "widget/refined-field"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "widget/plain"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "widget/refined-field-and-edit"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "widget/now-ordered"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "widget/now-ordered-and-edit"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "widget/new-field-beside-an-edit"
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.widget",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Widget"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v2",
+     "Records": [
+      {
+       "ResourceId": "widget/new-field",
+       "Properties": {
+        "Size": 1,
+        "Mode": "x",
+        "Extra": {
+         "Level": 3,
+         "Ref": "widget/now-volatile"
+        }
+       },
+       "Relationships": [
+        {
+         "PropertyPath": "Extra.Ref",
+         "RelationshipType": "References",
+         "TargetResourceId": "widget/now-volatile"
+        }
+       ]
+      },
+      {
+       "ResourceId": "widget/new-field-and-edit",
+       "Properties": {
+        "Size": 7,
+        "Mode": "y",
+        "Extra": {
+         "Level": 1
+        }
+       }
+      },
+      {
+       "ResourceId": "widget/now-volatile",
+       "Properties": {
+        "Size": 3,
+        "Seen": 2
+       }
+      },
+      {
+       "ResourceId": "widget/no-longer-volatile",
+       "Properties": {
+        "Size": 3,
+        "Count": 2
+       }
+      },
+      {
+       "ResourceId": "widget/no-longer-ordered",
+       "Properties": {
+        "Size": 4,
+        "Steps": [
+         "a",
+         "b"
+        ]
+       }
+      },
+      {
+       "ResourceId": "widget/new-reference",
+       "Properties": {
+        "Size": 5,
+        "Target": "widget/new-field"
+       },
+       "Relationships": [
+        {
+         "PropertyPath": "Target",
+         "RelationshipType": "References",
+         "TargetResourceId": "widget/new-field"
+        }
+       ]
+      },
+      {
+       "ResourceId": "widget/dropped-reference",
+       "Properties": {
+        "Size": 5,
+        "Owner": "widget/new-field"
+       }
+      },
+      {
+       "ResourceId": "widget/dropped-field",
+       "Properties": {
+        "Size": 6
+       }
+      },
+      {
+       "ResourceId": "widget/refined-field",
+       "Properties": {
+        "Size": 9,
+        "Config": {
+         "Mode": "a"
+        }
+       }
+      },
+      {
+       "ResourceId": "widget/plain",
+       "Properties": {
+        "Size": 10
+       }
+      },
+      {
+       "ResourceId": "widget/refined-field-and-edit",
+       "Properties": {
+        "Size": 9,
+        "Config": {
+         "Mode": "b"
+        }
+       }
+      },
+      {
+       "ResourceId": "widget/now-ordered",
+       "Properties": {
+        "Marks": [
+         "b",
+         "a"
+        ]
+       }
+      },
+      {
+       "ResourceId": "widget/now-ordered-and-edit",
+       "Properties": {
+        "Marks": [
+         "c",
+         "a"
+        ]
+       }
+      },
+      {
+       "ResourceId": "widget/new-field-beside-an-edit",
+       "Properties": {
+        "Nest": {
+         "Old": 2,
+         "New": 5
+        }
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Rebaselined",
+     "ResourceId": "widget/new-field"
+    },
+    {
+     "ChangeType": "Modified",
+     "ResourceId": "widget/new-field-and-edit",
+     "Diff": [
+      {
+       "Path": "Properties.Size",
+       "Before": 2,
+       "After": 7
+      }
+     ]
+    },
+    {
+     "ChangeType": "Rebaselined",
+     "ResourceId": "widget/now-volatile"
+    },
+    {
+     "ChangeType": "Rebaselined",
+     "ResourceId": "widget/no-longer-volatile"
+    },
+    {
+     "ChangeType": "Rebaselined",
+     "ResourceId": "widget/no-longer-ordered"
+    },
+    {
+     "ChangeType": "Rebaselined",
+     "ResourceId": "widget/new-reference"
+    },
+    {
+     "ChangeType": "Rebaselined",
+     "ResourceId": "widget/dropped-reference"
+    },
+    {
+     "ChangeType": "Rebaselined",
+     "ResourceId": "widget/dropped-field"
+    },
+    {
+     "ChangeType": "Rebaselined",
+     "ResourceId": "widget/plain"
+    },
+    {
+     "ChangeType": "Rebaselined",
+     "ResourceId": "widget/refined-field"
+    },
+    {
+     "ChangeType": "Rebaselined",
+     "ResourceId": "widget/refined-field-and-edit"
+    },
+    {
+     "ChangeType": "Rebaselined",
+     "ResourceId": "widget/now-ordered"
+    },
+    {
+     "ChangeType": "Modified",
+     "Diff": [
+      {
+       "Path": "Properties.Marks[*]",
+       "Before": "b"
+      },
+      {
+       "Path": "Properties.Marks[*]",
+       "After": "c"
+      }
+     ],
+     "ResourceId": "widget/now-ordered-and-edit"
+    },
+    {
+     "ChangeType": "Modified",
+     "ResourceId": "widget/new-field-beside-an-edit",
+     "Diff": [
+      {
+       "Path": "Properties.Nest.Old",
+       "Before": 1,
+       "After": 2
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.widget",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Widget"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v2",
+     "Records": [
+      {
+       "ResourceId": "widget/new-field",
+       "Properties": {
+        "Size": 1,
+        "Mode": "x",
+        "Extra": {
+         "Level": 4,
+         "Ref": "widget/now-volatile"
+        }
+       },
+       "Relationships": [
+        {
+         "PropertyPath": "Extra.Ref",
+         "RelationshipType": "References",
+         "TargetResourceId": "widget/now-volatile"
+        }
+       ]
+      },
+      {
+       "ResourceId": "widget/new-field-and-edit",
+       "Properties": {
+        "Size": 7,
+        "Mode": "y",
+        "Extra": {
+         "Level": 1
+        }
+       }
+      },
+      {
+       "ResourceId": "widget/now-volatile",
+       "Properties": {
+        "Size": 3,
+        "Seen": 3
+       }
+      },
+      {
+       "ResourceId": "widget/no-longer-volatile",
+       "Properties": {
+        "Size": 3,
+        "Count": 2
+       }
+      },
+      {
+       "ResourceId": "widget/no-longer-ordered",
+       "Properties": {
+        "Size": 4,
+        "Steps": [
+         "b",
+         "a"
+        ]
+       }
+      },
+      {
+       "ResourceId": "widget/new-reference",
+       "Properties": {
+        "Size": 5,
+        "Target": "widget/new-field"
+       },
+       "Relationships": [
+        {
+         "PropertyPath": "Target",
+         "RelationshipType": "References",
+         "TargetResourceId": "widget/new-field"
+        }
+       ]
+      },
+      {
+       "ResourceId": "widget/dropped-reference",
+       "Properties": {
+        "Size": 5,
+        "Owner": "widget/new-field"
+       }
+      },
+      {
+       "ResourceId": "widget/dropped-field",
+       "Properties": {
+        "Size": 6
+       }
+      },
+      {
+       "ResourceId": "widget/refined-field",
+       "Properties": {
+        "Size": 9,
+        "Config": {
+         "Mode": "a"
+        }
+       }
+      },
+      {
+       "ResourceId": "widget/plain",
+       "Properties": {
+        "Size": 10
+       }
+      },
+      {
+       "ResourceId": "widget/refined-field-and-edit",
+       "Properties": {
+        "Size": 9,
+        "Config": {
+         "Mode": "b"
+        }
+       }
+      },
+      {
+       "ResourceId": "widget/now-ordered",
+       "Properties": {
+        "Marks": [
+         "b",
+         "a"
+        ]
+       }
+      },
+      {
+       "ResourceId": "widget/now-ordered-and-edit",
+       "Properties": {
+        "Marks": [
+         "c",
+         "a"
+        ]
+       }
+      },
+      {
+       "ResourceId": "widget/new-field-beside-an-edit",
+       "Properties": {
+        "Nest": {
+         "Old": 2,
+         "New": 5
+        }
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Modified",
+     "ResourceId": "widget/new-field",
+     "Diff": [
+      {
+       "Path": "Properties.Extra.Level",
+       "Before": 3,
+       "After": 4
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

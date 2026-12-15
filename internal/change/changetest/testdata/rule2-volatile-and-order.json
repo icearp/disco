@@ -1,0 +1,38 @@
+{
+  "About": "Rules 2 and 6: a volatile member that changes and a list that is only reordered are no change. A reorder of a list the collector declares ordered is Modified. A call that stops being readable is an entry at Unread[*].",
+  "Schemas": {"v1": {"Fields": ["Command", "Zones", "State.LastSeen", "Policy"], "Volatile": ["State.LastSeen"], "Ordered": ["Command"]}},
+  "Scans": [
+    {
+      "Units": [
+        {"CollectorId": "t.task", "SubAccountId": "111122223333", "RegionId": "us-east-1", "ResourceTypes": ["T::Task"], "Outcome": "Complete", "SchemaName": "v1",
+         "Records": [{"ResourceId": "task/a", "Properties": {"Command": ["sh", "-c"], "Zones": ["a", "b"], "State": {"LastSeen": "2026-12-01T00:00:00Z"}, "Policy": {"Version": 1}}}]}
+      ],
+      "Changes": [{"ChangeType": "Discovered", "ResourceId": "task/a"}]
+    },
+    {
+      "Units": [
+        {"CollectorId": "t.task", "SubAccountId": "111122223333", "RegionId": "us-east-1", "ResourceTypes": ["T::Task"], "Outcome": "Complete", "SchemaName": "v1",
+         "Records": [{"ResourceId": "task/a", "Properties": {"Command": ["sh", "-c"], "Zones": ["b", "a"], "State": {"LastSeen": "2026-12-02T00:00:00Z"}, "Policy": {"Version": 1}}}]}
+      ]
+    },
+    {
+      "Units": [
+        {"CollectorId": "t.task", "SubAccountId": "111122223333", "RegionId": "us-east-1", "ResourceTypes": ["T::Task"], "Outcome": "Complete", "SchemaName": "v1",
+         "Records": [{"ResourceId": "task/a", "Properties": {"Command": ["-c", "sh"], "Zones": ["b", "a"], "State": {"LastSeen": "2026-12-03T00:00:00Z"}, "Policy": {"Version": 1}}}]}
+      ],
+      "Changes": [{"ChangeType": "Modified", "ResourceId": "task/a", "Diff": [
+        {"Path": "Properties.Command[0]", "Before": "sh"},
+        {"Path": "Properties.Command[1]", "After": "sh"}]}]
+    },
+    {
+      "Units": [
+        {"CollectorId": "t.task", "SubAccountId": "111122223333", "RegionId": "us-east-1", "ResourceTypes": ["T::Task"], "Outcome": "Complete", "SchemaName": "v1",
+         "Records": [{"ResourceId": "task/a", "Properties": {"Command": ["-c", "sh"], "Zones": ["b", "a"], "State": {"LastSeen": "2026-12-04T00:00:00Z"}},
+                      "Unread": [{"Code": "AccessDenied", "Operation": "GetPolicy"}]}]}
+      ],
+      "Changes": [{"ChangeType": "Modified", "ResourceId": "task/a", "Diff": [
+        {"Path": "Properties.Policy", "Before": {"Version": 1}},
+        {"Path": "Unread[*]", "After": {"Code": "AccessDenied", "Operation": "GetPolicy"}}]}]
+    }
+  ]
+}

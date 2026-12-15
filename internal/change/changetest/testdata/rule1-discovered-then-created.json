@@ -1,0 +1,29 @@
+{
+  "About": "Rule 1: a new ResourceId is Created only if that unit has completed before, and Discovered otherwise. The unit of us-west-2 runs for the first time in scan 3.",
+  "Schemas": {"v1": {"Fields": ["Size"]}},
+  "Scans": [
+    {
+      "Units": [
+        {"CollectorId": "t.widget", "SubAccountId": "111122223333", "RegionId": "us-east-1", "ResourceTypes": ["T::Widget"], "Outcome": "Complete", "SchemaName": "v1",
+         "Records": [{"ResourceId": "widget/a", "Properties": {"Size": 1}}, {"ResourceId": "widget/b", "Properties": {"Size": 2}}]}
+      ],
+      "Changes": [{"ChangeType": "Discovered", "ResourceId": "widget/a"}, {"ChangeType": "Discovered", "ResourceId": "widget/b"}]
+    },
+    {
+      "Units": [
+        {"CollectorId": "t.widget", "SubAccountId": "111122223333", "RegionId": "us-east-1", "ResourceTypes": ["T::Widget"], "Outcome": "Complete", "SchemaName": "v1",
+         "Records": [{"ResourceId": "widget/a", "Properties": {"Size": 1}}, {"ResourceId": "widget/b", "Properties": {"Size": 2}}, {"ResourceId": "widget/c", "Properties": {"Size": 3}}]}
+      ],
+      "Changes": [{"ChangeType": "Created", "ResourceId": "widget/c"}]
+    },
+    {
+      "Units": [
+        {"CollectorId": "t.widget", "SubAccountId": "111122223333", "RegionId": "us-east-1", "ResourceTypes": ["T::Widget"], "Outcome": "Complete", "SchemaName": "v1",
+         "Records": [{"ResourceId": "widget/a", "Properties": {"Size": 1}}, {"ResourceId": "widget/b", "Properties": {"Size": 2}}, {"ResourceId": "widget/c", "Properties": {"Size": 3}}]},
+        {"CollectorId": "t.widget", "SubAccountId": "111122223333", "RegionId": "us-west-2", "ResourceTypes": ["T::Widget"], "Outcome": "Complete", "SchemaName": "v1",
+         "Records": [{"ResourceId": "widget/d", "Properties": {"Size": 4}}]}
+      ],
+      "Changes": [{"ChangeType": "Discovered", "ResourceId": "widget/d"}]
+    }
+  ]
+}
