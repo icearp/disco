@@ -330,7 +330,8 @@ func TestStagedRecordsGoWithTheirUnit(t *testing.T) {
 func TestSettings(t *testing.T) {
 	t.Parallel()
 
-	database, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "disco.db"))
+	path := filepath.Join(t.TempDir(), "disco.db")
+	database, err := sqlite.Open(t.Context(), path)
 	if err != nil {
 		t.Fatalf("Open gave the error %v", err)
 	}
@@ -339,7 +340,22 @@ func TestSettings(t *testing.T) {
 			t.Errorf("Close gave the error %v", failed)
 		}
 	}()
-	for name, want := range map[string]string{"journal_mode": "wal", "synchronous": "1", "foreign_keys": "1", "busy_timeout": "30000"} {
+	examiner, err := sqlite.Examiner(path)
+	if err != nil {
+		t.Fatalf("Examiner gave the error %v", err)
+	}
+	defer examiner.Close() //nolint:errcheck // the test only reads
+	for name, want := range map[string]string{"foreign_keys": "1", "busy_timeout": "30000"} {
+		var got string
+		if failed := examiner.QueryRowContext(t.Context(), "SELECT * FROM pragma_"+name).Scan(&got); failed != nil || got != want {
+			t.Errorf("the connection that examines a file has the setting %s at %q (error %v), want %q", name, got, failed, want)
+		}
+	}
+	_, err = examiner.ExecContext(t.Context(), "INSERT INTO Scan (ScanStart) VALUES ('2026-12-01T06:00:00Z')")
+	if code := codeOf(err); code != sqlite3.SQLITE_READONLY {
+		t.Errorf("a write on the connection that examines a file gave %v, want an error with the code SQLITE_READONLY", err)
+	}
+	for name, want := range map[string]string{"journal_mode": "wal", "synchronous": "1", "foreign_keys": "1", "busy_timeout": "100"} {
 		if got, err := database.WriterSetting(t.Context(), name); err != nil || got != want {
 			t.Errorf("the write connection has the setting %s at %q (error %v), want %q", name, got, err, want)
 		}

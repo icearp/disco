@@ -4,7 +4,28 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 )
+
+// OpenWithBusyWait is Open with another wait than the store's own for a write that
+// finds the database busy, so that a test of that wait need not take as long.
+func OpenWithBusyWait(ctx context.Context, path string, wait time.Duration) (*Store, error) {
+	return openWith(ctx, path, wait)
+}
+
+// Examiner opens a file as Open does to examine it.
+func Examiner(path string) (*sql.DB, error) {
+	return examiner(path)
+}
+
+// OnWriter runs one statement on the write connection, outside any transaction of
+// the store.
+func (s *Store) OnWriter(ctx context.Context, statement string) error {
+	return s.onWriter(ctx, func() error {
+		_, err := s.writer.ExecContext(ctx, statement)
+		return err
+	})
+}
 
 // WriterSetting reads one of SQLite's settings on the write connection.
 func (s *Store) WriterSetting(ctx context.Context, name string) (string, error) {
