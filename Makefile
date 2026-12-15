@@ -10,6 +10,12 @@ MODULES := . plugin
 # Pinned tools. CI reads the golangci-lint version from here.
 GOLANGCI_LINT_VERSION := 2.16.0
 GOVULNCHECK_VERSION := v1.11.0
+GO_LICENSES_VERSION := v2.0.1
+
+# The licences a dependency may carry, by SPDX name. docs/architecture.md, under Threat
+# model and release integrity, has the list. The project owner chose the tool, these
+# two BSD names, and that tests are checked too. Ask before you change any of the three.
+ALLOWED_LICENCES := MIT,BSD-2-Clause,BSD-3-Clause,ISC,Apache-2.0,MPL-2.0
 
 # Run one command in every module, and stop at the first module where it fails.
 define in_each_module
@@ -20,7 +26,7 @@ define in_each_module
 endef
 
 .PHONY: check
-check: mod-check lint build test vuln
+check: mod-check lint build test vuln licences
 
 # Changes nothing: fails when go.mod or go.sum is not tidy, or a downloaded module does
 # not match go.sum.
@@ -48,6 +54,25 @@ test:
 .PHONY: vuln
 vuln:
 	$(call in_each_module,GOTOOLCHAIN=$$(go env GOVERSION) go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...)
+
+# Fails when a package that disco's code or tests import, directly or through another
+# package, has a licence outside the list, or none that the tool can name.
+# Three gaps. It reads the build for this machine, so it does not see an import in a
+# file that this build leaves out: another operating system or architecture, a build
+# tag, cgo switched the other way. It reads one file for a package, the nearest in which
+# it recognises a licence, so another licence file beside or above that one is not read.
+# And with --include_tests it skips every package whose import path ends in `.test`.
+# --ignore leaves out every package whose path starts with the text given, and still
+# checks what those packages import. The text ends in a slash so that it matches the
+# packages below the root of disco's module path and no other module. The tool stops
+# with an error at a package of a module in which it finds no licence file, and
+# `plugin/` is such a module.
+# GOTOOLCHAIN makes `go run` build the tool with the Go that the module is built with.
+# Built with another Go, the tool does not know the standard library's packages and
+# stops with an error.
+.PHONY: licences
+licences:
+	$(call in_each_module,GOTOOLCHAIN=$$(go env GOVERSION) go run github.com/google/go-licenses/v2@$(GO_LICENSES_VERSION) check ./... --include_tests --allowed_licenses=$(ALLOWED_LICENCES) --ignore github.com/icearp/disco/)
 
 .PHONY: golangci-lint-is-pinned
 golangci-lint-is-pinned:

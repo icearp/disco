@@ -2059,6 +2059,12 @@ Each `go.mod` also has a `toolchain` line that names a patch release. With `GOTO
 
 **Dependencies.** `go.sum` pins every module. CI fails on a `govulncheck` finding, and on a licence outside MIT, BSD, ISC, Apache-2.0 and MPL-2.0. The EPL-2.0 layout engine is the one named exception: allowed in 0.x, with a legal read needed before 1.0.
 
+- **The licence check.** It is `go-licenses` ([go-licenses](https://github.com/google/go-licenses)), at the version the `Makefile` pins, and a part of `make check`. It covers each package that the code or the tests import, directly or through another package; a module that only a test imports must carry an allowed licence too. "BSD" in the list is BSD-2-Clause and BSD-3-Clause, and no other licence with BSD in its name.
+- How the tool names a licence, read in the source of v2.0.1 (`licenses/find.go` and `licenses/library.go`): for each package it collects the files named like a licence, a README or a notice, from the package's folder up to the root of its module, and takes the first one in which it recognises a licence. It reads no other file for that package. With the flag that includes tests, it skips every package whose import path ends in `.test`.
+- Measured on December 14, 2026 with v2.0.1 and Go 1.27.5, on the throwaway modules in `poc/licence-check-probe/` of the handoff folder: a module under LGPL-3.0 fails the check, also when only a test imports it. Modules under MPL-2.0 and BSD-3-Clause pass. A package of the module under test fails when that module has no licence file, which is why the check leaves out the packages below the root of disco's own module path: `plugin/` is a module with no licence file of its own.
+- Three gaps. Measured the same day: the check passes a module under LGPL-3.0 that is imported only in a file for another operating system, because the tool reads the build for the machine it runs on. Measured by a review agent the same day: the same holds for a file for another architecture, a file behind a build tag, and a file for cgo switched the other way. It passes a module that holds an MIT licence file and a second file with the LGPL, and a module whose path ends in `.test`. So the check does not replace reading a module's licence before adding it.
+- Not built: the entry for the layout engine, which waits for the engine. Measured by a review agent: a dependency with no licence file fails the check.
+
 ### Self-update (parked)
 
 This section holds a parked design. It is not part of the first release: 0.x has no self-update command, and Homebrew, the install script and `go install` upgrade the core. The design is kept so that it need not be worked out again. Candidate (not confirmed): everything below. None of it is built. The signature on the core's checksum file is parked with it, because this command is the only thing that would read it.
@@ -2385,6 +2391,7 @@ Every link the body cites, by topic. The last group holds links that fit no topi
 **Also cited in the body**
 
 - [Ubicloud: pricing](https://www.ubicloud.com/docs/about/pricing) (read second-hand on December 13, 2026)
+- [go-licenses](https://github.com/google/go-licenses)
 - [FOCUS 1.4: the ResourceId column](https://focus.finops.org/docs/specification/v1-4/columns/cost-and-usage/resource-id)
 - [AWS: the Service Reference](https://servicereference.us-east-1.amazonaws.com/)
 - [AWS SDK for Go v2: tags](https://github.com/aws/aws-sdk-go-v2/tags)

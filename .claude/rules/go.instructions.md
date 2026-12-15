@@ -111,8 +111,19 @@ paths:
   change `Properties` without decoding its numbers, and what happens to a duplicate
   name or invalid text in a record's other fields. The design holds candidates that
   the project owner has not confirmed. Ask before you write that code.
-- Before adding a module, check its licence. The allowed licences are MIT, BSD, ISC,
-  Apache-2.0 and MPL-2.0. The design names one exception, the EPL-2.0 layout engine.
+- Before a change adds a module to `go.mod`, read the module's licence yourself. Do the
+  same for each indirect module the change adds. The allowed licences are MIT,
+  BSD-2-Clause, BSD-3-Clause, ISC, Apache-2.0 and MPL-2.0. `make check` has a licence
+  check as well, and it has gaps, so it does not replace your reading. It does not see
+  an import that the build on the checking machine leaves out: a file for another
+  operating system or architecture, a file behind a build tag, a file for cgo switched
+  the other way. And it reads one file for a package, the nearest in which it
+  recognises a licence, so it does not read another licence file beside or above it.
+- When the licence check fails, ask the project owner. Do not change the `licences`
+  target of the `Makefile` or its list. Do not move the import or the code to where the
+  check does not look, such as a file for another operating system or a copy of the
+  code inside this repository. The design names one exception, the EPL-2.0 layout
+  engine. The check has no entry for it yet, so ask for that one too.
 - A tool that a check depends on is pinned to a version. Never `@latest`.
 - When `modernc.org/sqlite` is added or raised, `modernc.org/libc` gets exactly the
   version that the driver's own `go.mod` names. The driver's documentation says so under
