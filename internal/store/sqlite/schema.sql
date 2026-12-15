@@ -75,6 +75,11 @@ CREATE INDEX Resource_LiveScope
   ON Resource (ServiceProviderName, SubAccountId, COALESCE(RegionId, ''), ResourceType, ResourceKey)
   WHERE DeletedScanId IS NULL;
 
+-- Finds the resource that an edge points to, whichever service provider has it.
+CREATE INDEX Resource_LiveId
+  ON Resource (ResourceId)
+  WHERE DeletedScanId IS NULL;
+
 -- Finds the other half of a renamed resource.
 CREATE INDEX Resource_UniqueId
   ON Resource (ServiceProviderName, ResourceType, UniqueId)
@@ -123,3 +128,115 @@ CREATE TABLE Change (
 
 -- Finds what a scan has logged for a resource.
 CREATE INDEX Change_ScanResource ON Change (ScanId, ResourceId);
+
+-- The four views are the stable surface: docs/architecture.md, under "The stable
+-- surface", has their columns. A column whose table is not built yet is null. A
+-- resource that exists is one with a current version: the row of a resource that went
+-- has none, because its last version ended in the scan that closed the row.
+
+CREATE VIEW CurrentResource AS
+SELECT
+  r.ServiceProviderName,
+  COALESCE(r.HostProviderName, r.ServiceProviderName) AS HostProviderName,  -- nothing writes another host yet
+  NULL AS PartitionId,          -- of the Sub Account, whose table is not built
+  NULL AS BillingAccountId,     -- of the Sub Account
+  r.SubAccountId,
+  NULL AS SubAccountName,       -- of the Sub Account
+  r.RegionId,
+  NULL AS RegionName,           -- of the Region, whose table is not built
+  v.AvailabilityZone,
+  r.ServiceName,
+  NULL AS ServiceCategory,      -- of the Service, whose table is not built
+  NULL AS ServiceSubcategory,   -- of the Service
+  NULL AS ApiService,           -- of the resource type's map, which is not built
+  r.ResourceType,
+  r.ResourceId,
+  r.ParentResourceId,
+  r.UniqueId,
+  r.ManagedBy,
+  r.OwnerAccountId,
+  r.OwnerAccountName,
+  v.ResourceName,
+  v.Tags,
+  v.Properties,
+  v.Unread,
+  r.CreatedTime,
+  v.VersionNumber,
+  s.CollectorId,                -- the collector that sent the current version
+  r.FirstSeenScanId,
+  f.ScanStart AS FirstSeenTime,
+  r.LastSeenScanId,
+  l.ScanStart AS LastSeenTime
+FROM Resource r
+JOIN ResourceVersion v ON v.ResourceKey = r.ResourceKey AND v.ValidToScanId IS NULL
+JOIN CollectorSchema s ON s.CollectorSchemaKey = v.CollectorSchemaKey
+JOIN Scan f ON f.ScanId = r.FirstSeenScanId
+JOIN Scan l ON l.ScanId = r.LastSeenScanId;
+
+-- An edge's target is the resource that exists under the target's ResourceId. Where
+-- two service providers each have one, it is that of the edge's own provider, and
+-- else that of the provider whose name sorts first. The two lookups are apart because
+-- SQLite 3.46.1 refuses a column of the outer query in the ORDER BY of a subquery.
+CREATE VIEW CurrentRelationship AS
+SELECT
+  r.ServiceProviderName,
+  r.SubAccountId,
+  r.RegionId,
+  r.ResourceId,
+  r.ResourceType,
+  e.RelationshipType,
+  e.PropertyPath,
+  e.TargetResourceId,
+  COALESCE(
+    (SELECT t.ResourceType FROM Resource t
+     WHERE t.ServiceProviderName = r.ServiceProviderName AND t.ResourceId = e.TargetResourceId
+       AND t.DeletedScanId IS NULL),
+    (SELECT t.ResourceType FROM Resource t
+     WHERE t.ResourceId = e.TargetResourceId AND t.DeletedScanId IS NULL
+     ORDER BY t.ServiceProviderName LIMIT 1)) AS TargetResourceType
+FROM Resource r
+JOIN ResourceVersion v ON v.ResourceKey = r.ResourceKey AND v.ValidToScanId IS NULL
+JOIN Relationship e ON e.ResourceKey = v.ResourceKey AND e.VersionNumber = v.VersionNumber;
+
+-- Quotas are not stored yet, so the view has its columns and no row.
+CREATE VIEW CurrentQuota AS
+SELECT
+  NULL AS ServiceProviderName,
+  NULL AS SubAccountId,
+  NULL AS RegionId,
+  NULL AS ApiService,
+  NULL AS QuotaId,
+  NULL AS QuotaName,
+  NULL AS QuotaLimit,
+  NULL AS QuotaUsage,
+  NULL AS QuotaUnit,
+  NULL AS Adjustable,
+  NULL AS LastSeenScanId,
+  NULL AS LastSeenTime
+WHERE 0;
+
+-- ResourceName is the name of the resource's last version that began in the change's
+-- scan or before it. That is the name the resource had when the change was found,
+-- unless the same scan gave the resource another version after the change.
+CREATE VIEW ChangeLog AS
+SELECT
+  c.ChangeId,
+  c.ScanId,
+  c.ChangePeriodStart,
+  c.ChangePeriodEnd,
+  c.ChangeType,
+  c.EntityType,
+  r.ServiceProviderName,
+  r.SubAccountId,
+  r.RegionId,
+  r.ServiceName,
+  r.ResourceType,
+  c.ResourceId,
+  c.PreviousResourceId,
+  (SELECT v.ResourceName FROM ResourceVersion v
+   WHERE v.ResourceKey = c.ResourceKey AND v.ValidFromScanId <= c.ScanId
+   ORDER BY v.VersionNumber DESC LIMIT 1) AS ResourceName,
+  NULL AS QuotaId,              -- quotas are not stored yet
+  c.Diff
+FROM Change c
+LEFT JOIN Resource r ON r.ResourceKey = c.ResourceKey;
