@@ -119,8 +119,9 @@ linters:
         - name: unexported-return
         - name: var-declaration
         - name: var-naming
-          # `Id`, not `ID`: field names mirror FOCUS column IDs.
-          arguments: [["ID"], []]
+          # `Id`, not `ID`, and `Api`, not `API`: field names mirror column IDs, such
+          # as `SubAccountId` and `ApiService`.
+          arguments: [["ID", "API"], []]
     forbidigo:
       forbid:
         - pattern: ^time\.Sleep$
