@@ -39,6 +39,15 @@ type Runner struct {
 
 	// Now gives the time at which a unit's run starts and ends.
 	Now func() time.Time
+
+	// UnitTimeout is how long a unit may keep its read loop waiting for records,
+	// counted over the whole unit. The time that the loop takes to stage a record of
+	// its own unit does not count. Zero, or less, is no time-out.
+	//
+	// The time that the engine takes over a record of another unit is not taken out:
+	// where units share one pipe, the records of one wait in the pipe while another is
+	// staged, and its clock runs.
+	UnitTimeout time.Duration
 }
 
 // Unit is one scan unit to run: one collector in one scope, in one scan.
@@ -69,7 +78,9 @@ type Ended struct {
 	Outcome store.Outcome
 
 	// Cause is what ended a unit that is not [store.Complete]. Where the provider's
-	// stream ended with an error, Cause is that error or wraps it.
+	// stream ended with an error, Cause is that error or wraps it, but for a unit that
+	// timed out: its Cause is [ErrUnitTimedOut], and not the cancellation that the
+	// time-out caused.
 	Cause error
 
 	// Again says that the table has the unit tried once more at the end of the scan.
@@ -103,7 +114,8 @@ type stream struct {
 // [ErrBrokenStream].
 //
 // The unit is ended in the store also when ctx has ended, so that a unit that was
-// cancelled has its outcome row.
+// cancelled has its outcome row. A unit whose waits for records add up to the runner's
+// UnitTimeout is cancelled, and its cause is [ErrUnitTimedOut] or wraps it.
 func (r Runner) RunUnit(ctx context.Context, unit Unit) (Ended, error) {
 	schema, err := schemaOf(unit.Collector)
 	if err != nil {
@@ -150,16 +162,22 @@ func (r Runner) read(ctx context.Context, staging store.Staging, unit Unit, stor
 		CollectorId: unit.Collector.CollectorId, PartitionId: unit.PartitionId,
 		SubAccountId: unit.SubAccountId, RegionId: unit.RegionId,
 	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	clock := startClock(r.UnitTimeout, func() { cancel(ErrUnitTimedOut) })
+	defer clock.stop()
+
 	for record, err := range r.From.Collect(ctx, wire) {
+		clock.stand()
 		if err != nil {
 			got.err = err
 			break
 		}
 		refused, err := stage(ctx, staging, record, stored, &got)
-		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		if ended := givenUp(ctx, err); ended != nil {
 			// The store gave the staging up because the unit's context ended. That is
 			// how the stream ended, and the unit still gets its outcome row.
-			got.err = err
+			got.err = ended
 			break
 		}
 		if err != nil {
@@ -171,8 +189,35 @@ func (r Runner) read(ctx context.Context, staging store.Staging, unit Unit, stor
 			got.err = refused
 			break
 		}
+		clock.run()
+	}
+	if errors.Is(context.Cause(ctx), ErrUnitTimedOut) && errors.Is(got.err, context.Canceled) {
+		// A transport ends a cancelled stream with Canceled, whoever cancelled it. The
+		// cause tells the engine's own time-out from the caller's cancellation. The
+		// time-out takes the place of the Canceled that it caused, so that no caller
+		// reads a time-out as a cancellation.
+		got.err = ErrUnitTimedOut
 	}
 	return got, nil
+}
+
+// givenUp returns how the stream ended when an error of the store is the end of the
+// unit's context, and nil for any other error. The store gives up with the context's
+// error or, where it waited for its writer, with the context's cause: the engine's
+// time-out, or a cause of the caller's own, as [os/signal.NotifyContext] sets one. The
+// result is the context's error in each case, so that the unit ends by the row of a
+// cancellation or of a time-out.
+func givenUp(ctx context.Context, err error) error {
+	ended := ctx.Err()
+	switch {
+	case ended == nil:
+		return nil
+	case errors.Is(err, ended):
+		return err
+	case errors.Is(err, context.Cause(ctx)):
+		return fmt.Errorf("%w: %w", ended, err)
+	}
+	return nil
 }
 
 // stage stages one record of a stream. It returns the core's own error for a record
@@ -238,7 +283,7 @@ func byError(err error) Ended {
 	case errors.Is(err, plugin.ErrCredentialsExpired), errors.Is(err, context.Canceled):
 		// The scan stops, or `scan resume` picks the unit up.
 	default:
-		// Throttled, Unavailable and Internal: a reason that may pass.
+		// Throttled, Unavailable, Internal and a time-out: a reason that may pass.
 		ended.Again = true
 	}
 	return ended
@@ -253,7 +298,7 @@ func refusedByTheCore(err error) bool {
 
 // whenBusy gives the row of a unit whose write could not start: Failed, with nothing
 // stored, and tried again unless the stream ended with expired credentials or a
-// cancellation.
+// cancellation by the caller.
 func whenBusy(read Ended, busy error) Ended {
 	stops := errors.Is(read.Cause, plugin.ErrCredentialsExpired) || errors.Is(read.Cause, context.Canceled)
 	return Ended{Outcome: store.Failed, Cause: errors.Join(read.Cause, busy), Again: !stops}
@@ -264,7 +309,7 @@ func whenBusy(read Ended, busy error) Ended {
 // that could not be stored quotes parts of the record, so it is left out.
 func reason(cause error) string {
 	own := []error{
-		ErrNoClaim, plugin.ErrRecordCount, canon.ErrNotStorable, store.ErrNoResourceId, ErrOtherSubAccount, ErrNotStoredYet,
+		ErrUnitTimedOut, ErrNoClaim, plugin.ErrRecordCount, canon.ErrNotStorable, store.ErrNoResourceId, ErrOtherSubAccount, ErrNotStoredYet,
 	}
 	for _, sentinel := range own {
 		if errors.Is(cause, sentinel) {
