@@ -4,6 +4,8 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"iter"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -180,6 +182,24 @@ func (p Path) Inside(name string) Path {
 	steps := make([]step, 0, len(p.steps)+1)
 	steps = append(steps, step{kind: member, name: name})
 	return Path{steps: append(steps, p.steps...)}
+}
+
+// Covers reports whether the path names what q names or something that holds it: the
+// steps of the path are the first steps of q.
+func (p Path) Covers(q Path) bool {
+	return len(p.steps) <= len(q.steps) && slices.Equal(p.steps, q.steps[:len(p.steps)])
+}
+
+// Prefixes yields the paths that cover the path, the shortest first and the path
+// itself last.
+func (p Path) Prefixes() iter.Seq[Path] {
+	return func(yield func(Path) bool) {
+		for length := 1; length <= len(p.steps); length++ {
+			if !yield(Path{steps: p.steps[:length:length]}) {
+				return
+			}
+		}
+	}
 }
 
 // hasIndex reports whether the path names one element of a list by its place.

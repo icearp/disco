@@ -1,0 +1,367 @@
+{
+ "About": "Rule 9: the children of a renamed parent follow it, each with a change of the same type. A child is joined to what it was by its unique ID, and is Renamed with its parent although its parent differs. A child that leaves the renamed parent for another, or comes to it from another, takes nothing from the parent's change: its own places say it is Moved. Without a unique ID nothing is inferred: a child whose derived ID names its parent has a new ResourceId because the parent has one, and is Deleted and Created. Candidate (not confirmed): the design lists this under \"What the change rules leave open\".",
+ "Schemas": {
+  "v1": {
+   "Fields": [
+    "Path",
+    "Document"
+   ]
+  }
+ },
+ "Scans": [
+  {
+   "Units": [
+    {
+     "CollectorId": "t.user",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::User"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::User": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "user/alice",
+       "UniqueId": "AIDA1",
+       "Properties": {
+        "Path": "/"
+       }
+      },
+      {
+       "ResourceId": "user/bob",
+       "UniqueId": "AIDA3",
+       "Properties": {
+        "Path": "/"
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.userpolicy",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::UserPolicy"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Records": [
+      {
+       "ResourceId": "disco:T::UserPolicy;PolicyName=admin@user/alice",
+       "ParentResourceId": "user/alice",
+       "Properties": {
+        "Document": {
+         "Version": 1
+        }
+       }
+      },
+      {
+       "ResourceId": "disco:T::UserPolicy;PolicyName=read@user/alice",
+       "ParentResourceId": "user/alice",
+       "Properties": {
+        "Document": {
+         "Version": 1
+        }
+       }
+      },
+      {
+       "ResourceId": "disco:T::UserPolicy;PolicyName=admin@user/bob",
+       "ParentResourceId": "user/bob",
+       "Properties": {
+        "Document": {
+         "Version": 1
+        }
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.key",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::Key"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Key": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "user/alice/key/1",
+       "UniqueId": "k-1",
+       "ParentResourceId": "user/alice",
+       "Properties": {
+        "Path": "/"
+       }
+      },
+      {
+       "ResourceId": "user/alice/key/2",
+       "UniqueId": "k-2",
+       "ParentResourceId": "user/alice",
+       "Properties": {
+        "Path": "/"
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.token",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Token"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Token": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "east/token/3",
+       "UniqueId": "t-3",
+       "ParentResourceId": "user/bob",
+       "Properties": {
+        "Path": "/"
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.token",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-west-2",
+     "ResourceTypes": [
+      "T::Token"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Token": "UniqueId"
+     },
+     "Records": []
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "user/alice"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "user/bob"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "user/alice/key/1"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "user/alice/key/2"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "east/token/3"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "disco:T::UserPolicy;PolicyName=admin@user/alice"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "disco:T::UserPolicy;PolicyName=read@user/alice"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "disco:T::UserPolicy;PolicyName=admin@user/bob"
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.user",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::User"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::User": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "user/alicia",
+       "UniqueId": "AIDA1",
+       "Properties": {
+        "Path": "/"
+       }
+      },
+      {
+       "ResourceId": "user/bob",
+       "UniqueId": "AIDA3",
+       "Properties": {
+        "Path": "/"
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.userpolicy",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::UserPolicy"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Records": [
+      {
+       "ResourceId": "disco:T::UserPolicy;PolicyName=admin@user/alicia",
+       "ParentResourceId": "user/alicia",
+       "Properties": {
+        "Document": {
+         "Version": 2
+        }
+       }
+      },
+      {
+       "ResourceId": "disco:T::UserPolicy;PolicyName=read@user/alicia",
+       "ParentResourceId": "user/alicia",
+       "Properties": {
+        "Document": {
+         "Version": 1
+        }
+       }
+      },
+      {
+       "ResourceId": "disco:T::UserPolicy;PolicyName=write@user/bob",
+       "ParentResourceId": "user/bob",
+       "Properties": {
+        "Document": {
+         "Version": 1
+        }
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.key",
+     "SubAccountId": "111122223333",
+     "ResourceTypes": [
+      "T::Key"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Key": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "user/alicia/key/1",
+       "UniqueId": "k-1",
+       "ParentResourceId": "user/alicia",
+       "Properties": {
+        "Path": "/"
+       }
+      },
+      {
+       "ResourceId": "user/bob/key/2",
+       "UniqueId": "k-2",
+       "ParentResourceId": "user/bob",
+       "Properties": {
+        "Path": "/"
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.token",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Token"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Token": "UniqueId"
+     },
+     "Records": []
+    },
+    {
+     "CollectorId": "t.token",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-west-2",
+     "ResourceTypes": [
+      "T::Token"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Token": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "west/token/3",
+       "UniqueId": "t-3",
+       "ParentResourceId": "user/alicia",
+       "Properties": {
+        "Path": "/"
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Renamed",
+     "ResourceId": "user/alicia",
+     "PreviousResourceId": "user/alice"
+    },
+    {
+     "ChangeType": "Renamed",
+     "ResourceId": "user/alicia/key/1",
+     "PreviousResourceId": "user/alice/key/1"
+    },
+    {
+     "ChangeType": "Moved",
+     "ResourceId": "user/bob/key/2",
+     "PreviousResourceId": "user/alice/key/2"
+    },
+    {
+     "ChangeType": "Moved",
+     "ResourceId": "west/token/3",
+     "PreviousResourceId": "east/token/3"
+    },
+    {
+     "ChangeType": "Deleted",
+     "ResourceId": "disco:T::UserPolicy;PolicyName=admin@user/alice"
+    },
+    {
+     "ChangeType": "Created",
+     "ResourceId": "disco:T::UserPolicy;PolicyName=admin@user/alicia"
+    },
+    {
+     "ChangeType": "Deleted",
+     "ResourceId": "disco:T::UserPolicy;PolicyName=read@user/alice"
+    },
+    {
+     "ChangeType": "Created",
+     "ResourceId": "disco:T::UserPolicy;PolicyName=read@user/alicia"
+    },
+    {
+     "ChangeType": "Deleted",
+     "ResourceId": "disco:T::UserPolicy;PolicyName=admin@user/bob"
+    },
+    {
+     "ChangeType": "Created",
+     "ResourceId": "disco:T::UserPolicy;PolicyName=write@user/bob"
+    }
+   ]
+  }
+ ]
+}

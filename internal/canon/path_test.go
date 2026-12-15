@@ -2,6 +2,7 @@ package canon_test
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -138,5 +139,44 @@ func TestPathInside(t *testing.T) {
 	// A name that is not valid UTF-8 is shown with U+FFFD for the byte that is not.
 	if got, want := (canon.Path{}).Inside("a\xffb").String(), "\"a\ufffdb\""; got != want {
 		t.Errorf("the path inside a member whose name is not valid UTF-8 is %s, want %s", got, want)
+	}
+}
+
+// TestPathCovers covers the two ways the change rules compare the paths of two
+// collector schemas: one path at or above another, and the paths above a path.
+func TestPathCovers(t *testing.T) {
+	t.Parallel()
+
+	parse := func(text string) canon.Path {
+		parsed, err := canon.ParsePath(text)
+		if err != nil {
+			t.Fatalf("ParsePath gave the error %v", err)
+		}
+		return parsed
+	}
+	for _, c := range []struct {
+		path, other string
+		covers      bool
+	}{
+		{path: "Extra", other: "Extra", covers: true},
+		{path: "Extra", other: "Extra.Level", covers: true},
+		{path: "Extra.Level", other: "Extra", covers: false},
+		{path: "Rules", other: "Rules[*].Actions", covers: true},
+		{path: "Rules[*]", other: "Rules[*].Actions", covers: true},
+		{path: "Rules[*].Actions", other: "Rules[*].Action", covers: false},
+		{path: "Extra", other: "Extras", covers: false},
+		{path: "Rules[*]", other: "Rules.Actions", covers: false},
+	} {
+		if got := parse(c.path).Covers(parse(c.other)); got != c.covers {
+			t.Errorf("%s covers %s: got %t, want %t", c.path, c.other, got, c.covers)
+		}
+	}
+
+	var above []string
+	for prefix := range parse(`Rules[*]."a.b".Level`).Prefixes() {
+		above = append(above, prefix.String())
+	}
+	if want := []string{"Rules", "Rules[*]", `Rules[*]."a.b"`, `Rules[*]."a.b".Level`}; !slices.Equal(above, want) {
+		t.Errorf("the prefixes are %q, want %q", above, want)
 	}
 }

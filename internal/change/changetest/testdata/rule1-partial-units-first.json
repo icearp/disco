@@ -1,0 +1,27 @@
+{
+  "About": "Rule 1 with a partial unit first: the unit is Partial in scan 1 and Complete for the first time in scan 2, so what is new in scan 2 is still Discovered, and what is new in scan 3 is Created.",
+  "Schemas": {"v1": {"Fields": ["Size"]}},
+  "Scans": [
+    {
+      "Units": [
+        {"CollectorId": "t.widget", "SubAccountId": "111122223333", "RegionId": "us-east-1", "ResourceTypes": ["T::Widget"], "Outcome": "Partial", "SchemaName": "v1",
+         "Records": [{"ResourceId": "widget/a", "Properties": {"Size": 1}}]}
+      ],
+      "Changes": [{"ChangeType": "Discovered", "ResourceId": "widget/a"}]
+    },
+    {
+      "Units": [
+        {"CollectorId": "t.widget", "SubAccountId": "111122223333", "RegionId": "us-east-1", "ResourceTypes": ["T::Widget"], "Outcome": "Complete", "SchemaName": "v1",
+         "Records": [{"ResourceId": "widget/a", "Properties": {"Size": 1}}, {"ResourceId": "widget/b", "Properties": {"Size": 2}}]}
+      ],
+      "Changes": [{"ChangeType": "Discovered", "ResourceId": "widget/b"}]
+    },
+    {
+      "Units": [
+        {"CollectorId": "t.widget", "SubAccountId": "111122223333", "RegionId": "us-east-1", "ResourceTypes": ["T::Widget"], "Outcome": "Complete", "SchemaName": "v1",
+         "Records": [{"ResourceId": "widget/a", "Properties": {"Size": 1}}, {"ResourceId": "widget/b", "Properties": {"Size": 2}}, {"ResourceId": "widget/c", "Properties": {"Size": 3}}]}
+      ],
+      "Changes": [{"ChangeType": "Created", "ResourceId": "widget/c"}]
+    }
+  ]
+}

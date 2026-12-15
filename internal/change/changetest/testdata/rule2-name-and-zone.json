@@ -1,0 +1,116 @@
+{
+ "About": "Rules 2 and 9: the name and the zone are part of the document. A change of Availability Zone alone leaves the ResourceId as it is and is Modified, and so is a change of the name.",
+ "Schemas": {
+  "v1": {
+   "Fields": [
+    "Size"
+   ]
+  }
+ },
+ "Scans": [
+  {
+   "Units": [
+    {
+     "CollectorId": "t.volume",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Volume"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Records": [
+      {
+       "ResourceId": "volume/a",
+       "ResourceName": "data",
+       "AvailabilityZone": "us-east-1a",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "volume/a"
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.volume",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Volume"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Records": [
+      {
+       "ResourceId": "volume/a",
+       "ResourceName": "data",
+       "AvailabilityZone": "us-east-1b",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Modified",
+     "ResourceId": "volume/a",
+     "Diff": [
+      {
+       "Path": "AvailabilityZone",
+       "Before": "us-east-1a",
+       "After": "us-east-1b"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.volume",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Volume"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Records": [
+      {
+       "ResourceId": "volume/a",
+       "ResourceName": "data-2",
+       "AvailabilityZone": "us-east-1b",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Modified",
+     "ResourceId": "volume/a",
+     "Diff": [
+      {
+       "Path": "ResourceName",
+       "Before": "data",
+       "After": "data-2"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

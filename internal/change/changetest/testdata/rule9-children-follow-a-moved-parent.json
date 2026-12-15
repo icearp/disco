@@ -1,0 +1,381 @@
+{
+ "About": "Rule 9: a parent that moves to another Region, with its children in the units of two Regions. A child with no unique ID is Deleted and Created, whichever unit finishes first: in scan 2 the unit that lost the child, and in scan 3 the unit that gained it. In scan 2 a resource with a unique ID also turns up under a parent that is itself new in the scan. It is Moved by its own Region and parent, and takes nothing from its parent's change. Candidate (not confirmed): the design lists this under \"What the change rules leave open\".",
+ "Schemas": {
+  "v1": {
+   "Fields": [
+    "Size"
+   ]
+  }
+ },
+ "Scans": [
+  {
+   "Units": [
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "east/db/x",
+       "UniqueId": "db-1",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-west-2",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": []
+    },
+    {
+     "CollectorId": "t.dbnote",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::DbNote"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::DbNote": "None"
+     },
+     "Records": [
+      {
+       "ResourceId": "disco:T::DbNote;Name=n@east/db/x",
+       "ParentResourceId": "east/db/x",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.dbnote",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-west-2",
+     "ResourceTypes": [
+      "T::DbNote"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::DbNote": "None"
+     },
+     "Records": []
+    },
+    {
+     "CollectorId": "t.seat",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Seat"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Seat": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "seat/1",
+       "UniqueId": "seat-1",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.seat",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-west-2",
+     "ResourceTypes": [
+      "T::Seat"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Seat": "UniqueId"
+     },
+     "Records": []
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "disco:T::DbNote;Name=n@east/db/x"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "east/db/x"
+    },
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "seat/1"
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": []
+    },
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-west-2",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "west/db/x",
+       "UniqueId": "db-1",
+       "Properties": {
+        "Size": 1
+       }
+      },
+      {
+       "ResourceId": "west/db/q",
+       "UniqueId": "db-5",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.dbnote",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::DbNote"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::DbNote": "None"
+     },
+     "Records": []
+    },
+    {
+     "CollectorId": "t.dbnote",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-west-2",
+     "ResourceTypes": [
+      "T::DbNote"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::DbNote": "None"
+     },
+     "Records": [
+      {
+       "ResourceId": "disco:T::DbNote;Name=n@west/db/x",
+       "ParentResourceId": "west/db/x",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.seat",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Seat"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Seat": "UniqueId"
+     },
+     "Records": []
+    },
+    {
+     "CollectorId": "t.seat",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-west-2",
+     "ResourceTypes": [
+      "T::Seat"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Seat": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "west/seat/1",
+       "UniqueId": "seat-1",
+       "Properties": {
+        "Size": 1
+       },
+       "ParentResourceId": "west/db/q"
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Created",
+     "ResourceId": "west/db/q"
+    },
+    {
+     "ChangeType": "Moved",
+     "ResourceId": "west/db/x",
+     "PreviousResourceId": "east/db/x"
+    },
+    {
+     "ChangeType": "Moved",
+     "ResourceId": "west/seat/1",
+     "PreviousResourceId": "seat/1"
+    },
+    {
+     "ChangeType": "Deleted",
+     "ResourceId": "disco:T::DbNote;Name=n@east/db/x"
+    },
+    {
+     "ChangeType": "Created",
+     "ResourceId": "disco:T::DbNote;Name=n@west/db/x"
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "east/db/x",
+       "UniqueId": "db-1",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-west-2",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "west/db/q",
+       "UniqueId": "db-5",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.dbnote",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::DbNote"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::DbNote": "None"
+     },
+     "Records": [
+      {
+       "ResourceId": "disco:T::DbNote;Name=n@east/db/x",
+       "ParentResourceId": "east/db/x",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.dbnote",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-west-2",
+     "ResourceTypes": [
+      "T::DbNote"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::DbNote": "None"
+     },
+     "Records": []
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Moved",
+     "ResourceId": "east/db/x",
+     "PreviousResourceId": "west/db/x"
+    },
+    {
+     "ChangeType": "Deleted",
+     "ResourceId": "disco:T::DbNote;Name=n@west/db/x"
+    },
+    {
+     "ChangeType": "Created",
+     "ResourceId": "disco:T::DbNote;Name=n@east/db/x"
+    }
+   ]
+  }
+ ]
+}
