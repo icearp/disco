@@ -29,14 +29,14 @@ const (
 	// SQLite's user_version.
 	schemaVersion = 1
 
-	// busyWait is how long a write waits for another process's write before it fails
-	// with store.ErrBusy. A connection that only reads has it as its wait inside
-	// SQLite.
+	// busyWait is how long the store waits for another process that has the database
+	// locked, before it fails with store.ErrBusy: to begin a write, and for each of the
+	// steps of Open. A connection of the read pool has it as its wait inside SQLite.
 	busyWait = 30 * time.Second
 
-	// busyTry is how long one try to begin a write waits inside SQLite. The store
-	// tries until busyWait has passed, and sees between two tries whether the caller
-	// has given up.
+	// busyTry is how long one try waits inside SQLite, of those that the store counts
+	// itself. The store tries until busyWait has passed, and sees between two tries
+	// whether the caller has given up.
 	busyTry = 100 * time.Millisecond
 
 	// readers is the limit of the read pool.
@@ -100,8 +100,8 @@ type Store struct {
 	// read is the read pool. Its connections cannot write.
 	read *sql.DB
 
-	// busyWait is how long a write waits for another process's write before it fails
-	// with store.ErrBusy.
+	// busyWait is how long the store waits for another process that has the database
+	// locked, before it fails with store.ErrBusy.
 	busyWait time.Duration
 
 	// units counts the stagings opened. Each staging takes the next number as its key
@@ -113,13 +113,13 @@ type Store struct {
 // has mode 0600, because it describes a whole estate. Open refuses a file that is not
 // a disco database, and one whose schema this build does not read: it gives
 // store.ErrNotDisco, store.ErrOlderFile or store.ErrNewerFile. It gives store.ErrBusy
-// when another process kept writing to a file that has no schema yet.
+// when another process kept a file locked that has no schema yet.
 func Open(ctx context.Context, path string) (*Store, error) {
 	return openWith(ctx, path, busyWait)
 }
 
-// openWith is Open with a wait of the caller's choice for a write that finds the
-// database busy.
+// openWith is Open with a wait of the caller's choice for another process that has
+// the database locked.
 func openWith(ctx context.Context, path string, wait time.Duration) (*Store, error) {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
@@ -165,7 +165,7 @@ func dataSource(path string, wait time.Duration, ofPool url.Values) string {
 func (s *Store) connect(ctx context.Context, path string) error {
 	// The write connection puts the file into the write-ahead mode as it opens, so a
 	// file that will be refused is refused first, on a connection that cannot write.
-	empty, err := inspect(ctx, path)
+	empty, err := s.inspect(ctx, path)
 	if err != nil {
 		return fmt.Errorf("open the database %s: %w", path, err)
 	}
@@ -177,7 +177,13 @@ func (s *Store) connect(ctx context.Context, path string) error {
 		return fmt.Errorf("open the database %s: %w", path, err)
 	}
 	s.write.SetMaxOpenConns(1)
-	s.writer, err = s.write.Conn(ctx)
+	// A connection cannot put a file into the write-ahead mode while another process
+	// has it locked, and SQLite answers sooner than the connection's busy wait:
+	// TestOpenBesideAWriter has the case.
+	err = s.whileBusy(ctx, "open the write connection", func() (err error) {
+		s.writer, err = s.write.Conn(ctx)
+		return err //nolint:wrapcheck // whileBusy wraps it, with what was tried
+	})
 	if err != nil {
 		return fmt.Errorf("open the database %s: %w", path, err)
 	}
@@ -212,7 +218,7 @@ func (s *Store) prepareStaging(ctx context.Context) error {
 
 // examiner opens a file on a connection that SQLite opens read-only.
 func examiner(path string) (*sql.DB, error) {
-	readOnly, err := sql.Open("sqlite", dataSource(path, busyWait, url.Values{"mode": {"ro"}}))
+	readOnly, err := sql.Open("sqlite", dataSource(path, busyTry, url.Values{"mode": {"ro"}}))
 	if err != nil {
 		return nil, fmt.Errorf("open the file to examine it: %w", err)
 	}
@@ -220,15 +226,33 @@ func examiner(path string) (*sql.DB, error) {
 }
 
 // inspect examines a file before anything is written to it, on a connection that
-// SQLite opens read-only. Such a connection leaves the file itself as it is.
-func inspect(ctx context.Context, path string) (empty bool, err error) {
+// SQLite opens read-only. Such a connection leaves the file itself as it is. It waits
+// for another process that has the file locked against readers, as whileBusy has it.
+func (s *Store) inspect(ctx context.Context, path string) (empty bool, err error) {
 	readOnly, err := examiner(path)
 	if err != nil {
 		return false, err
 	}
-	empty, err = examine(ctx, readOnly)
+	err = s.whileBusy(ctx, "examine the file", func() (err error) {
+		empty, err = examineAtOnce(ctx, readOnly)
+		return err
+	})
 	if failed := readOnly.Close(); failed != nil {
 		err = errors.Join(err, fmt.Errorf("close the file after examining it: %w", failed))
+	}
+	return empty, err
+}
+
+// examineAtOnce examines a file inside one read transaction, so that its answers are
+// of one state of the file, also while another process writes the schema.
+func examineAtOnce(ctx context.Context, readOnly *sql.DB) (empty bool, err error) {
+	tx, err := readOnly.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin to examine the file: %w", err)
+	}
+	empty, err = examine(ctx, tx)
+	if failed := tx.Rollback(); failed != nil {
+		err = errors.Join(err, fmt.Errorf("end examining the file: %w", failed))
 	}
 	return empty, err
 }
@@ -353,31 +377,46 @@ func (s *Store) onWriter(ctx context.Context, do func() error) error {
 }
 
 // begin begins a transaction on the write connection, which takes SQLite's write
-// lock. While another process holds the lock, begin tries again, until the store's
-// wait has passed or the caller has given up.
+// lock. It waits for another process that holds the lock, as whileBusy has it.
 func (s *Store) begin(ctx context.Context) (*sql.Tx, error) {
-	giveUp := time.Now().Add(s.busyWait)
-	for {
+	var tx *sql.Tx
+	err := s.whileBusy(ctx, "begin a write", func() (err error) {
 		// The transaction does not get the caller's context. With it, database/sql
 		// would roll the transaction back from another goroutine when the context
 		// ends, at a moment of its own choosing, and the statement after this job could
 		// run before that. The statements inside the transaction do get the context, so
 		// a caller that gives up still stops the work. The wait inside SQLite then
 		// cannot be ended by the context either, which is why each try is short.
-		tx, err := s.writer.BeginTx(context.WithoutCancel(ctx), nil)
+		tx, err = s.writer.BeginTx(context.WithoutCancel(ctx), nil)
+		return err //nolint:wrapcheck // whileBusy wraps it, with what was tried
+	})
+	return tx, err
+}
+
+// whileBusy tries what needs a lock that another process may hold, again and again
+// while SQLite answers that the database is busy. It gives store.ErrBusy when the
+// store's wait has passed, and the caller's reason when the caller has given up.
+func (s *Store) whileBusy(ctx context.Context, what string, try func() error) error {
+	giveUp := time.Now().Add(s.busyWait)
+	for {
+		began := time.Now()
+		err := try()
 		if err == nil {
-			return tx, nil
+			return nil
 		}
 		var refused *sqlite.Error
 		if !errors.As(err, &refused) || refused.Code()&0xff != sqlite3.SQLITE_BUSY {
-			return nil, fmt.Errorf("begin a write: %w", err)
+			return fmt.Errorf("%s: %w", what, err)
 		}
 		if ctx.Err() != nil {
-			return nil, fmt.Errorf("begin a write: %w", context.Cause(ctx))
+			return fmt.Errorf("%s: %w", what, context.Cause(ctx))
 		}
 		if !time.Now().Before(giveUp) {
-			return nil, fmt.Errorf("begin a write after %v of tries: %w: %w", s.busyWait, store.ErrBusy, err)
+			return fmt.Errorf("%s after %v of tries: %w: %w", what, s.busyWait, store.ErrBusy, err)
 		}
+		// SQLite refuses some tries at once, without its own wait. The next try then
+		// comes when the time of one try has passed.
+		<-time.After(time.Until(began.Add(busyTry)))
 	}
 }
 
