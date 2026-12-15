@@ -179,6 +179,9 @@ linters:
       # a test returns no error to a caller, so wrapcheck has nothing to protect.
       - path: _test\.go$
         linters: [gocyclo, gocognit, funlen, wrapcheck]
+      # The file that declares the wire envelope, whose keys are lower-case (`id`, `op`).
+      - path: plugin/envelope\.go$
+        linters: [tagliatelle]
 
 issues:
   # Show every finding at once. By default golangci-lint shows one finding per line
