@@ -111,7 +111,8 @@ func (r rules) follow(ctx context.Context, from Stored, to Version, followType T
 	if err != nil {
 		return err
 	}
-	return r.apply(ctx, Step{Action: Follow, From: from.ResourceId, To: to.ResourceId, ChangeType: followType, Diff: diff})
+	step := Step{Action: Follow, From: from.ResourceId, FromRow: from.Row, To: to.ResourceId, ChangeType: followType, Diff: diff}
+	return r.apply(ctx, step)
 }
 
 // replaced reports whether a record is of a resource that was created again under the
@@ -180,37 +181,19 @@ func (r rules) counterpart(ctx context.Context, half Version, isMissing bool) (o
 }
 
 // sameUniqueId looks for the other half among the resources of the same type and
-// unique ID.
+// unique ID that this scan made new or gone: a live one for a missing resource, and a
+// closed one for a new record.
 func (r rules) sameUniqueId(ctx context.Context, half Version, isMissing bool) (Stored, bool, error) {
-	candidates, err := r.inventory.WithUniqueId(ctx, half.ResourceType, half.UniqueId)
+	candidates, err := r.inventory.NewOrGone(ctx, half.ResourceType, half.UniqueId)
 	if err != nil {
 		return Stored{}, false, fmt.Errorf("read the resources with the unique ID of %s: %w", half.ResourceId, err)
 	}
 	for _, candidate := range candidates {
-		if candidate.ResourceId == half.ResourceId {
-			continue
-		}
-		is, err := r.isOtherHalf(ctx, candidate, isMissing)
-		if err != nil || is {
-			return candidate, is, err
+		if candidate.ResourceId != half.ResourceId && candidate.Live == isMissing {
+			return candidate, true, nil
 		}
 	}
 	return Stored{}, false, nil
-}
-
-// isOtherHalf reports whether a candidate is new or gone in this scan, as the other
-// half must be: live and logged as Created or Discovered for a missing resource, and
-// closed and logged as Deleted for a new record.
-func (r rules) isOtherHalf(ctx context.Context, candidate Stored, isMissing bool) (bool, error) {
-	if candidate.Live != isMissing {
-		return false, nil
-	}
-	wanted := []Type{Deleted}
-	if isMissing {
-		wanted = []Type{Created, Discovered}
-	}
-	_, logged, err := r.logged(ctx, candidate.ResourceId, func(c Change) bool { return slices.Contains(wanted, c.ChangeType) })
-	return logged, err
 }
 
 // parentRenamed reports whether this scan logged a Renamed change from the parent of a

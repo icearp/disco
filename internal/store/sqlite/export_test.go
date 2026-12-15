@@ -1,0 +1,66 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+)
+
+// WriterSetting reads one of SQLite's settings on the write connection.
+func (s *Store) WriterSetting(ctx context.Context, name string) (string, error) {
+	var value string
+	err := s.onWriter(ctx, func() error {
+		return s.writer.QueryRowContext(ctx, "SELECT * FROM pragma_"+name).Scan(&value)
+	})
+	if err != nil {
+		return "", fmt.Errorf("read the setting %s: %w", name, err)
+	}
+	return value, nil
+}
+
+// ReaderSettings reads one of SQLite's settings on two connections of the read pool,
+// which it holds at the same time.
+func (s *Store) ReaderSettings(ctx context.Context, name string) (values [2]string, err error) {
+	for i := range values {
+		reader, err := s.read.Conn(ctx)
+		if err != nil {
+			return values, fmt.Errorf("take a connection of the read pool: %w", err)
+		}
+		defer reader.Close() //nolint:errcheck // the test only reads
+
+		if err := reader.QueryRowContext(ctx, "SELECT * FROM pragma_"+name).Scan(&values[i]); err != nil {
+			return values, fmt.Errorf("read the setting %s: %w", name, err)
+		}
+	}
+	return values, nil
+}
+
+// PoolLimits returns the most connections each pool opens.
+func (s *Store) PoolLimits() (write, read int) {
+	return s.write.Stats().MaxOpenConnections, s.read.Stats().MaxOpenConnections
+}
+
+// WriteThroughTheReadPool tries a write on a connection of the read pool.
+func (s *Store) WriteThroughTheReadPool(ctx context.Context) error {
+	_, err := s.read.ExecContext(ctx, "INSERT INTO Scan (ScanStart) VALUES ('2026-12-01T06:00:00Z')")
+	return err
+}
+
+// InWrite runs do inside a transaction of the write connection that has run no
+// statement yet.
+func (s *Store) InWrite(ctx context.Context, do func() error) error {
+	return s.inWrite(ctx, func(context.Context, *sql.Tx) error { return do() })
+}
+
+// StagedRows counts the staged records the store holds, of every unit. Only a test can
+// see the table: it belongs to the write connection.
+func (s *Store) StagedRows(ctx context.Context) (int, error) {
+	var rows int
+	err := s.onWriter(ctx, func() error {
+		return s.writer.QueryRowContext(ctx, "SELECT count(*) FROM temp.Staged").Scan(&rows)
+	})
+	if err != nil {
+		return 0, fmt.Errorf("count the staged records: %w", err)
+	}
+	return rows, nil
+}

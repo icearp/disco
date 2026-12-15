@@ -1,0 +1,190 @@
+{
+ "About": "Rule 9, where two resources went under one ResourceId in a scan: in scan 2 a resource goes, a try of the same unit that is not Complete sends another resource under its ResourceId, and the next try, which is Complete, does not send that one. Another unit then sends the first resource under a new ResourceId. It is Moved from its own row, and the Created and the Deleted change of the second resource stay. Candidate (not confirmed): the step Follow names the row of the resource that went, and the inventory offers as the other half only a resource that has its own Deleted change.",
+ "Schemas": {
+  "v1": {
+   "Fields": [
+    "Size"
+   ]
+  }
+ },
+ "Scans": [
+  {
+   "Units": [
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "db/b",
+       "UniqueId": "db-1",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-west-2",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": []
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "db/b"
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": []
+    },
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Partial",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "db/b",
+       "UniqueId": "db-9",
+       "Properties": {
+        "Size": 9
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": []
+    },
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-west-2",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "db/y",
+       "UniqueId": "db-1",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Created",
+     "ResourceId": "db/b"
+    },
+    {
+     "ChangeType": "Deleted",
+     "ResourceId": "db/b"
+    },
+    {
+     "ChangeType": "Moved",
+     "ResourceId": "db/y",
+     "PreviousResourceId": "db/b"
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": []
+    },
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-west-2",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "db/y",
+       "UniqueId": "db-1",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": []
+  }
+ ]
+}

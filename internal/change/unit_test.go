@@ -18,11 +18,11 @@ var errStub = errors.New("the stub inventory fails here")
 // stub is an inventory that holds what a test gives it, records the steps it is
 // handed, and fails in one call of the one method the test names.
 type stub struct {
-	arrivals     []change.Arrival
-	missing      []change.Stored
-	withUniqueId []change.Stored
-	logged       []change.Change
-	steps        []change.Step
+	arrivals  []change.Arrival
+	missing   []change.Stored
+	newOrGone []change.Stored
+	logged    []change.Change
+	steps     []change.Step
 
 	// askedLogged holds each ResourceId that Logged was called with.
 	askedLogged []string
@@ -73,8 +73,8 @@ func (s *stub) Missing(context.Context) iter.Seq2[change.Stored, error] {
 	}
 }
 
-func (s *stub) WithUniqueId(context.Context, string, string) ([]change.Stored, error) {
-	return s.withUniqueId, s.failure("WithUniqueId")
+func (s *stub) NewOrGone(context.Context, string, string) ([]change.Stored, error) {
+	return s.newOrGone, s.failure("NewOrGone")
 }
 
 func (s *stub) Logged(_ context.Context, resourceId string) ([]change.Change, error) {
@@ -127,9 +127,8 @@ func renamedPart(t *testing.T, schema change.Schema, gone change.Version) stub {
 
 	arrived := hashed(t, schema, change.Version{ResourceId: "part/new", ResourceType: "T::Part", ParentResourceId: "thing/new", UniqueId: "u-1"})
 	return stub{
-		missing:      []change.Stored{{Version: gone, Schema: schema, Live: true}},
-		withUniqueId: []change.Stored{{Version: arrived, Schema: schema, Live: true}},
-		logged:       []change.Change{{ChangeType: change.Created, ResourceId: "part/new"}},
+		missing:   []change.Stored{{Version: gone, Schema: schema, Live: true}},
+		newOrGone: []change.Stored{{Version: arrived, Schema: schema, Live: true}},
 	}
 }
 
@@ -151,7 +150,7 @@ func TestApplyReturnsTheInventorysError(t *testing.T) {
 	}{
 		{about: "the unit's records", method: "Arrivals", call: 1},
 		{about: "the step for a new record", method: "Apply", call: 1, inventory: stub{arrivals: []change.Arrival{{Record: child}}}},
-		{about: "the unique ID of a new record", method: "WithUniqueId", call: 1, inventory: stub{arrivals: []change.Arrival{{Record: child}}}},
+		{about: "the unique ID of a new record", method: "NewOrGone", call: 1, inventory: stub{arrivals: []change.Arrival{{Record: child}}}},
 		{about: "the changes of a record's parent", method: "Logged", call: 1, inventory: stub{arrivals: []change.Arrival{{Record: child, Live: &live}}}},
 		{
 			about: "the changes of a child of a replaced parent", method: "Logged", call: 2,
@@ -159,9 +158,8 @@ func TestApplyReturnsTheInventorysError(t *testing.T) {
 		},
 		{about: "what the unit did not send", method: "Missing", call: 1},
 		{about: "the step for a resource that is gone", method: "Apply", call: 1, inventory: stub{missing: []change.Stored{{Live: true}}}},
-		{about: "the unique ID of a resource that is gone", method: "WithUniqueId", call: 1, inventory: renamedPart(t, schema, gone)},
-		{about: "the changes of the other half", method: "Logged", call: 1, inventory: renamedPart(t, schema, gone)},
-		{about: "the changes of the other half's parent", method: "Logged", call: 2, inventory: renamedPart(t, schema, gone)},
+		{about: "the unique ID of a resource that is gone", method: "NewOrGone", call: 1, inventory: renamedPart(t, schema, gone)},
+		{about: "the changes of the other half's parent", method: "Logged", call: 1, inventory: renamedPart(t, schema, gone)},
 		{about: "the step for a renamed resource", method: "Apply", call: 1, inventory: renamedPart(t, schema, gone)},
 	} {
 		// Every flow ends with no error when nothing fails, so the error below is that
@@ -198,12 +196,12 @@ func TestApplyAsksOnlyAboutResources(t *testing.T) {
 
 	gone := hashed(t, schema, change.Version{ResourceId: "part/old", ResourceType: "T::Part", UniqueId: "u-1"})
 	renamed := renamedPart(t, schema, gone)
-	renamed.withUniqueId[0].ParentResourceId = ""
+	renamed.newOrGone[0].ParentResourceId = ""
 	if err := change.Apply(t.Context(), &renamed, change.Unit{Complete: true, Schema: schema}); err != nil {
 		t.Fatalf("Apply gave the error %v", err)
 	}
-	if want := []string{"part/new"}; !slices.Equal(renamed.askedLogged, want) {
-		t.Errorf("for a renamed resource with no parent the rules asked what was logged for %q, want %q", renamed.askedLogged, want)
+	if len(renamed.askedLogged) != 0 {
+		t.Errorf("for a renamed resource with no parent the rules asked what was logged for %q, want no question", renamed.askedLogged)
 	}
 }
 

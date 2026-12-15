@@ -1,0 +1,175 @@
+{
+ "About": "Rule 9 does not join a resource to a row that a replacement closed: in scan 2 a try that is not Complete sends another resource under the ResourceId, which is Replaced, and the next try, which is Complete, does not send it, so it is Deleted. Another unit then sends the first resource under a new ResourceId. The row of the first resource has no Deleted change of its own, so the resource is Created. Candidate (not confirmed): the design lists this case as not designed, and this is what the rules do today.",
+ "Schemas": {
+  "v1": {
+   "Fields": [
+    "Size"
+   ]
+  }
+ },
+ "Scans": [
+  {
+   "Units": [
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "db/b",
+       "UniqueId": "db-1",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-west-2",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": []
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "db/b"
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Partial",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "db/b",
+       "UniqueId": "db-9",
+       "Properties": {
+        "Size": 9
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": []
+    },
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-west-2",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "db/y",
+       "UniqueId": "db-1",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Replaced",
+     "ResourceId": "db/b"
+    },
+    {
+     "ChangeType": "Deleted",
+     "ResourceId": "db/b"
+    },
+    {
+     "ChangeType": "Created",
+     "ResourceId": "db/y"
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": []
+    },
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-west-2",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "db/y",
+       "UniqueId": "db-1",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": []
+  }
+ ]
+}
