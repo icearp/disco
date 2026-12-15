@@ -29,9 +29,10 @@ type row struct {
 	closedIn int
 }
 
-// logged is a change with the scan that logged it.
+// logged is a change with the scan that logged it and the row it is about.
 type logged struct {
 	scan   int
+	row    int64
 	change change.Change
 }
 
@@ -126,13 +127,23 @@ func (v *unitView) Missing(context.Context) iter.Seq2[change.Stored, error] {
 	}
 }
 
-// WithUniqueId returns the resources of a type that have a unique ID and are live or
-// were closed by this scan.
-func (m *Memory) WithUniqueId(_ context.Context, resourceType, uniqueId string) ([]change.Stored, error) {
+// NewOrGone returns the resources of a type and a unique ID that this scan made new or
+// gone.
+func (m *Memory) NewOrGone(_ context.Context, resourceType, uniqueId string) ([]change.Stored, error) {
 	var found []change.Stored
 	for _, row := range m.rows {
 		held := row.stored
-		if held.ResourceType == resourceType && held.UniqueId == uniqueId && (row.closedIn == 0 || row.closedIn == m.scan) {
+		if held.ResourceType != resourceType || held.UniqueId != uniqueId {
+			continue
+		}
+		wanted := []change.Type{change.Deleted}
+		if held.Live {
+			wanted = []change.Type{change.Created, change.Discovered}
+		}
+		ofThisScan := slices.ContainsFunc(m.changes, func(entry logged) bool {
+			return entry.scan == m.scan && entry.row == held.Row && slices.Contains(wanted, entry.change.ChangeType)
+		})
+		if ofThisScan {
 			found = append(found, held)
 		}
 	}
@@ -154,8 +165,8 @@ func (m *Memory) Logged(_ context.Context, resourceId string) ([]change.Change, 
 func (v *unitView) Apply(_ context.Context, step change.Step) error {
 	switch step.Action {
 	case change.Add:
-		v.add(step.Record)
-		v.log(change.Change{ChangeType: step.ChangeType, ResourceId: step.Record.ResourceId})
+		added := v.add(step.Record)
+		v.log(added, change.Change{ChangeType: step.ChangeType, ResourceId: step.Record.ResourceId})
 	case change.Keep, change.Revise:
 		live := v.live(step.Record.ResourceId)
 		if live == nil {
@@ -164,19 +175,20 @@ func (v *unitView) Apply(_ context.Context, step change.Step) error {
 		live.stored.Version = step.Record
 		if step.Action == change.Revise {
 			live.stored.Schema = v.unit.Schema
-			v.log(change.Change{ChangeType: step.ChangeType, ResourceId: step.Record.ResourceId, Diff: step.Diff})
+			v.log(live, change.Change{ChangeType: step.ChangeType, ResourceId: step.Record.ResourceId, Diff: step.Diff})
 		}
 	case change.Replace:
-		if err := v.close(step.Record.ResourceId); err != nil {
+		if _, err := v.close(step.Record.ResourceId); err != nil {
 			return err
 		}
-		v.add(step.Record)
-		v.log(change.Change{ChangeType: change.Replaced, ResourceId: step.Record.ResourceId})
+		added := v.add(step.Record)
+		v.log(added, change.Change{ChangeType: change.Replaced, ResourceId: step.Record.ResourceId})
 	case change.Remove:
-		if err := v.close(step.From); err != nil {
+		closed, err := v.close(step.From)
+		if err != nil {
 			return err
 		}
-		v.log(change.Change{ChangeType: change.Deleted, ResourceId: step.From})
+		v.log(closed, change.Change{ChangeType: change.Deleted, ResourceId: step.From})
 	case change.Follow:
 		return v.follow(step)
 	default:
@@ -187,23 +199,27 @@ func (v *unitView) Apply(_ context.Context, step change.Step) error {
 
 // follow carries out a Follow step.
 func (v *unitView) follow(step change.Step) error {
-	if v.live(step.To) == nil {
+	to := v.live(step.To)
+	if to == nil {
 		return fmt.Errorf("follow %s to %s, which is not live", step.From, step.To)
 	}
-	if v.live(step.From) != nil {
-		if err := v.close(step.From); err != nil {
-			return err
-		}
+	at := slices.IndexFunc(v.rows, func(held *row) bool { return held.stored.Row == step.FromRow })
+	if at < 0 || v.rows[at].stored.ResourceId != step.From {
+		return fmt.Errorf("follow %s, which the row %d does not hold", step.From, step.FromRow)
+	}
+	if from := v.rows[at]; from.closedIn == 0 {
+		from.closedIn = v.scan
+		from.stored.Live = false
 	}
 	v.changes = slices.DeleteFunc(v.changes, func(entry logged) bool {
-		gone := entry.change.ChangeType == change.Deleted && entry.change.ResourceId == step.From
-		isNew := entry.change.ResourceId == step.To &&
+		gone := entry.row == step.FromRow && entry.change.ChangeType == change.Deleted
+		isNew := entry.row == to.stored.Row &&
 			(entry.change.ChangeType == change.Created || entry.change.ChangeType == change.Discovered)
 		return entry.scan == v.scan && (gone || isNew)
 	})
-	v.log(change.Change{ChangeType: step.ChangeType, ResourceId: step.To, PreviousResourceId: step.From})
+	v.log(to, change.Change{ChangeType: step.ChangeType, ResourceId: step.To, PreviousResourceId: step.From})
 	if step.Diff != nil {
-		v.log(change.Change{ChangeType: change.Modified, ResourceId: step.To, Diff: step.Diff})
+		v.log(to, change.Change{ChangeType: change.Modified, ResourceId: step.To, Diff: step.Diff})
 	}
 	return nil
 }
@@ -217,20 +233,22 @@ func (m *Memory) live(resourceId string) *row {
 	return nil
 }
 
-func (v *unitView) add(record change.Version) {
-	v.rows = append(v.rows, &row{stored: change.Stored{Version: record, Schema: v.unit.Schema, Live: true}})
+func (v *unitView) add(record change.Version) *row {
+	added := &row{stored: change.Stored{Version: record, Schema: v.unit.Schema, Live: true, Row: int64(len(v.rows) + 1)}}
+	v.rows = append(v.rows, added)
+	return added
 }
 
-func (m *Memory) close(resourceId string) error {
+func (m *Memory) close(resourceId string) (*row, error) {
 	live := m.live(resourceId)
 	if live == nil {
-		return fmt.Errorf("close %s, which is not live", resourceId)
+		return nil, fmt.Errorf("close %s, which is not live", resourceId)
 	}
 	live.closedIn = m.scan
 	live.stored.Live = false
-	return nil
+	return live, nil
 }
 
-func (m *Memory) log(logging change.Change) {
-	m.changes = append(m.changes, logged{scan: m.scan, change: logging})
+func (m *Memory) log(of *row, logging change.Change) {
+	m.changes = append(m.changes, logged{scan: m.scan, row: of.stored.Row, change: logging})
 }

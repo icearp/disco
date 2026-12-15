@@ -1,0 +1,164 @@
+{
+ "About": "Rule 9, where the old ResourceId is in use again: in scan 2 a resource goes from one unit, and another unit then sends a new resource under its ResourceId and the resource itself under a new ResourceId. The resource is Moved from the row that this scan closed, and the new resource under the old ResourceId stays: scan 3 logs nothing. Candidate (not confirmed): the step Follow names the row of the resource that went.",
+ "Schemas": {
+  "v1": {
+   "Fields": [
+    "Size"
+   ]
+  }
+ },
+ "Scans": [
+  {
+   "Units": [
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "db/b",
+       "UniqueId": "db-1",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    },
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-west-2",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": []
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Discovered",
+     "ResourceId": "db/b"
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": []
+    },
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-west-2",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "db/b",
+       "UniqueId": "db-9",
+       "Properties": {
+        "Size": 9
+       }
+      },
+      {
+       "ResourceId": "db/y",
+       "UniqueId": "db-1",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": [
+    {
+     "ChangeType": "Created",
+     "ResourceId": "db/b"
+    },
+    {
+     "ChangeType": "Moved",
+     "ResourceId": "db/y",
+     "PreviousResourceId": "db/b"
+    }
+   ]
+  },
+  {
+   "Units": [
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-east-1",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": []
+    },
+    {
+     "CollectorId": "t.db",
+     "SubAccountId": "111122223333",
+     "RegionId": "us-west-2",
+     "ResourceTypes": [
+      "T::Db"
+     ],
+     "Outcome": "Complete",
+     "SchemaName": "v1",
+     "Replacement": {
+      "T::Db": "UniqueId"
+     },
+     "Records": [
+      {
+       "ResourceId": "db/b",
+       "UniqueId": "db-9",
+       "Properties": {
+        "Size": 9
+       }
+      },
+      {
+       "ResourceId": "db/y",
+       "UniqueId": "db-1",
+       "Properties": {
+        "Size": 1
+       }
+      }
+     ]
+    }
+   ],
+   "Changes": []
+  }
+ ]
+}

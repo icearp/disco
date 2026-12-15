@@ -125,6 +125,11 @@ type Stored struct {
 
 	// Live says that the resource exists as far as the inventory knows.
 	Live bool
+
+	// Row names the resource to the inventory that returned it. A ResourceId does not
+	// name one: two resources may have had the same ResourceId, even within one scan.
+	// The rules hand Row back in a step and read nothing from it.
+	Row int64
 }
 
 // Arrival is one record that a unit sent, with the live resource that has its
@@ -161,12 +166,12 @@ const (
 	// with a Deleted change. The step names no change type.
 	Remove Action = "Remove"
 
-	// Follow says that the resource From became the resource To, which the inventory
-	// already holds. The row of From is closed if it is live, and To is linked to it.
-	// The Deleted change of From and the Discovered or Created change of To, where
-	// this scan logged them, give way to one change of the step's type, Renamed or
-	// Moved, that holds both ResourceIds. A diff, when the step has one, is a Modified
-	// change of To after it.
+	// Follow says that the resource in the row FromRow, whose ResourceId is From,
+	// became the resource To, which the inventory already holds. The row is closed if
+	// it is live, and To is linked to it. The Deleted change of that row and the
+	// Discovered or Created change of To, where this scan logged them, give way to one
+	// change of the step's type, Renamed or Moved, that holds both ResourceIds. A
+	// diff, when the step has one, is a Modified change of To after it.
 	Follow Action = "Follow"
 )
 
@@ -180,6 +185,10 @@ type Step struct {
 	// From and To are ResourceIds, for Remove and Follow.
 	From string
 	To   string
+
+	// FromRow is, for Follow, the Row of the resource that From names. Another
+	// resource may live under that ResourceId by now.
+	FromRow int64
 
 	// ChangeType is the type of the change to log, for Add, Revise and Follow.
 	ChangeType Type
@@ -197,9 +206,11 @@ type Inventory interface {
 	// the unit did not send.
 	Missing(ctx context.Context) iter.Seq2[Stored, error]
 
-	// WithUniqueId returns the resources of a type that have a unique ID and are live
-	// or were closed by this scan.
-	WithUniqueId(ctx context.Context, resourceType, uniqueId string) ([]Stored, error)
+	// NewOrGone returns the resources of a type and a unique ID that this scan made
+	// new or gone: the live ones that have a Discovered or Created change of this
+	// scan, and the closed ones that have a Deleted change of this scan. The change is
+	// that of the resource itself, and not of another one with its ResourceId.
+	NewOrGone(ctx context.Context, resourceType, uniqueId string) ([]Stored, error)
 
 	// Logged returns the changes this scan has logged for a ResourceId. A Renamed or
 	// Moved change is one for the new ResourceId.
