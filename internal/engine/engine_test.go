@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/icearp/disco/internal/canon"
@@ -62,6 +63,35 @@ type scripted struct {
 
 	// asked is set to the unit that the caller asked for.
 	asked *plugin.Unit
+
+	// silence is how long the provider waits before each record and before the end
+	// of the stream. It is for a test in a synctest bubble, where the clock is fake.
+	silence time.Duration
+
+	// stalls makes the provider wait, after its records, until the caller cancels.
+	stalls bool
+
+	// deaf makes the provider sit out each silence whatever the caller does, and send
+	// its next record after it.
+	deaf bool
+}
+
+// silent waits for the script's silence. It reports whether the context ended
+// meanwhile.
+func (s scripted) silent(ctx context.Context) bool {
+	if s.silence == 0 {
+		return false
+	}
+	if s.deaf {
+		<-time.After(s.silence)
+		return false
+	}
+	select {
+	case <-time.After(s.silence):
+		return false
+	case <-ctx.Done():
+		return true
+	}
 }
 
 func (s scripted) Collect(ctx context.Context, unit plugin.Unit) iter.Seq2[plugin.Record, error] {
@@ -70,6 +100,9 @@ func (s scripted) Collect(ctx context.Context, unit plugin.Unit) iter.Seq2[plugi
 			*s.asked = unit
 		}
 		for taken, record := range s.records {
+			if s.silent(ctx) {
+				break
+			}
 			if !yield(record, nil) {
 				return
 			}
@@ -79,6 +112,10 @@ func (s scripted) Collect(ctx context.Context, unit plugin.Unit) iter.Seq2[plugi
 			if s.after != nil {
 				s.after(taken + 1)
 			}
+		}
+		s.silent(ctx)
+		if s.stalls {
+			<-ctx.Done()
 		}
 		switch {
 		case s.end != nil:
@@ -744,51 +781,38 @@ func TestACancelledUnitHasItsOutcomeRow(t *testing.T) {
 	}
 }
 
-// expiring is a context whose deadline passes when a test says so.
-type expiring struct {
-	context.Context
-
-	passed chan struct{}
-}
-
-func (e expiring) Done() <-chan struct{} { return e.passed }
-
-func (e expiring) Err() error {
-	select {
-	case <-e.passed:
-		return context.DeadlineExceeded
-	default:
-		return e.Context.Err()
-	}
-}
-
 // TestAUnitWhoseDeadlinePasses covers "Time-outs" under "Operations" in the design and
 // the row of a time-out in the table under "Unit outcomes": a unit whose context ends
 // by its deadline is recorded, Partial where records had arrived, and tried again. The
-// provider sends one more record before it sees the deadline, which the store then
-// does not stage.
+// provider sends one more record after the deadline, which the store then does not
+// stage. The clock is fake.
 func TestAUnitWhoseDeadlinePasses(t *testing.T) {
 	t.Parallel()
 
-	p := play(t)
-	p.scan()
-	ctx := expiring{Context: t.Context(), passed: make(chan struct{})}
-	script := scripted{records: []plugin.Record{thing("a", `{}`), thing("late", `{}`)}, claim: true, after: func(taken int) {
-		if taken == 1 {
-			close(ctx.passed)
-		}
-	}}
+	synctest.Test(t, func(t *testing.T) {
+		p := play(t)
+		p.scan()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		script := scripted{records: []plugin.Record{thing("a", `{}`), thing("late", `{}`)}, claim: true, after: func(taken int) {
+			if taken == 1 {
+				<-ctx.Done()
+				// The contexts made from ctx end on the goroutine of its timer.
+				synctest.Wait()
+			}
+		}}
 
-	ended, err := p.run(ctx, script)
-	if err != nil {
-		t.Fatalf("RunUnit gave the error %v", err)
-	}
-	if ended.Outcome != store.Partial || !ended.Again || !ended.Stored || !errors.Is(ended.Cause, context.DeadlineExceeded) {
-		t.Errorf("the unit ended as %+v, want Partial, again, stored, with the cause context.DeadlineExceeded", ended)
-	}
-	if stored := p.rows(); len(stored) != 1 || stored[0].Outcome != store.Partial || stored[0].RecordCount != 1 {
-		t.Errorf("the outcome rows are %+v, want one Partial row with one record", stored)
-	}
+		ended, err := p.run(ctx, script)
+		if err != nil {
+			t.Fatalf("RunUnit gave the error %v", err)
+		}
+		if ended.Outcome != store.Partial || !ended.Again || !ended.Stored || !errors.Is(ended.Cause, context.DeadlineExceeded) {
+			t.Errorf("the unit ended as %+v, want Partial, again, stored, with the cause context.DeadlineExceeded", ended)
+		}
+		if stored := p.rows(); len(stored) != 1 || stored[0].Outcome != store.Partial || stored[0].RecordCount != 1 {
+			t.Errorf("the outcome rows are %+v, want one Partial row with one record", stored)
+		}
+	})
 }
 
 // errDisk is a fault of a store, as a full disk gives.
@@ -935,6 +959,240 @@ func TestAFaultThatStopsTheScan(t *testing.T) {
 			}
 			if len(p.rows()) != 0 {
 				t.Errorf("the scan has %d outcome rows, want none", len(p.rows()))
+			}
+		})
+	}
+}
+
+// slow is a store whose units take a while to stage each record.
+type slow struct {
+	store.Store
+
+	each time.Duration
+}
+
+func (s slow) BeginUnit(ctx context.Context, unit store.Unit) (store.Staging, error) {
+	staging, err := s.Store.BeginUnit(ctx, unit)
+	return slowStaging{staging, s.each}, err
+}
+
+type slowStaging struct {
+	store.Staging
+
+	each time.Duration
+}
+
+func (s slowStaging) Stage(ctx context.Context, record store.Record) error {
+	<-time.After(s.each)
+	return s.Staging.Stage(ctx, record)
+}
+
+// TestAUnitThatOutlivesItsTimeOut covers "Time-outs" under "Operations" in the design
+// and the row of a time-out in the table under "Unit outcomes": a unit whose provider
+// stays silent for the time-out is cancelled, recorded as Failed, or Partial where
+// records had arrived, and tried again, also when its write could not start. The
+// clock of each case is fake.
+func TestAUnitThatOutlivesItsTimeOut(t *testing.T) {
+	t.Parallel()
+
+	const timeout = time.Minute
+	cases := []struct {
+		name    string
+		records []plugin.Record
+		busy    bool
+		outcome store.Outcome
+		rows    int
+	}{
+		{name: "BeforeARecord", outcome: store.Failed, rows: 1},
+		{name: "AfterARecord", records: []plugin.Record{thing("a", `{}`)}, outcome: store.Partial, rows: 1},
+		{name: "WithADatabaseThatStaysBusy", records: []plugin.Record{thing("a", `{}`)}, busy: true, outcome: store.Failed},
+	}
+	for _, one := range cases {
+		t.Run(one.name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				p := play(t)
+				p.scan()
+				into := p.store
+				if one.busy {
+					into = busy{p.store}
+				}
+				began := time.Now()
+
+				runner := engine.Runner{From: scripted{records: one.records, stalls: true}, Into: into, Now: p.now, UnitTimeout: timeout}
+				ended, err := runner.RunUnit(t.Context(), p.unit())
+				if err != nil {
+					t.Fatalf("RunUnit gave the error %v", err)
+				}
+				if ended.Outcome != one.outcome || !ended.Again || !errors.Is(ended.Cause, engine.ErrUnitTimedOut) {
+					t.Errorf("the unit ended as %+v, want %s, again, with the cause engine.ErrUnitTimedOut", ended, one.outcome)
+				}
+				if errors.Is(ended.Cause, context.Canceled) {
+					t.Errorf("the cause %v is context.Canceled too, want a time-out that no caller reads as a cancellation", ended.Cause)
+				}
+				if waited := time.Since(began); waited != timeout {
+					t.Errorf("the unit was cancelled after %s, want %s", waited, timeout)
+				}
+				stored := p.rows()
+				if len(stored) != one.rows || (one.rows == 1 && (stored[0].Outcome != one.outcome || stored[0].Error != engine.ErrUnitTimedOut.Error())) {
+					t.Errorf("the outcome rows are %+v, want %d with the outcome %s and the error %q", stored, one.rows, one.outcome, engine.ErrUnitTimedOut)
+				}
+			})
+		})
+	}
+}
+
+// TestTheTimeOutCountsOnlyTheProvidersSilence covers "Time-outs measure the plugin"
+// under "Transports" in the design and "The clock runs only while the core is ready
+// to read" under "Operations": the time that the core takes over a record does not
+// count, the silences of the provider add up over the unit, and a unit with no
+// time-out waits. The clock of each case is fake.
+func TestTheTimeOutCountsOnlyTheProvidersSilence(t *testing.T) {
+	t.Parallel()
+
+	const timeout = time.Minute
+	two := []plugin.Record{thing("a", `{}`), thing("b", `{}`)}
+	cases := []struct {
+		name string
+
+		// silence is how long the provider waits before each of its two records and
+		// before the claim, and staging how long the core takes over each record.
+		silence, staging time.Duration
+		timeout          time.Duration
+
+		outcome store.Outcome
+		records int
+	}{
+		{name: "TheCoreIsSlow", staging: 3 * timeout, timeout: timeout, outcome: store.Complete, records: 2},
+		{name: "ThreeSilencesWithinTheTimeOut", silence: timeout / 4, timeout: timeout, outcome: store.Complete, records: 2},
+		{name: "ThreeSilencesThatAddUpToMore", silence: 2 * timeout / 5, timeout: timeout, outcome: store.Partial, records: 2},
+		{name: "TwoSilencesThatAddUpToMore", silence: 3 * timeout / 5, timeout: timeout, outcome: store.Partial, records: 1},
+		{name: "NoTimeOut", silence: 100 * timeout, outcome: store.Complete, records: 2},
+		{name: "ATimeOutBelowZero", silence: timeout, timeout: -timeout, outcome: store.Complete, records: 2},
+	}
+	for _, one := range cases {
+		t.Run(one.name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				p := play(t)
+				p.scan()
+				runner := engine.Runner{
+					From: scripted{records: two, claim: true, silence: one.silence},
+					Into: slow{p.store, one.staging}, Now: p.now, UnitTimeout: one.timeout,
+				}
+				ended, err := runner.RunUnit(t.Context(), p.unit())
+				if err != nil {
+					t.Fatalf("RunUnit gave the error %v", err)
+				}
+				if ended.Outcome != one.outcome || errors.Is(ended.Cause, engine.ErrUnitTimedOut) != (one.outcome != store.Complete) {
+					t.Errorf("the unit ended as %+v, want %s, and a time-out only where it is not Complete", ended, one.outcome)
+				}
+				if stored := p.rows(); len(stored) != 1 || stored[0].RecordCount != one.records {
+					t.Errorf("the outcome rows are %+v, want one with %d records", stored, one.records)
+				}
+			})
+		})
+	}
+}
+
+// causing is a store whose units give up staging in one of the two ways of the SQLite
+// store: with the cause of the context's end, as when it waits for its writer, or with
+// the context's error, as Go's database/sql does. The SQLite store takes either at random
+// when its writer is free and the context has ended, because Go's select does.
+type causing struct {
+	store.Store
+
+	// with gives the error that the staging gives up with.
+	with func(context.Context) error
+}
+
+func (c causing) BeginUnit(ctx context.Context, unit store.Unit) (store.Staging, error) {
+	staging, err := c.Store.BeginUnit(ctx, unit)
+	return causingStaging{staging, c.with}, err
+}
+
+type causingStaging struct {
+	store.Staging
+
+	with func(context.Context) error
+}
+
+func (c causingStaging) Stage(ctx context.Context, record store.Record) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("give up the staging: %w", c.with(ctx))
+	}
+	return c.Staging.Stage(ctx, record)
+}
+
+// TestARecordThatComesAfterTheTimeOut covers "Time-outs" under "Operations" in the
+// design: when a provider sends a record after the engine has cancelled its unit, and
+// the store gives up the staging with the time-out as its reason, the unit ends as
+// timed out and the scan goes on. The clock is fake.
+func TestARecordThatComesAfterTheTimeOut(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		p := play(t)
+		p.scan()
+		runner := engine.Runner{
+			From: scripted{records: []plugin.Record{thing("late", `{}`)}, claim: true, silence: 2 * time.Minute, deaf: true},
+			Into: causing{p.store, context.Cause}, Now: p.now, UnitTimeout: time.Minute,
+		}
+		ended, err := runner.RunUnit(t.Context(), p.unit())
+		if err != nil {
+			t.Fatalf("RunUnit gave the error %v", err)
+		}
+		if ended.Outcome != store.Failed || !ended.Again || !errors.Is(ended.Cause, engine.ErrUnitTimedOut) {
+			t.Errorf("the unit ended as %+v, want Failed, again, with the cause engine.ErrUnitTimedOut", ended)
+		}
+		if _, found := p.current("late"); found {
+			t.Error("the record that came after the time-out is stored")
+		}
+	})
+}
+
+// TestACancellationWithACauseOfItsOwn covers "Cancellation" under "Operations" in the
+// design, whose first interrupt comes through a context that Go's signal.NotifyContext
+// cancels with a cause: when the store gives up the staging of a record, with that
+// cause or with the context's error, the unit is recorded as cancelled.
+func TestACancellationWithACauseOfItsOwn(t *testing.T) {
+	t.Parallel()
+
+	ways := []struct {
+		name string
+		with func(context.Context) error
+
+		// keeps says that the unit's cause holds the caller's own cause, which the
+		// store gave up with.
+		keeps bool
+	}{
+		{"TheStoreGivesUpWithTheCause", context.Cause, true},
+		{"TheStoreGivesUpWithTheContextsError", context.Context.Err, false},
+	}
+	for _, way := range ways {
+		t.Run(way.name, func(t *testing.T) {
+			t.Parallel()
+
+			p := play(t)
+			p.scan()
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			script := scripted{records: []plugin.Record{thing("a", `{}`), thing("late", `{}`)}, claim: true, after: func(int) { cancel(errBoom) }}
+
+			ended, err := engine.Runner{From: script, Into: causing{p.store, way.with}, Now: p.now}.RunUnit(ctx, p.unit())
+			if err != nil {
+				t.Fatalf("RunUnit gave the error %v", err)
+			}
+			if ended.Outcome != store.Partial || ended.Again || !errors.Is(ended.Cause, context.Canceled) {
+				t.Errorf("the unit ended as %+v, want Partial, not again, with the cause context.Canceled", ended)
+			}
+			if errors.Is(ended.Cause, errBoom) != way.keeps {
+				t.Errorf("the cause %v holds the caller's own cause: %t, want %t", ended.Cause, !way.keeps, way.keeps)
+			}
+			if stored := p.rows(); len(stored) != 1 || stored[0].Error != "Canceled" || stored[0].RecordCount != 1 {
+				t.Errorf("the outcome rows are %+v, want one with one record and the error Canceled", stored)
 			}
 		})
 	}
