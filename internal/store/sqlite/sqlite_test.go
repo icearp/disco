@@ -345,7 +345,7 @@ func TestSettings(t *testing.T) {
 		t.Fatalf("Examiner gave the error %v", err)
 	}
 	defer examiner.Close() //nolint:errcheck // the test only reads
-	for name, want := range map[string]string{"foreign_keys": "1", "busy_timeout": "30000"} {
+	for name, want := range map[string]string{"foreign_keys": "1", "busy_timeout": "100"} {
 		var got string
 		if failed := examiner.QueryRowContext(t.Context(), "SELECT * FROM pragma_"+name).Scan(&got); failed != nil || got != want {
 			t.Errorf("the connection that examines a file has the setting %s at %q (error %v), want %q", name, got, failed, want)

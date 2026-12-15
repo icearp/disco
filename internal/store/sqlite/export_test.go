@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// OpenWithBusyWait is Open with another wait than the store's own for a write that
-// finds the database busy, so that a test of that wait need not take as long.
+// OpenWithBusyWait is Open with another wait than the store's own for another process
+// that has the database locked, so that a test of that wait need not take as long.
 func OpenWithBusyWait(ctx context.Context, path string, wait time.Duration) (*Store, error) {
 	return openWith(ctx, path, wait)
 }

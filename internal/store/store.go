@@ -25,9 +25,10 @@ var (
 // ErrClosed is the error of a call on a store after Close.
 var ErrClosed = errors.New("the store is closed")
 
-// ErrBusy is the error of a write that could not begin, because another process wrote
-// to the database for as long as the store waits. Nothing of the write is stored.
-var ErrBusy = errors.New("another process kept writing to the database")
+// ErrBusy is the error of a write that could not begin, and of a database that could
+// not be opened, because another process kept the database locked for as long as the
+// store waits. Nothing of the write is stored.
+var ErrBusy = errors.New("another process kept the database locked")
 
 // The errors of a unit's staging.
 var (
@@ -115,7 +116,7 @@ type Staging interface {
 	// records and the inventory, carries out their steps and writes the unit's
 	// outcome. Only a unit that ends Complete has its missing resources read as gone.
 	// When Complete returns an error, nothing of the unit is stored. That error is
-	// ErrBusy when another process kept writing to the database. Either way the
+	// ErrBusy when another process kept the database locked. Either way the
 	// staging has ended.
 	Complete(ctx context.Context, end End, rules Rules) error
 
@@ -162,7 +163,7 @@ type UnitRun struct {
 // Store is the inventory.
 type Store interface {
 	// BeginScan records a new scan and returns its ScanId. It gives ErrBusy when
-	// another process kept writing to the database.
+	// another process kept the database locked.
 	BeginScan(ctx context.Context, started time.Time) (scanId int64, err error)
 
 	// BeginUnit opens the staging of one unit of a scan.

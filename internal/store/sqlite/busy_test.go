@@ -23,20 +23,35 @@ import (
 func writeLock(t *testing.T, path string) (release func()) {
 	t.Helper()
 
-	other, err := sql.Open("sqlite", "file:"+path+"?_journal_mode=WAL&_txlock=immediate")
+	return hold(t, "file:"+path+"?_journal_mode=WAL&_txlock=immediate", "")
+}
+
+// hold keeps a transaction open on a connection that the driver opens under a name,
+// and with it the lock that the transaction takes. Where a statement is given, the
+// transaction runs it first: a transaction that takes no lock as it begins takes one
+// with its first statement.
+func hold(t *testing.T, dataSource, statement string) (release func()) {
+	t.Helper()
+
+	other, err := sql.Open("sqlite", dataSource)
 	if err != nil {
 		t.Fatalf("open the file with the driver: %v", err)
 	}
 	// The lock must outlive the test's context, which ends before the cleanup runs.
 	holding, err := other.BeginTx(context.WithoutCancel(t.Context()), nil)
 	if err != nil {
-		t.Fatalf("take the write lock: %v", err)
+		t.Fatalf("take the lock: %v", err)
+	}
+	if statement != "" {
+		if _, err := holding.ExecContext(context.WithoutCancel(t.Context()), statement); err != nil {
+			t.Fatalf("take the lock with %s: %v", statement, err)
+		}
 	}
 	var once sync.Once
 	release = func() {
 		once.Do(func() {
 			if err := errors.Join(holding.Rollback(), other.Close()); err != nil {
-				t.Errorf("give the write lock up: %v", err)
+				t.Errorf("give the lock up: %v", err)
 			}
 		})
 	}
@@ -221,20 +236,69 @@ func TestOnlyABusyDatabaseIsWaitedFor(t *testing.T) {
 }
 
 // TestOpenBesideAWriter covers "A busy database" under "What the store leaves open"
-// in the design's section "Data model": Open of a file with no schema, while another
-// process holds the write lock, as a store does that is writing the schema. The schema
-// cannot be written, and Open gives store.ErrBusy once its wait has passed.
+// in the design's section "Data model": Open of a file with no schema that another
+// process keeps locked. Open gives store.ErrBusy once its wait has passed, whichever
+// of its steps the lock stops. In the write-ahead mode, as a store has the file while
+// it writes the schema, the write cannot begin. In SQLite's first journal mode the
+// store's write connection cannot open, also where the other process only reads. And
+// a file that is locked against readers cannot even be examined.
 func TestOpenBesideAWriter(t *testing.T) {
 	t.Parallel()
 
-	path := filepath.Join(t.TempDir(), "disco.db")
-	writeLock(t, path)
+	for name, other := range map[string]struct{ settings, statement string }{
+		"WriteAheadMode":   {settings: "?_journal_mode=WAL&_txlock=immediate"},
+		"FirstJournalMode": {settings: "?_txlock=immediate"},
+		"Reader":           {statement: "SELECT count(*) FROM sqlite_schema"},
+		"LockedForReaders": {settings: "?_txlock=exclusive"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	database, err := sqlite.OpenWithBusyWait(t.Context(), path, 300*time.Millisecond)
-	if !errors.Is(err, store.ErrBusy) {
-		t.Errorf("Open beside another writer gave the error %v, want store.ErrBusy", err)
-	}
-	if database != nil {
-		t.Errorf("Open gave a store with its error; closing it gave %v", database.Close())
+			const wait = 300 * time.Millisecond
+			path := filepath.Join(t.TempDir(), "disco.db")
+			hold(t, "file:"+path+other.settings, other.statement)
+
+			began := time.Now()
+			database, err := sqlite.OpenWithBusyWait(t.Context(), path, wait)
+			if !errors.Is(err, store.ErrBusy) {
+				t.Errorf("Open beside another writer gave the error %v, want store.ErrBusy", err)
+			}
+			if waited := time.Since(began); waited < wait || waited > 10*time.Second {
+				t.Errorf("Open gave up after %v, want soon after its wait of %v", waited, wait)
+			}
+			if database != nil {
+				t.Errorf("Open gave a store with its error; closing it gave %v", database.Close())
+			}
+		})
 	}
 }
+
+// TestALockedFileIsTriedAtIntervals covers "Stores that open one new file together"
+// under "What the store leaves open" in the design's section "Data model": while a
+// file stays locked, the store tries at intervals and does not spin. SQLite refuses
+// the opening of the write connection at once here, so only the store's own pause
+// spaces the tries. The test counts how often the store asks whether its caller has
+// given up, which it does at each try.
+//
+// Measured on December 15, 2026 for a wait of one second, under the race detector:
+// 69 questions with the pause, and 1,859 without it.
+func TestALockedFileIsTriedAtIntervals(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "disco.db")
+	hold(t, "file:"+path+"?_txlock=immediate", "")
+	caller := &asked{Context: t.Context()}
+
+	if _, err := sqlite.OpenWithBusyWait(caller, path, time.Second); !errors.Is(err, store.ErrBusy) {
+		t.Fatalf("Open of a locked file gave the error %v, want store.ErrBusy", err)
+	}
+	if asks := caller.asks.Load(); asks > mostAsks {
+		t.Errorf("the store asked its caller %d times in a second, want at most %d", asks, mostAsks)
+	} else {
+		t.Logf("the store asked its caller %d times in a second", asks)
+	}
+}
+
+// mostAsks is the most a store may ask its caller in a second of tries on a locked
+// file.
+const mostAsks = 200
