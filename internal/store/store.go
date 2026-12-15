@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/icearp/disco/internal/change"
@@ -38,6 +39,42 @@ var (
 	// ErrNoResourceId is the error of a record with an empty ResourceId.
 	ErrNoResourceId = errors.New("the record has no ResourceId")
 )
+
+// StaleAfter is how old the heartbeat of a scan lock may be. A lock with an older
+// heartbeat is taken over: the scan that held it is taken for dead. A store may keep
+// a heartbeat to the second, and then takes a lock over up to a second later.
+const StaleAfter = 5 * time.Minute
+
+// ErrNoLock is the error of a scan that does not hold the scan lock it needs. It took
+// none, it gave the lock up, or another scan took the lock over.
+var ErrNoLock = errors.New("the scan does not hold the scan lock")
+
+// ErrSuperseded is the error of a scan that asks for the scan lock of a Sub Account
+// that a later scan has written a unit of. The scan may not write it any more: what
+// it would store is older than what is there.
+var ErrSuperseded = errors.New("a later scan has written the Sub Account")
+
+// SubAccount names a Sub Account of one service provider.
+type SubAccount struct {
+	ServiceProviderName string
+	SubAccountId        string
+}
+
+// LockedError is the error of a Sub Account whose scan lock another scan holds.
+type LockedError struct {
+	SubAccount
+
+	// ScanId is the scan that holds the lock.
+	ScanId int64
+
+	// Heartbeat is when that scan last said that it runs.
+	Heartbeat time.Time
+}
+
+func (e *LockedError) Error() string {
+	return fmt.Sprintf("scan %d holds the Sub Account %s of %s, and was last heard of at %s",
+		e.ScanId, e.SubAccountId, e.ServiceProviderName, e.Heartbeat.Format(time.RFC3339))
+}
 
 // Outcome is how a scan unit ended.
 type Outcome string
@@ -116,8 +153,9 @@ type Staging interface {
 	// records and the inventory, carries out their steps and writes the unit's
 	// outcome. Only a unit that ends Complete has its missing resources read as gone.
 	// When Complete returns an error, nothing of the unit is stored. That error is
-	// ErrBusy when another process kept the database locked. Either way the
-	// staging has ended.
+	// ErrBusy when another process kept the database locked, and ErrNoLock when the
+	// unit's scan does not hold the scan lock of the unit's Sub Account. Either way
+	// the staging has ended.
 	Complete(ctx context.Context, end End, rules Rules) error
 
 	// Discard ends the staging and stores nothing of the unit.
@@ -165,6 +203,24 @@ type Store interface {
 	// BeginScan records a new scan and returns its ScanId. It gives ErrBusy when
 	// another process kept the database locked.
 	BeginScan(ctx context.Context, started time.Time) (scanId int64, err error)
+
+	// Lock takes the scan locks of a scan: one for each Sub Account that the scan will
+	// write. It takes all of them or none. Where another scan holds one of them, Lock
+	// gives a *LockedError, unless that scan's heartbeat is older than StaleAfter at
+	// now: such a scan loses every lock it holds. Where a later scan has written a
+	// unit of one of them, Lock gives ErrSuperseded. Every lock that the scan holds
+	// already gets now as its heartbeat, also when the call names no Sub Account.
+	// Lock gives ErrBusy when another process kept the database locked.
+	Lock(ctx context.Context, scanId int64, subAccounts []SubAccount, now time.Time) error
+
+	// Heartbeat says that a scan runs at now, for every lock it holds. It gives
+	// ErrNoLock when the scan holds none, and ErrBusy when another process kept the
+	// database locked.
+	Heartbeat(ctx context.Context, scanId int64, now time.Time) error
+
+	// Unlock gives up the locks that a scan holds. A scan that holds none gets no
+	// error. It gives ErrBusy when another process kept the database locked.
+	Unlock(ctx context.Context, scanId int64) error
 
 	// BeginUnit opens the staging of one unit of a scan.
 	BeginUnit(ctx context.Context, unit Unit) (Staging, error)

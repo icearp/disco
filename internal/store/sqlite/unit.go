@@ -117,6 +117,11 @@ func (g *staging) Complete(ctx context.Context, end store.End, rules store.Rules
 	}
 	g.ended = true
 	err := g.store.inWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		// Read inside the unit's transaction: a scan that takes the lock over does so
+		// before this transaction or after it.
+		if err := holdsLock(ctx, tx, g.unit); err != nil {
+			return err
+		}
 		inventory, err := newView(ctx, tx, g, end)
 		if err != nil {
 			return err

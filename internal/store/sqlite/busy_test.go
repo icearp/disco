@@ -64,6 +64,7 @@ func oneThing(t *testing.T, database store.Store, scanId int64) store.Staging {
 	t.Helper()
 
 	schema := change.Schema{Hash: "v1"}
+	lockFor(t, database, scanId, "Test", firstHour())
 	staging, err := database.BeginUnit(t.Context(), store.Unit{
 		ScanId: scanId, ServiceProviderName: "Test", CollectorId: "t.thing", ServiceName: "Test Service",
 		SubAccountId: "111122223333", ResourceTypes: []string{"T::Thing"}, Schema: schema, Started: firstHour(),
@@ -134,6 +135,42 @@ func TestABusyDatabase(t *testing.T) {
 	}
 	if runs, failed := database.UnitRuns(t.Context(), scanId); failed != nil || len(runs) != 1 {
 		t.Errorf("the unit after it left the outcome rows %v, and the error %v, want one row", runs, failed)
+	}
+}
+
+// TestScanLocksBesideAWriter covers "A busy database" under "What the store leaves
+// open" in the design's section "Data model": the three calls of the scan locks are
+// writes, and each fails with store.ErrBusy when another process kept the database
+// locked.
+func TestScanLocksBesideAWriter(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "disco.db")
+	database, err := sqlite.OpenWithBusyWait(t.Context(), path, 150*time.Millisecond)
+	if err != nil {
+		t.Fatalf("Open gave the error %v", err)
+	}
+	defer func() {
+		if failed := database.Close(); failed != nil {
+			t.Errorf("Close gave the error %v", failed)
+		}
+	}()
+	scanId, err := database.BeginScan(t.Context(), firstHour())
+	if err != nil {
+		t.Fatalf("BeginScan gave the error %v", err)
+	}
+	lockFor(t, database, scanId, "Test", firstHour())
+	held := []store.SubAccount{{ServiceProviderName: "Test", SubAccountId: "444455556666"}}
+
+	defer writeLock(t, path)()
+	if err = database.Lock(t.Context(), scanId, held, firstHour()); !errors.Is(err, store.ErrBusy) {
+		t.Errorf("Lock beside another writer gave the error %v, want store.ErrBusy", err)
+	}
+	if err = database.Heartbeat(t.Context(), scanId, firstHour()); !errors.Is(err, store.ErrBusy) {
+		t.Errorf("Heartbeat beside another writer gave the error %v, want store.ErrBusy", err)
+	}
+	if err = database.Unlock(t.Context(), scanId); !errors.Is(err, store.ErrBusy) {
+		t.Errorf("Unlock beside another writer gave the error %v, want store.ErrBusy", err)
 	}
 }
 

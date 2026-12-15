@@ -6,6 +6,15 @@ CREATE TABLE Scan (
   ScanStart TEXT NOT NULL
 ) STRICT;
 
+-- The Sub Accounts that a running scan holds. No other scan ends a unit of them.
+CREATE TABLE ScanLock (
+  ServiceProviderName TEXT NOT NULL,
+  SubAccountId        TEXT NOT NULL,
+  ScanId              INTEGER NOT NULL REFERENCES Scan,
+  Heartbeat           TEXT NOT NULL,      -- when the scan last said that it runs
+  PRIMARY KEY (ServiceProviderName, SubAccountId)
+) STRICT, WITHOUT ROWID;
+
 -- One row per unit and scan. A unit that is tried again keeps its row.
 CREATE TABLE ScanUnit (
   ScanUnitKey         INTEGER PRIMARY KEY,
@@ -25,6 +34,10 @@ CREATE TABLE ScanUnit (
 
 CREATE UNIQUE INDEX ScanUnit_Unit
   ON ScanUnit (ScanId, ServiceProviderName, CollectorId, SubAccountId, COALESCE(RegionId, ''));
+
+-- Finds a later scan that has written a Sub Account.
+CREATE INDEX ScanUnit_SubAccount
+  ON ScanUnit (ServiceProviderName, SubAccountId, ScanId);
 
 -- Finds the earlier complete runs of a unit.
 CREATE INDEX ScanUnit_Complete

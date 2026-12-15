@@ -123,6 +123,8 @@ type sentUnit struct {
 func (u sentUnit) play(t *testing.T, database store.Store, scanId int64, schema change.Schema, hour time.Time) {
 	t.Helper()
 
+	// The scan an hour earlier never gave its lock up, and its heartbeat is stale.
+	lockFor(t, database, scanId, u.provider, hour)
 	staging, err := database.BeginUnit(t.Context(), store.Unit{
 		ScanId: scanId, ServiceProviderName: u.provider, CollectorId: u.collector, ServiceName: u.service,
 		SubAccountId: "111122223333", RegionId: "us-east-1", ResourceTypes: []string{u.resourceType}, Schema: schema,
