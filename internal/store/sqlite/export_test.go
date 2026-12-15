@@ -64,3 +64,27 @@ func (s *Store) StagedRows(ctx context.Context) (int, error) {
 	}
 	return rows, nil
 }
+
+// StagedColumns returns the names of the columns of the table of staged records.
+func (s *Store) StagedColumns(ctx context.Context) ([]string, error) {
+	var columns []string
+	err := s.onWriter(ctx, func() error {
+		rows, err := s.writer.QueryContext(ctx, "SELECT name FROM pragma_table_xinfo('Staged', 'temp')")
+		if err != nil {
+			return err
+		}
+		defer rows.Close() //nolint:errcheck // rows.Err below has the error of the read
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				return err
+			}
+			columns = append(columns, name)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the columns of the staged records: %w", err)
+	}
+	return columns, nil
+}
