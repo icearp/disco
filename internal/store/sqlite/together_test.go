@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,7 +20,10 @@ import (
 // has ended. The code under test asks between its statements, so the step happens at
 // a chosen place in the middle of that code, without a hook in it. At some places the
 // question comes from a goroutine of database/sql or of the driver, and the step then
-// runs beside that code, and may end after it.
+// runs beside that code, and may end after it. Such a goroutine can also ask after
+// the code under test has returned, and retire is for that: the driver starts one for
+// each statement that asks Done, and nobody waits for it (interruptOnDone in
+// modernc.org/sqlite v1.64.0).
 type asked struct {
 	context.Context
 
@@ -28,6 +32,10 @@ type asked struct {
 
 	// asks counts the questions.
 	asks atomic.Int64
+
+	// stepping is held while the step runs, and guards retired.
+	stepping sync.Mutex
+	retired  bool
 }
 
 func (a *asked) Err() error {
@@ -42,9 +50,23 @@ func (a *asked) Done() <-chan struct{} {
 
 func (a *asked) count() {
 	a.asks.Add(1)
-	if a.left.Add(-1) == 0 {
+	if a.left.Add(-1) != 0 {
+		return
+	}
+	a.stepping.Lock()
+	defer a.stepping.Unlock()
+	if !a.retired {
 		a.step()
 	}
+}
+
+// retire waits for a step that is running, and keeps a later question from running
+// the step. A test calls it when the code under test has returned, so that no step
+// runs after the test has gone on or has ended.
+func (a *asked) retire() {
+	a.stepping.Lock()
+	defer a.stepping.Unlock()
+	a.retired = true
 }
 
 // writeAheadFile makes a database file with nothing in it that is in the write-ahead
@@ -127,6 +149,7 @@ func TestAStoreOpensWhileAnotherWritesTheSchema(t *testing.T) {
 				} else if err := first.Close(); err != nil {
 					t.Errorf("at place %d the first store's Close gave the error %v", place, err)
 				}
+				caller.retire()
 				if caller.left.Load() > 0 {
 					break
 				}
