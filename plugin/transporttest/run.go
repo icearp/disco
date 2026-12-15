@@ -852,14 +852,22 @@ func checkLeaveEarlyIgnored(t *testing.T, connect Connect) {
 	t.Helper()
 
 	returned := make(chan struct{})
+	checkOver := make(chan struct{})
 	opened := open(t, connect, collecting(func(_ context.Context, _ plugin.Unit, yield func(plugin.Record, error) bool) {
 		defer close(returned)
-		for i := range 1000 {
-			if !yield(resource(fmt.Sprintf("r-%04d", i)), nil) {
+		// The stream has no end of its own while the check runs: only a yield that
+		// refuses the record ends it.
+		for yield(resource("r"), nil) {
+			select {
+			case <-checkOver:
 				return
+			default:
 			}
 		}
 	}))
+	// This runs before the hang-up that open registered, so that a transport that
+	// failed the check can still stop its provider.
+	t.Cleanup(func() { close(checkOver) })
 
 	for _, err := range opened.Collect(t.Context(), plugin.Unit{CollectorId: "c"}) {
 		if err != nil {
@@ -973,18 +981,25 @@ func checkHangUp(t *testing.T, connect Connect) {
 	t.Helper()
 
 	firstRead := make(chan struct{})
+	checkOver := make(chan struct{})
 	var providerReturned atomic.Bool
 	served := collecting(func(ctx context.Context, _ plugin.Unit, yield func(plugin.Record, error) bool) {
 		defer providerReturned.Store(true)
 		if !yield(resource("r-1"), nil) {
 			return
 		}
-		<-ctx.Done()
-		yield(nil, ctx.Err())
+		select {
+		case <-ctx.Done():
+			yield(nil, ctx.Err())
+		case <-checkOver:
+		}
 	})
 	core, hangUp := connectOnce(t, connect, provider{
 		open: func(context.Context, map[string]string) (plugin.Session, error) { return served, nil },
 	})
+	// This runs before the hang-up that connectOnce registered, so that a transport that
+	// failed the check can still stop its provider.
+	t.Cleanup(func() { close(checkOver) })
 	opened, err := core.Open(t.Context(), nil)
 	if err != nil {
 		t.Fatalf("open the session: %v", err)
@@ -1017,9 +1032,16 @@ func checkHangUp(t *testing.T, connect Connect) {
 func checkHangUpWhileNotReading(t *testing.T, connect Connect) {
 	t.Helper()
 
+	// The check is over when this function returns, also when it failed: a transport
+	// that did not cancel the provider can then still stop it.
+	checkOver := make(chan struct{})
+	defer close(checkOver)
 	hangUpWhileNotReading(t, connect, func(ctx context.Context, _ plugin.Unit, yield func(plugin.Record, error) bool) {
 		if yield(resource("r-1"), nil) {
-			<-ctx.Done()
+			select {
+			case <-ctx.Done():
+			case <-checkOver:
+			}
 		}
 	})
 }
@@ -1110,11 +1132,13 @@ func checkCallsAfterHangUp(t *testing.T, connect Connect) {
 	if _, failure := opened.Regions(t.Context(), plugin.SubAccount{}); failure == nil {
 		t.Error("Regions after the hang-up gave no error")
 	}
-	if failure := opened.Close(); failure == nil {
-		t.Error("closing the session after the hang-up gave no error")
-	}
 	got, err := drain(opened.Collect(t.Context(), plugin.Unit{CollectorId: "c"}))
 	if err == nil || len(got) != 0 {
 		t.Errorf("a stream started after the hang-up gave %d records and the error %v, want no record and an error", len(got), err)
+	}
+	// The close comes last: a transport may fail a call on a session for the close
+	// alone, which would hide what the hang-up does to the calls above.
+	if failure := opened.Close(); failure == nil {
+		t.Error("closing the session after the hang-up gave no error")
 	}
 }

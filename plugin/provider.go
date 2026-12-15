@@ -129,6 +129,10 @@ type Session interface {
 	// Collect runs one scan unit and yields its records in order. The last record of a
 	// listing that was whole is a Complete. A stream that ends without one is not
 	// complete. An error ends the stream.
+	//
+	// The caller makes no other call on the provider or the session from inside its
+	// loop over the stream, and waits there for nothing that needs one: over a wire
+	// with one pipe, the answer can wait behind the stream's own next record for ever.
 	Collect(ctx context.Context, u Unit) iter.Seq2[Record, error]
 
 	// Close ends the session.
