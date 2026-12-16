@@ -1880,7 +1880,12 @@ Global flags: `--db PATH`, `--output table|json|jsonl|csv`, `--csv-raw`, `--no-c
 - **`--fail-on` names unit outcomes.** It also accepts the outcome `NotRun` as a name, as part 6 of Provider plugin code structure says.
 - **Long scans resume.** Unit outcomes are stored as they finish, so `scan resume` reruns only the units that did not complete.
 - **Permissions are inspectable.** `service-provider policy` prints the read-only permission set computed from the collectors. `doctor` probes it before a long scan.
-- **cobra 1.9 or later** carries the command tree, shell completions and generated reference docs. It is used with its default help, so that the linker can still drop unused code from the core. Binary size has the reason.
+- **cobra 1.9 or later** carries the command tree, shell completions and generated reference docs. It completes in bash, zsh, fish and PowerShell with values found at run time, such as provider keys and scan IDs, and its own module writes Markdown and man reference pages. Measured on December 16, 2026, in a stripped binary that also links SQLite and Bubble Tea, cobra v1.10.2 with pflag v1.1.0 adds 462,848 bytes (`docs/research/cli-library.md`). Its reference-page generator, `cobra/doc`, adds 356,352 bytes more when linked. Inferred, not tested: the pages can be made by a separate program, so the core need not link it. The others weighed were the standard `flag` package, google/subcommands, ff, fang, and the parsers on [awesome-go's list](https://awesome-go.com/standard-cli/) with at least 1,000 GitHub stars and a commit in the year before that date.
+  - The standard `flag` package (53,248 bytes), pflag, go-arg and go-flags are smaller, but complete in no shell or in bash alone, so completions would be written by hand.
+  - urfave/cli v3 also completes in four shells, and reads environment variables itself. It adds 1,232,896 bytes, keeps the linker's pruning only in a build with the tag `urfave_cli_no_template`, and writes reference docs only through a second module.
+  - kong and kingpin switch pruning off and add 2.5 and 2.9 MB. ff v4 refuses a flag after `<key>`. google/subcommands is archived. fang v1.0.1, which wraps cobra for styled help, adds 962,560 bytes. Not measured: fang v2.
+  - cobra reads no environment variable for a flag, so the core's own code gives each global flag its `DISCO_` variable. cobra itself reads two names from the root command's name, `DISCO_ACTIVE_HELP` and `DISCO_COMPLETION_DESCRIPTIONS`, so no flag may take either.
+  - cobra is used with its default help, so that the linker can still drop unused code from the core. Binary size has the reason.
 
 ## TUI
 
@@ -2485,6 +2490,7 @@ Every link the body cites, by topic. The last group holds links that fit no topi
 - [TinyGo: packages supported](https://tinygo.org/lang-support/stdlib)
 - [whydeadcode](https://github.com/aarzilli/whydeadcode)
 - [cobra pull request 1956](https://github.com/spf13/cobra/pull/1956)
+- [awesome-go: Standard CLI](https://awesome-go.com/standard-cli/) (read December 16, 2026)
 - [grpc-go pull request 6954](https://github.com/grpc/grpc-go/pull/6954)
 - [grpc-go v1.80.0: default receive limit](https://github.com/grpc/grpc-go/blob/v1.80.0/server.go)
 - [protobuf-go v1.36.11: Struct stores numbers as doubles](https://github.com/protocolbuffers/protobuf-go/blob/v1.36.11/types/known/structpb/struct.pb.go)
