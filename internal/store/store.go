@@ -96,8 +96,13 @@ type NewScan struct {
 	// PluginVersion is the version of the provider's plugin.
 	PluginVersion string
 
-	// Options is what the scan was asked to include, as its command wrote it. The
-	// store keeps the text and does not read it.
+	// PluginSHA256 is the SHA-256 of the plugin's executable, in hexadecimal, as the
+	// one who starts the plugin gave it. It tells one build of the plugin from another.
+	PluginSHA256 string
+
+	// Options is what the caller keeps of the scan's plan: what the scan was asked to
+	// include and what it found to scan, as the caller wrote it. The store keeps the
+	// text and does not read it.
 	Options string
 
 	// Started is when the scan began.
@@ -300,8 +305,9 @@ type Store interface {
 	// scan that says it runs and whose heartbeat is older than StaleAfter at now.
 	// ResumeScan gives ErrScanRuns for a scan that runs after that, ErrNoScan for
 	// one the store does not hold, and ErrBusy when another process kept the database
-	// locked.
-	ResumeScan(ctx context.Context, scanId int64, now time.Time) error
+	// locked. It returns the scan's row as it was just before the resume, after the
+	// marking: no other process can change it in between.
+	ResumeScan(ctx context.Context, scanId int64, now time.Time) (Scan, error)
 
 	// EndScan records that a scan ended at now, as ScanEnded or as ScanInterrupted,
 	// whatever its row said before. It gives ErrScanState for any other state, and

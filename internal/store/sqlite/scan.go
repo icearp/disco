@@ -13,15 +13,16 @@ import (
 // BeginScan records a new scan, which runs, and returns its ScanId.
 func (s *Store) BeginScan(ctx context.Context, scan store.NewScan) (int64, error) {
 	const record = `
-INSERT INTO Scan (ServiceProviderName, PrincipalId, PluginVersion, Options, State, ScanStart, Heartbeat)
-VALUES (?1, ?2, ?3, ?4, 'Running', ?5, ?5)`
+INSERT INTO Scan (ServiceProviderName, PrincipalId, PluginVersion, PluginSHA256, Options, State, ScanStart, Heartbeat)
+VALUES (?1, ?2, ?3, ?4, ?5, 'Running', ?6, ?6)`
 	var scanId int64
 	err := s.inWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if err := markDead(ctx, tx, scan.Started); err != nil {
 			return err
 		}
 		inserted, err := tx.ExecContext(ctx, record,
-			scan.ServiceProviderName, scan.PrincipalId, scan.PluginVersion, scan.Options, timeText(scan.Started))
+			scan.ServiceProviderName, scan.PrincipalId, scan.PluginVersion, scan.PluginSHA256, scan.Options,
+			timeText(scan.Started))
 		if err != nil {
 			return fmt.Errorf("record the scan: %w", err)
 		}
@@ -49,16 +50,27 @@ func markDead(ctx context.Context, tx *sql.Tx, now time.Time) error {
 
 // ReadScan returns a scan's row.
 func (s *Store) ReadScan(ctx context.Context, scanId int64) (store.Scan, bool, error) {
-	const find = `
-SELECT ServiceProviderName, PrincipalId, PluginVersion, Options, State, ScanStart, Heartbeat, COALESCE(ScanEnd, '')
-FROM Scan WHERE ScanId = ?`
 	if err := s.open(); err != nil {
 		return store.Scan{}, false, err
 	}
+	return readScan(ctx, s.read, scanId)
+}
+
+// rowReader is a pool or a transaction.
+type rowReader interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// readScan returns a scan's row, and whether the store holds it.
+func readScan(ctx context.Context, from rowReader, scanId int64) (store.Scan, bool, error) {
+	const find = `
+SELECT ServiceProviderName, PrincipalId, PluginVersion, PluginSHA256, Options, State, ScanStart, Heartbeat,
+  COALESCE(ScanEnd, '')
+FROM Scan WHERE ScanId = ?`
 	scan := store.Scan{ScanId: scanId}
 	var started, heartbeat, ended string
-	err := s.read.QueryRowContext(ctx, find, scanId).Scan(&scan.ServiceProviderName, &scan.PrincipalId,
-		&scan.PluginVersion, &scan.Options, &scan.State, &started, &heartbeat, &ended)
+	err := from.QueryRowContext(ctx, find, scanId).Scan(&scan.ServiceProviderName, &scan.PrincipalId,
+		&scan.PluginVersion, &scan.PluginSHA256, &scan.Options, &scan.State, &started, &heartbeat, &ended)
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.Scan{}, false, nil
 	}
@@ -77,20 +89,23 @@ FROM Scan WHERE ScanId = ?`
 	return scan, true, nil
 }
 
-// ResumeScan has a scan that does not run, run again from now.
-func (s *Store) ResumeScan(ctx context.Context, scanId int64, now time.Time) error {
+// ResumeScan has a scan that does not run, run again from now, and returns its row as
+// it was before.
+func (s *Store) ResumeScan(ctx context.Context, scanId int64, now time.Time) (store.Scan, error) {
+	var before store.Scan
 	err := s.inWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if err := markDead(ctx, tx, now); err != nil {
 			return err
 		}
-		var state store.ScanState
-		err := tx.QueryRowContext(ctx, "SELECT State FROM Scan WHERE ScanId = ?", scanId).Scan(&state)
+		var found bool
+		var err error
+		before, found, err = readScan(ctx, tx, scanId)
 		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			return store.ErrNoScan
 		case err != nil:
-			return fmt.Errorf("read its state: %w", err)
-		case state == store.ScanRunning:
+			return err
+		case !found:
+			return store.ErrNoScan
+		case before.State == store.ScanRunning:
 			return store.ErrScanRuns
 		}
 		// The scan runs from now, and the locks it still holds are heard of with it:
@@ -99,9 +114,9 @@ func (s *Store) ResumeScan(ctx context.Context, scanId int64, now time.Time) err
 		return err
 	})
 	if err != nil {
-		return fmt.Errorf("resume scan %d: %w", scanId, err)
+		return store.Scan{}, fmt.Errorf("resume scan %d: %w", scanId, err)
 	}
-	return nil
+	return before, nil
 }
 
 // EndScan records that a scan ended at now.

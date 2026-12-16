@@ -6,7 +6,8 @@ CREATE TABLE Scan (
   ServiceProviderName TEXT NOT NULL,
   PrincipalId         TEXT NOT NULL,      -- the identity the scan runs under
   PluginVersion       TEXT NOT NULL,
-  Options             TEXT NOT NULL,      -- what the scan includes, as its command wrote it
+  PluginSHA256        TEXT NOT NULL,      -- of the plugin's executable, as its caller gave it
+  Options             TEXT NOT NULL,      -- the scan's plan, as its caller wrote it
   State               TEXT NOT NULL,      -- Running, Ended or Interrupted
   ScanStart           TEXT NOT NULL,
   Heartbeat           TEXT NOT NULL,      -- when the scan last said that it runs

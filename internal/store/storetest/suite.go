@@ -653,7 +653,7 @@ func afterClose(t *testing.T, p *played) {
 	if _, _, err := p.store.ReadScan(t.Context(), scanId); !errors.Is(err, store.ErrClosed) {
 		t.Errorf("ReadScan gave %v, want store.ErrClosed", err)
 	}
-	if err := p.store.ResumeScan(t.Context(), scanId, p.clock.next()); !errors.Is(err, store.ErrClosed) {
+	if _, err := p.store.ResumeScan(t.Context(), scanId, p.clock.next()); !errors.Is(err, store.ErrClosed) {
 		t.Errorf("ResumeScan gave %v, want store.ErrClosed", err)
 	}
 	if err := p.store.EndScan(t.Context(), scanId, store.ScanEnded, p.clock.next()); !errors.Is(err, store.ErrClosed) {
