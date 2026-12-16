@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/icearp/disco/internal/change"
@@ -143,6 +144,17 @@ type LockedError struct {
 func (e *LockedError) Error() string {
 	return fmt.Sprintf("scan %d holds the Sub Account %s of %s, and was last heard of at %s",
 		e.ScanId, e.SubAccountId, e.ServiceProviderName, e.Heartbeat.Format(time.RFC3339))
+}
+
+// DamagedError is the error of a store whose check found damage in what it holds.
+type DamagedError struct {
+	// Findings holds what the check found, some of it in the backend's own words. They
+	// can name tables, indexes and pages, so they are text for a log.
+	Findings []string
+}
+
+func (e *DamagedError) Error() string {
+	return "the database is damaged: " + strings.Join(e.Findings, "; ")
 }
 
 // Outcome is how a scan unit ended.
@@ -329,6 +341,11 @@ type Store interface {
 	// Current returns the resource that exists under a ResourceId, with its current
 	// version.
 	Current(ctx context.Context, serviceProviderName, resourceId string) (record Record, found bool, err error)
+
+	// Check looks for damage in what the store holds. It gives a *DamagedError that
+	// holds what it found. A check that could not run gives the error of that, which
+	// is no *DamagedError.
+	Check(ctx context.Context) error
 
 	// Close releases the store. A call on the store after it gives ErrClosed.
 	Close() error
