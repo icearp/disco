@@ -32,11 +32,11 @@ CREATE TABLE ScanUnit (
   RegionId            TEXT,               -- null for a collector that is not regional
   Outcome             TEXT NOT NULL,      -- Complete | Partial | Denied | NotEnabled | Unsupported | Failed | NotRun
   Attempts            INTEGER NOT NULL,
-  RecordCount         INTEGER NOT NULL,   -- of the last attempt
-  UnreadCount         INTEGER NOT NULL,   -- the unread calls of the last attempt's records
+  RecordCount         INTEGER NOT NULL,   -- of the attempt that gave the outcome
+  UnreadCount         INTEGER NOT NULL,   -- the unread calls of that attempt's records
   Error               TEXT,
   UnitStart           TEXT NOT NULL,      -- of the first attempt
-  UnitEnd             TEXT NOT NULL       -- of the last attempt
+  UnitEnd             TEXT NOT NULL       -- of the attempt that gave the outcome
 ) STRICT;
 
 CREATE UNIQUE INDEX ScanUnit_Unit

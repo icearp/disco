@@ -362,8 +362,15 @@ VALUES (?, ?, ?, ?, 'Resource', ?, ?, NULLIF(?, ''), ?)`
 // finish writes the unit's outcome and removes its staged records. A unit that is
 // tried again keeps the start of its first try: a change period starts there, and a
 // later start would be after the sighting of a resource that only an earlier try saw.
+//
+// A unit that was Complete in the scan and ends otherwise in a later try keeps the row
+// of its complete run, with one attempt more. That run's records and deletions are
+// stored, and a later scan looks for it by the outcome.
 func (v *view) finish(ctx context.Context) error {
 	unit := v.staging.unit
+	// kept is true of a row that holds a complete run when the attempt that ends is
+	// not one. SQLite reads every right-hand side of SET from the row as it was.
+	const kept = `ScanUnit.Outcome = 'Complete' AND excluded.Outcome <> 'Complete'`
 	const outcome = `
 INSERT INTO ScanUnit (
   ServiceProviderName, CollectorId, SubAccountId, RegionId, ScanId, Outcome, Attempts, RecordCount, UnreadCount, Error,
@@ -372,8 +379,12 @@ VALUES (?1, ?2, ?3, NULLIF(?4, ''), ?5, ?6, 1, ?7,
   (SELECT COALESCE(SUM(json_array_length(s.Unread)), 0) FROM temp.Staged s WHERE s.UnitKey = ?11),
   NULLIF(?8, ''), ?9, ?10)
 ON CONFLICT (ScanId, ServiceProviderName, CollectorId, SubAccountId, COALESCE(RegionId, '')) DO UPDATE SET
-  Outcome = excluded.Outcome, Attempts = Attempts + 1, RecordCount = excluded.RecordCount,
-  UnreadCount = excluded.UnreadCount, Error = excluded.Error, UnitEnd = excluded.UnitEnd`
+  Attempts = Attempts + 1,
+  Outcome = iif(` + kept + `, Outcome, excluded.Outcome),
+  RecordCount = iif(` + kept + `, RecordCount, excluded.RecordCount),
+  UnreadCount = iif(` + kept + `, UnreadCount, excluded.UnreadCount),
+  Error = iif(` + kept + `, Error, excluded.Error),
+  UnitEnd = iif(` + kept + `, UnitEnd, excluded.UnitEnd)`
 	changed, err := v.exec(ctx, outcome, append(v.identity(), unit.ScanId, string(v.ending.Outcome), v.staging.staged,
 		v.ending.Error, timeText(unit.Started), timeText(v.ending.Ended), v.staging.key)...)
 	if err = one(changed, err, "write the outcome of the unit of", unit.CollectorId); err != nil {

@@ -249,20 +249,25 @@ type UnitRun struct {
 	CollectorId         string
 	SubAccountId        string
 	RegionId            string
-	Outcome             Outcome
+
+	// Outcome is that of the unit's last attempt in the scan, unless an earlier
+	// attempt was Complete. A unit that was Complete in the scan stays so: a later
+	// attempt that ends otherwise counts as an attempt and changes nothing else of
+	// the row.
+	Outcome Outcome
 
 	// Attempts counts the times the unit ended in the scan.
 	Attempts int
 
-	// RecordCount counts the records staged in the unit's last attempt.
+	// RecordCount counts the records staged in the attempt that gave the outcome.
 	RecordCount int
 
 	// UnreadCount adds up the unread calls of that attempt's records.
 	UnreadCount int
 	Error       string
 
-	// Started is when the unit's first try in the scan began, and Ended is when its
-	// last try ended.
+	// Started is when the unit's first try in the scan began, and Ended is when the
+	// attempt that gave the outcome ended.
 	Started time.Time
 	Ended   time.Time
 }
