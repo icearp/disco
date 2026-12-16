@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -133,7 +134,9 @@ type played struct {
 	t      *testing.T
 	store  store.Store
 	scanId int64
-	ticks  int
+
+	// ticks counts the calls of now. The units of a scan call it at once.
+	ticks atomic.Int64
 
 	// collector is the catalog entry of the units that run: things, unless a test
 	// changes it.
@@ -157,8 +160,7 @@ func play(t *testing.T) *played {
 
 // now gives a later minute at each call.
 func (p *played) now() time.Time {
-	p.ticks++
-	return time.Date(2026, time.December, 15, 12, p.ticks, 0, 0, time.UTC)
+	return time.Date(2026, time.December, 15, 12, int(p.ticks.Add(1)), 0, 0, time.UTC)
 }
 
 // scan begins a scan that holds the lock of the tests' Sub Account. The scan before
@@ -259,7 +261,7 @@ func TestACompleteUnitIsStored(t *testing.T) {
 	}
 
 	ended, err := engine.Runner{From: session, Into: p.store, Now: p.now}.RunUnit(t.Context(), unit)
-	if want := (engine.Ended{Outcome: store.Complete, Stored: true}); err != nil || ended != want {
+	if want := (engine.Ended{Outcome: store.Complete, Records: fakeprovider.ThingCount, Stored: true}); err != nil || ended != want {
 		t.Fatalf("RunUnit gave %+v and the error %v, want %+v", ended, err, want)
 	}
 	wire := plugin.Unit{CollectorId: fakeprovider.Things, SubAccountId: fakeprovider.SubAccountId, RegionId: fakeprovider.RegionId}
