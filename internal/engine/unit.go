@@ -37,8 +37,12 @@ type Runner struct {
 	// Into is the inventory.
 	Into store.Store
 
-	// Now gives the time at which a unit's run starts and ends.
+	// Now gives the time at which a unit's run starts and ends. A scan calls it from
+	// several goroutines at once.
 	Now func() time.Time
+
+	// Concurrency is how many units of a scan run at once. Less than one is one.
+	Concurrency int
 
 	// UnitTimeout is how long a unit may keep its read loop waiting for records,
 	// counted over the whole unit. The time that the loop takes to stage a record of
@@ -46,7 +50,8 @@ type Runner struct {
 	//
 	// The time that the engine takes over a record of another unit is not taken out:
 	// where units share one pipe, the records of one wait in the pipe while another is
-	// staged, and its clock runs.
+	// staged, and its clock runs. So Run refuses a UnitTimeout with a Concurrency
+	// above one.
 	UnitTimeout time.Duration
 }
 
@@ -86,6 +91,10 @@ type Ended struct {
 	// Again says that the table has the unit tried once more at the end of the scan.
 	Again bool
 
+	// Records counts the records of the unit that the engine staged, whether or not
+	// they are stored.
+	Records int
+
 	// Stored says that the unit's records and its outcome row are in the store. It is
 	// false for a unit whose write could not start because another process kept the
 	// database locked, which is [store.ErrBusy]: nothing of that unit is stored, its
@@ -117,9 +126,35 @@ type stream struct {
 // cancelled has its outcome row. A unit whose waits for records add up to the runner's
 // UnitTimeout is cancelled, and its cause is [ErrUnitTimedOut] or wraps it.
 func (r Runner) RunUnit(ctx context.Context, unit Unit) (Ended, error) {
-	schema, err := schemaOf(unit.Collector)
+	return r.runUnit(ctx, unit, false)
+}
+
+// runUnit runs one unit as RunUnit does. A unit that is capped cannot be complete: a
+// unit it runs after was not, so a complete claim of its own is not taken, and nothing
+// of it is read as deleted. It ends as a unit with no claim does, with the cause
+// ErrParentNotComplete.
+func (r Runner) runUnit(ctx context.Context, unit Unit, capped bool) (Ended, error) {
+	staging, stored, err := r.begin(ctx, unit)
 	if err != nil {
 		return Ended{}, err
+	}
+	got, err := r.read(ctx, staging, unit, stored)
+	if err != nil {
+		return Ended{}, errors.Join(err, staging.Discard(context.WithoutCancel(ctx)))
+	}
+	ended := classify(got)
+	if capped && ended.Outcome == store.Complete {
+		ended = Ended{Outcome: store.Failed, Cause: ErrParentNotComplete, Again: true}
+	}
+	ended.Records = got.arrived
+	return r.end(ctx, staging, unit, ended, reason(ended.Cause))
+}
+
+// begin begins a unit in the store.
+func (r Runner) begin(ctx context.Context, unit Unit) (store.Staging, store.Unit, error) {
+	schema, err := schemaOf(unit.Collector)
+	if err != nil {
+		return nil, store.Unit{}, err
 	}
 	stored := store.Unit{
 		ScanId: unit.ScanId, ServiceProviderName: unit.ServiceProviderName,
@@ -130,16 +165,17 @@ func (r Runner) RunUnit(ctx context.Context, unit Unit) (Ended, error) {
 	}
 	staging, err := r.Into.BeginUnit(ctx, stored)
 	if err != nil {
-		return Ended{}, fmt.Errorf("begin the unit of %s: %w", stored.CollectorId, err)
+		return nil, store.Unit{}, fmt.Errorf("begin the unit of %s: %w", stored.CollectorId, err)
 	}
-	got, err := r.read(ctx, staging, unit, stored)
-	if err != nil {
-		return Ended{}, errors.Join(err, staging.Discard(context.WithoutCancel(ctx)))
-	}
+	return staging, stored, nil
+}
 
-	ended := classify(got)
-	end := store.End{Outcome: ended.Outcome, Ended: r.Now(), Error: reason(ended.Cause)}
-	err = staging.Complete(context.WithoutCancel(ctx), end, change.Apply)
+// end ends a unit in the store with its outcome and the error text of its outcome
+// row. It ends the unit also when ctx has ended. A unit whose write could not start
+// is reported as whenBusy has it.
+func (r Runner) end(ctx context.Context, staging store.Staging, unit Unit, ended Ended, text string) (Ended, error) {
+	end := store.End{Outcome: ended.Outcome, Ended: r.Now(), Error: text}
+	err := staging.Complete(context.WithoutCancel(ctx), end, change.Apply)
 	switch {
 	case err == nil:
 		ended.Stored = true
@@ -147,7 +183,7 @@ func (r Runner) RunUnit(ctx context.Context, unit Unit) (Ended, error) {
 	case errors.Is(err, store.ErrBusy):
 		return whenBusy(ended, err), nil
 	}
-	return Ended{}, fmt.Errorf("end the unit of %s: %w", stored.CollectorId, err)
+	return Ended{}, fmt.Errorf("end the unit of %s: %w", unit.Collector.CollectorId, err)
 }
 
 // read reads the unit's stream to its end and stages its records. The error it returns
@@ -301,7 +337,7 @@ func refusedByTheCore(err error) bool {
 // cancellation by the caller.
 func whenBusy(read Ended, busy error) Ended {
 	stops := errors.Is(read.Cause, plugin.ErrCredentialsExpired) || errors.Is(read.Cause, context.Canceled)
-	return Ended{Outcome: store.Failed, Cause: errors.Join(read.Cause, busy), Again: !stops}
+	return Ended{Outcome: store.Failed, Cause: errors.Join(read.Cause, busy), Again: !stops, Records: read.Records}
 }
 
 // reason is the text of what ended a unit, for its outcome row: the contract's code of
@@ -309,7 +345,7 @@ func whenBusy(read Ended, busy error) Ended {
 // that could not be stored quotes parts of the record, so it is left out.
 func reason(cause error) string {
 	own := []error{
-		ErrUnitTimedOut, ErrNoClaim, plugin.ErrRecordCount, canon.ErrNotStorable, store.ErrNoResourceId, ErrOtherSubAccount, ErrNotStoredYet,
+		ErrUnitTimedOut, ErrNoClaim, ErrParentNotComplete, plugin.ErrRecordCount, canon.ErrNotStorable, store.ErrNoResourceId, ErrOtherSubAccount, ErrNotStoredYet,
 	}
 	for _, sentinel := range own {
 		if errors.Is(cause, sentinel) {
