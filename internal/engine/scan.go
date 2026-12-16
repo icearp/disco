@@ -26,12 +26,6 @@ var ErrParentNotComplete = errors.New("a unit that the unit runs after was not c
 // scope, or some of them wait for each other.
 var ErrBadPlan = errors.New("the units cannot be run in an order")
 
-// ErrTimeoutAtOnce is the error of a scan that is asked to run more than one unit at
-// once with a unit time-out. The engine refuses it: where units share one pipe, the
-// time-out's clock would run while the core is not ready to read, and a unit could
-// time out while its plugin answers.
-var ErrTimeoutAtOnce = errors.New("the unit time-out is not built for units that run at once")
-
 // Result is what became of one unit of a scan.
 type Result struct {
 	// Unit is the unit.
@@ -51,8 +45,7 @@ type Result struct {
 
 // Run runs the units of one scan, as [Plan] gives them, and returns what became of
 // each, in the order of units. The caller holds the scan lock of each unit's Sub
-// Account. Run gives [ErrBadPlan], and runs nothing, for units it cannot order, and
-// [ErrTimeoutAtOnce] for a Concurrency above one with a UnitTimeout.
+// Account. Run gives [ErrBadPlan], and runs nothing, for units it cannot order.
 //
 // A unit starts when the units it waits for have ended, and at most Concurrency units
 // run at once. A unit is not started, and ends [store.NotRun], when none of the units
@@ -74,12 +67,10 @@ type Result struct {
 // credentials that come after the stop are not in Run's error. A fault that comes
 // after the stop is, behind the reason, so that no fault is lost.
 func (r Runner) Run(ctx context.Context, units []Unit) ([]Result, error) {
+	r.clocks = newClocks()
 	s := &scan{runner: r, results: make([]Result, len(units))}
 	for index, unit := range units {
 		s.results[index].Unit = unit
-	}
-	if r.Concurrency > 1 && r.UnitTimeout > 0 {
-		return s.results, ErrTimeoutAtOnce
 	}
 	if err := s.link(); err != nil {
 		return s.results, err
