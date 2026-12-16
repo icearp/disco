@@ -2,8 +2,15 @@
 -- has the tables. A table of the design that nothing writes yet is not here.
 
 CREATE TABLE Scan (
-  ScanId    INTEGER PRIMARY KEY,
-  ScanStart TEXT NOT NULL
+  ScanId              INTEGER PRIMARY KEY,
+  ServiceProviderName TEXT NOT NULL,
+  PrincipalId         TEXT NOT NULL,      -- the identity the scan runs under
+  PluginVersion       TEXT NOT NULL,
+  Options             TEXT NOT NULL,      -- what the scan includes, as its command wrote it
+  State               TEXT NOT NULL,      -- Running, Ended or Interrupted
+  ScanStart           TEXT NOT NULL,
+  Heartbeat           TEXT NOT NULL,      -- when the scan last said that it runs
+  ScanEnd             TEXT                -- null while the scan runs
 ) STRICT;
 
 -- The Sub Accounts that a running scan holds. No other scan ends a unit of them.

@@ -170,7 +170,7 @@ func (p *played) begin() int64 {
 	if err := p.store.Unlock(p.t.Context(), p.scanId); err != nil {
 		p.t.Fatalf("Unlock gave the error %v", err)
 	}
-	scanId, err := p.store.BeginScan(p.t.Context(), p.now())
+	scanId, err := p.store.BeginScan(p.t.Context(), store.NewScan{Started: p.now()})
 	if err != nil {
 		p.t.Fatalf("BeginScan gave the error %v", err)
 	}
@@ -245,7 +245,7 @@ func TestACompleteUnitIsStored(t *testing.T) {
 	t.Parallel()
 
 	p := play(t)
-	scanId, err := p.store.BeginScan(t.Context(), p.now())
+	scanId, err := p.store.BeginScan(t.Context(), store.NewScan{Started: p.now()})
 	if err != nil {
 		t.Fatalf("BeginScan gave the error %v", err)
 	}

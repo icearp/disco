@@ -37,7 +37,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 
 		changetest.RunGenerated(t, &ledger{store: newStore(t)})
 	})
-	for name, test := range map[string]func(*testing.T, *played){
+	unitTests := map[string]func(*testing.T, *played){
 		"ChangePeriods":               changePeriods,
 		"ChangePeriodOfAMove":         changePeriodOfAMove,
 		"AUnitIsAllThereOrAbsent":     allOrNothing,
@@ -66,19 +66,15 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"AStagingThatHasEnded":        endedStaging,
 		"ARecordWithNoResourceId":     noResourceId,
 		"ProvidersAreApart":           providersAreApart,
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			test(t, &played{t: t, store: newStore(t)})
-		})
 	}
-	for name, test := range lockTests() {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+	for _, tests := range []map[string]func(*testing.T, *played){unitTests, lockTests(), scanTests()} {
+		for name, test := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 
-			test(t, &played{t: t, store: newStore(t)})
-		})
+				test(t, &played{t: t, store: newStore(t)})
+			})
+		}
 	}
 }
 
@@ -167,7 +163,7 @@ func (p *played) scanAt() (int64, time.Time) {
 		p.t.Fatalf("Unlock gave the error %v", err)
 	}
 	started := p.clock.next()
-	scanId, err := p.store.BeginScan(p.t.Context(), started)
+	scanId, err := p.store.BeginScan(p.t.Context(), store.NewScan{Started: started})
 	if err != nil {
 		p.t.Fatalf("BeginScan gave the error %v", err)
 	}
@@ -629,8 +625,17 @@ func afterClose(t *testing.T, p *played) {
 		t.Errorf("a second Close gave the error %v", err)
 	}
 
-	if _, err := p.store.BeginScan(t.Context(), p.clock.next()); !errors.Is(err, store.ErrClosed) {
+	if _, err := p.store.BeginScan(t.Context(), store.NewScan{Started: p.clock.next()}); !errors.Is(err, store.ErrClosed) {
 		t.Errorf("BeginScan gave %v, want store.ErrClosed", err)
+	}
+	if _, _, err := p.store.ReadScan(t.Context(), scanId); !errors.Is(err, store.ErrClosed) {
+		t.Errorf("ReadScan gave %v, want store.ErrClosed", err)
+	}
+	if err := p.store.ResumeScan(t.Context(), scanId, p.clock.next()); !errors.Is(err, store.ErrClosed) {
+		t.Errorf("ResumeScan gave %v, want store.ErrClosed", err)
+	}
+	if err := p.store.EndScan(t.Context(), scanId, store.ScanEnded, p.clock.next()); !errors.Is(err, store.ErrClosed) {
+		t.Errorf("EndScan gave %v, want store.ErrClosed", err)
 	}
 	if _, err := p.store.BeginUnit(t.Context(), store.Unit{ScanId: scanId}); !errors.Is(err, store.ErrClosed) {
 		t.Errorf("BeginUnit gave %v, want store.ErrClosed", err)

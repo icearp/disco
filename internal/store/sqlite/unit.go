@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/icearp/disco/internal/store"
 )
@@ -18,23 +17,6 @@ INSERT OR REPLACE INTO temp.Staged (
   ManagedBy, OwnerAccountId, OwnerAccountName, ResourceName, AvailabilityZone, Tags, Properties,
   Relationships, Unread, ContentHash)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-
-// BeginScan records a new scan and returns its ScanId.
-func (s *Store) BeginScan(ctx context.Context, started time.Time) (int64, error) {
-	var scanId int64
-	err := s.inWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		inserted, err := tx.ExecContext(ctx, "INSERT INTO Scan (ScanStart) VALUES (?)", timeText(started))
-		if err != nil {
-			return fmt.Errorf("record the scan: %w", err)
-		}
-		scanId, err = inserted.LastInsertId()
-		if err != nil {
-			return fmt.Errorf("read the new ScanId: %w", err)
-		}
-		return nil
-	})
-	return scanId, err
-}
 
 // staging is the staging of one unit.
 type staging struct {

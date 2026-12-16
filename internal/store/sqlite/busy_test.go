@@ -104,7 +104,7 @@ func TestABusyDatabase(t *testing.T) {
 			t.Errorf("Close gave the error %v", failed)
 		}
 	}()
-	scanId, err := database.BeginScan(t.Context(), firstHour())
+	scanId, err := database.BeginScan(t.Context(), store.NewScan{Started: firstHour()})
 	if err != nil {
 		t.Fatalf("BeginScan gave the error %v", err)
 	}
@@ -119,7 +119,7 @@ func TestABusyDatabase(t *testing.T) {
 	if waited := time.Since(began); waited < wait || waited > 10*time.Second {
 		t.Errorf("Complete gave up after %v, want soon after its wait of %v", waited, wait)
 	}
-	if _, err = database.BeginScan(t.Context(), firstHour()); !errors.Is(err, store.ErrBusy) {
+	if _, err = database.BeginScan(t.Context(), store.NewScan{Started: firstHour()}); !errors.Is(err, store.ErrBusy) {
 		t.Errorf("BeginScan beside another writer gave the error %v, want store.ErrBusy", err)
 	}
 	release()
@@ -155,7 +155,7 @@ func TestScanLocksBesideAWriter(t *testing.T) {
 			t.Errorf("Close gave the error %v", failed)
 		}
 	}()
-	scanId, err := database.BeginScan(t.Context(), firstHour())
+	scanId, err := database.BeginScan(t.Context(), store.NewScan{Started: firstHour()})
 	if err != nil {
 		t.Fatalf("BeginScan gave the error %v", err)
 	}
@@ -196,7 +196,7 @@ func TestACallerEndsTheWaitForABusyDatabase(t *testing.T) {
 	impatient, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
 	began := time.Now()
-	_, err = database.BeginScan(impatient, firstHour())
+	_, err = database.BeginScan(impatient, store.NewScan{Started: firstHour()})
 	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, store.ErrBusy) {
 		t.Errorf("BeginScan gave the error %v, want the context's and not store.ErrBusy", err)
 	}
@@ -229,7 +229,7 @@ func TestAWriteWaitsForABusyDatabase(t *testing.T) {
 	done := time.AfterFunc(250*time.Millisecond, writeLock(t, path))
 	defer done.Stop()
 
-	if _, err = database.BeginScan(t.Context(), firstHour()); err != nil {
+	if _, err = database.BeginScan(t.Context(), store.NewScan{Started: firstHour()}); err != nil {
 		t.Errorf("BeginScan beside a writer that finished gave the error %v", err)
 	}
 }
@@ -256,7 +256,7 @@ func TestOnlyABusyDatabaseIsWaitedFor(t *testing.T) {
 	}
 
 	began := time.Now()
-	_, err = database.BeginScan(t.Context(), firstHour())
+	_, err = database.BeginScan(t.Context(), store.NewScan{Started: firstHour()})
 	if codeOf(err) != sqlite3.SQLITE_ERROR || errors.Is(err, store.ErrBusy) {
 		t.Errorf("BeginScan gave the error %v, want SQLite's SQLITE_ERROR and not store.ErrBusy", err)
 	}
@@ -267,7 +267,7 @@ func TestOnlyABusyDatabaseIsWaitedFor(t *testing.T) {
 	if err = database.OnWriter(t.Context(), "ROLLBACK"); err != nil {
 		t.Fatalf("ROLLBACK on the write connection gave the error %v", err)
 	}
-	if _, err = database.BeginScan(t.Context(), firstHour()); err != nil {
+	if _, err = database.BeginScan(t.Context(), store.NewScan{Started: firstHour()}); err != nil {
 		t.Errorf("BeginScan after it gave the error %v", err)
 	}
 }

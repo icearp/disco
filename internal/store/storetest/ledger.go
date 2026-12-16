@@ -39,7 +39,7 @@ func (l *ledger) BeginScan(ctx context.Context) error {
 	if err := l.store.Unlock(ctx, l.scanId); err != nil {
 		return fmt.Errorf("give up the scan locks: %w", err)
 	}
-	scanId, err := l.store.BeginScan(ctx, l.clock.next())
+	scanId, err := l.store.BeginScan(ctx, store.NewScan{Started: l.clock.next()})
 	if err != nil {
 		return fmt.Errorf("begin a scan: %w", err)
 	}
