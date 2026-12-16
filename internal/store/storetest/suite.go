@@ -43,6 +43,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"AUnitIsAllThereOrAbsent":     allOrNothing,
 		"AFailedUnitDeletesNothing":   failedUnitDeletesNothing,
 		"AUnitTriedAgainHasOneRow":    unitTriedAgain,
+		"ACompleteUnitStaysComplete":  completeUnitStaysComplete,
 		"TheStoredCopyIsRefreshed":    storedCopyIsRefreshed,
 		"ARecordIsReadBackAsStaged":   readBackAsStaged,
 		"AbsentPartsAreAbsent":        absentParts,
@@ -707,7 +708,8 @@ func failedUnitDeletesNothing(t *testing.T, p *played) {
 }
 
 // unitTriedAgain covers a unit that ends twice in one scan: it keeps one outcome row,
-// with the second outcome and a count of the attempts.
+// with the second outcome and a count of the attempts. A complete run after a complete
+// one takes the row too.
 func unitTriedAgain(t *testing.T, p *played) {
 	t.Helper()
 
@@ -730,6 +732,52 @@ func unitTriedAgain(t *testing.T, p *played) {
 	if !slices.Equal(runs, want) {
 		t.Errorf("the outcome rows are\n%+v\nwant\n%+v", runs, want)
 	}
+
+	third := run{region: "us-east-1", records: []store.Record{p.thing("thing/a", `{"Size":1}`), p.thing("thing/b", `{"Size":1}`)}}
+	p.complete(scanId, &third)
+	if runs, err = p.store.UnitRuns(t.Context(), scanId); err != nil {
+		t.Fatalf("UnitRuns gave the error %v", err)
+	}
+	want[0].Attempts, want[0].RecordCount, want[0].Ended = 3, 2, third.ended
+	if !slices.Equal(runs, want) {
+		t.Errorf("after a second complete run the outcome rows are\n%+v\nwant\n%+v", runs, want)
+	}
+}
+
+// completeUnitStaysComplete covers "Scan resume" under "Operations" in the design, where
+// a resume runs units of a scan again: a unit that was Complete in a scan, and ends
+// otherwise when the scan runs it again, keeps the row of its complete run with one
+// attempt more. A later scan still has that run as the unit's last complete one.
+func completeUnitStaysComplete(t *testing.T, p *played) {
+	t.Helper()
+
+	scanId := p.scan()
+	complete := run{records: []store.Record{p.thing("thing/a", `{"Size":1}`), p.thing("thing/b", `{"Size":1}`)}}
+	p.complete(scanId, &complete)
+	unread := func(record *store.Record) { record.Unread = jsontext.Value(`[{"Code":"AccessDenied"}]`) }
+	p.complete(scanId, &run{outcome: store.Failed, failure: "Throttled"})
+	p.complete(scanId, &run{
+		outcome: store.Partial, failure: "the stream ended early", records: []store.Record{p.thing("thing/a", `{"Size":1}`, unread)},
+	})
+
+	runs, err := p.store.UnitRuns(t.Context(), scanId)
+	if err != nil {
+		t.Fatalf("UnitRuns gave the error %v", err)
+	}
+	want := []store.UnitRun{{
+		ServiceProviderName: provider, CollectorId: "t.thing", SubAccountId: "111122223333",
+		Outcome: store.Complete, Attempts: 3, RecordCount: 2, Started: complete.started, Ended: complete.ended,
+	}}
+	if !slices.Equal(runs, want) {
+		t.Errorf("the outcome rows are\n%+v\nwant\n%+v", runs, want)
+	}
+
+	later := run{records: []store.Record{
+		p.thing("thing/a", `{"Size":1}`, unread), p.thing("thing/b", `{"Size":1}`), p.thing("thing/c", `{"Size":1}`),
+	}}
+	next := p.scan()
+	p.complete(next, &later)
+	p.wantPeriods(next, period{change.Created, "thing/c", "", complete.started, later.ended})
 }
 
 // storedCopyIsRefreshed covers a record that arrives as its current version has it:
