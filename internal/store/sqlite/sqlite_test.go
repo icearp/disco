@@ -182,7 +182,7 @@ func TestOpenAFileWithNoTables(t *testing.T) {
 			t.Errorf("Close gave the error %v", failed)
 		}
 	}()
-	if _, err = database.BeginScan(t.Context(), time.Date(2026, time.December, 1, 6, 0, 0, 0, time.UTC)); err != nil {
+	if _, err = database.BeginScan(t.Context(), store.NewScan{Started: time.Date(2026, time.December, 1, 6, 0, 0, 0, time.UTC)}); err != nil {
 		t.Errorf("BeginScan gave the error %v", err)
 	}
 }
@@ -201,7 +201,7 @@ func TestOpenKeepsTheFilePrivate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open gave the error %v", err)
 	}
-	if _, err = database.BeginScan(t.Context(), time.Date(2026, time.December, 1, 6, 0, 0, 0, time.UTC)); err != nil {
+	if _, err = database.BeginScan(t.Context(), store.NewScan{Started: time.Date(2026, time.December, 1, 6, 0, 0, 0, time.UTC)}); err != nil {
 		t.Fatalf("BeginScan gave the error %v", err)
 	}
 
@@ -240,7 +240,7 @@ func TestOpenAgain(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Open gave the error %v", err)
 		}
-		scanId, err := database.BeginScan(t.Context(), time.Date(2026, time.December, 1, 6, 0, 0, 0, time.UTC))
+		scanId, err := database.BeginScan(t.Context(), store.NewScan{Started: time.Date(2026, time.December, 1, 6, 0, 0, 0, time.UTC)})
 		if err != nil {
 			t.Fatalf("BeginScan gave the error %v", err)
 		}
@@ -281,7 +281,7 @@ func TestStagedRecordsGoWithTheirUnit(t *testing.T) {
 		}
 	}()
 	now := time.Date(2026, time.December, 1, 6, 0, 0, 0, time.UTC)
-	scanId, err := database.BeginScan(t.Context(), now)
+	scanId, err := database.BeginScan(t.Context(), store.NewScan{Started: now})
 	if err != nil {
 		t.Fatalf("BeginScan gave the error %v", err)
 	}
@@ -411,7 +411,7 @@ func TestWriteLockAtBegin(t *testing.T) {
 			t.Errorf("Close gave the error %v", failed)
 		}
 	}()
-	scanId, err := database.BeginScan(t.Context(), time.Date(2026, time.December, 1, 6, 0, 0, 0, time.UTC))
+	scanId, err := database.BeginScan(t.Context(), store.NewScan{Started: time.Date(2026, time.December, 1, 6, 0, 0, 0, time.UTC)})
 	if err != nil {
 		t.Fatalf("BeginScan gave the error %v", err)
 	}
@@ -488,7 +488,7 @@ func TestOneLiveRowForAResourceId(t *testing.T) {
 			t.Errorf("Close gave the error %v", failed)
 		}
 	}()
-	if _, err = database.BeginScan(t.Context(), time.Date(2026, time.December, 1, 6, 0, 0, 0, time.UTC)); err != nil {
+	if _, err = database.BeginScan(t.Context(), store.NewScan{Started: time.Date(2026, time.December, 1, 6, 0, 0, 0, time.UTC)}); err != nil {
 		t.Fatalf("BeginScan gave the error %v", err)
 	}
 
@@ -595,7 +595,7 @@ func TestStoredRows(t *testing.T) {
 		{thing("thing/a", `{"Seen":2,"Size":2}`, "", "thing/d"), thing("thing/d", `{"Size":1}`, "u-1", "")},
 		{thing("thing/a", `{"Seen":3,"Size":2}`, "", "thing/d"), thing("thing/d", `{"Size":1}`, "u-2", "")},
 	} {
-		scanId, err := database.BeginScan(t.Context(), now)
+		scanId, err := database.BeginScan(t.Context(), store.NewScan{Started: now})
 		if err != nil {
 			t.Fatalf("BeginScan gave the error %v", err)
 		}

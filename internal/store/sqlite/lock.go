@@ -30,8 +30,14 @@ func (s *Store) Lock(ctx context.Context, scanId int64, subAccounts []store.SubA
 	return nil
 }
 
-// heard sets the heartbeat of every lock a scan holds, and returns how many it holds.
+// heard sets the heartbeat of a scan's row and of every lock the scan holds, and
+// returns how many locks it holds. A scan that is heard of runs, whatever its row
+// said: a scan that was taken for dead and was only slow is not left open to a resume.
 func heard(ctx context.Context, tx *sql.Tx, scanId int64, now time.Time) (locks int64, err error) {
+	const runs = "UPDATE Scan SET State = 'Running', Heartbeat = ?, ScanEnd = NULL WHERE ScanId = ?"
+	if _, err = tx.ExecContext(ctx, runs, timeText(now), scanId); err != nil {
+		return 0, fmt.Errorf("set the heartbeat of the row of scan %d: %w", scanId, err)
+	}
 	refreshed, err := tx.ExecContext(ctx, "UPDATE ScanLock SET Heartbeat = ? WHERE ScanId = ?", timeText(now), scanId)
 	if err != nil {
 		return 0, fmt.Errorf("set the heartbeat of scan %d: %w", scanId, err)

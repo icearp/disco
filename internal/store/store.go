@@ -54,6 +54,75 @@ var ErrNoLock = errors.New("the scan does not hold the scan lock")
 // it would store is older than what is there.
 var ErrSuperseded = errors.New("a later scan has written the Sub Account")
 
+// ErrNoScan is the error of a call that names a scan the store does not hold.
+var ErrNoScan = errors.New("the store holds no such scan")
+
+// ErrScanRuns is the error of resuming a scan that says it runs, and whose heartbeat
+// is not older than [StaleAfter]. Another process runs it, or one did until less than
+// that long ago.
+var ErrScanRuns = errors.New("the scan still runs")
+
+// ErrScanState is the error of ending a scan in a state that is no end: any but
+// [ScanEnded] and [ScanInterrupted].
+var ErrScanState = errors.New("a scan ends as ended or as interrupted")
+
+// ScanState says whether a scan runs.
+type ScanState string
+
+// The states of a scan.
+const (
+	// ScanRunning is the state of a scan from its beginning or its resumption to its
+	// end.
+	ScanRunning ScanState = "Running"
+
+	// ScanEnded is the state of a scan that ran to its end.
+	ScanEnded ScanState = "Ended"
+
+	// ScanInterrupted is the state of a scan that was stopped before its end, and of
+	// a scan that was marked as dead.
+	ScanInterrupted ScanState = "Interrupted"
+)
+
+// NewScan is what a scan's row holds from the scan's beginning.
+type NewScan struct {
+	// ServiceProviderName is the provider that the scan is of.
+	ServiceProviderName string
+
+	// PrincipalId is the identity that the scan runs under, as the provider's session
+	// names it.
+	PrincipalId string
+
+	// PluginVersion is the version of the provider's plugin.
+	PluginVersion string
+
+	// Options is what the scan was asked to include, as its command wrote it. The
+	// store keeps the text and does not read it.
+	Options string
+
+	// Started is when the scan began.
+	Started time.Time
+}
+
+// Scan is a scan's row.
+type Scan struct {
+	NewScan
+
+	// ScanId is the scan's number. A later scan has a higher one.
+	ScanId int64
+
+	// State says whether the scan runs.
+	State ScanState
+
+	// Heartbeat is when the scan last said that it runs: when it began or was
+	// resumed, at its last call of Lock that gave no error, or at its last heartbeat
+	// with a lock held.
+	Heartbeat time.Time
+
+	// Ended is when the scan ended, and the zero time for a scan that runs. For a scan
+	// that was marked as dead it is the scan's last heartbeat.
+	Ended time.Time
+}
+
 // SubAccount names a Sub Account of one service provider.
 type SubAccount struct {
 	ServiceProviderName string
@@ -200,21 +269,42 @@ type UnitRun struct {
 
 // Store is the inventory.
 type Store interface {
-	// BeginScan records a new scan and returns its ScanId. It gives ErrBusy when
-	// another process kept the database locked.
-	BeginScan(ctx context.Context, started time.Time) (scanId int64, err error)
+	// BeginScan records a new scan, which runs, and returns its ScanId. The scan's
+	// first heartbeat is its start. BeginScan first marks each scan that died, as
+	// ResumeScan does, at the new scan's start. It gives ErrBusy when another process
+	// kept the database locked.
+	BeginScan(ctx context.Context, scan NewScan) (scanId int64, err error)
+
+	// ReadScan returns a scan's row.
+	ReadScan(ctx context.Context, scanId int64) (scan Scan, found bool, err error)
+
+	// ResumeScan has a scan that was interrupted, or that ended, run again from now,
+	// which is its heartbeat and that of the locks it still holds. It first marks each scan that died as ScanInterrupted: a
+	// scan that says it runs and whose heartbeat is older than StaleAfter at now.
+	// ResumeScan gives ErrScanRuns for a scan that runs after that, ErrNoScan for
+	// one the store does not hold, and ErrBusy when another process kept the database
+	// locked.
+	ResumeScan(ctx context.Context, scanId int64, now time.Time) error
+
+	// EndScan records that a scan ended at now, as ScanEnded or as ScanInterrupted,
+	// whatever its row said before. It gives ErrScanState for any other state, and
+	// changes nothing then. It gives ErrNoScan for a scan the store does not hold, and ErrBusy when another
+	// process kept the database locked.
+	EndScan(ctx context.Context, scanId int64, state ScanState, now time.Time) error
 
 	// Lock takes the scan locks of a scan: one for each Sub Account that the scan will
 	// write. It takes all of them or none. Where another scan holds one of them, Lock
 	// gives a *LockedError, unless that scan's heartbeat is older than StaleAfter at
 	// now: such a scan loses every lock it holds. Where a later scan has written a
 	// unit of one of them, Lock gives ErrSuperseded. Every lock that the scan holds
-	// already gets now as its heartbeat, also when the call names no Sub Account.
+	// already gets now as its heartbeat, also when the call names no Sub Account. So
+	// does the scan's row, which then says that the scan runs and has no end,
+	// whatever it said before.
 	// Lock gives ErrBusy when another process kept the database locked.
 	Lock(ctx context.Context, scanId int64, subAccounts []SubAccount, now time.Time) error
 
-	// Heartbeat says that a scan runs at now, for every lock it holds. It gives
-	// ErrNoLock when the scan holds none, and ErrBusy when another process kept the
+	// Heartbeat says that a scan runs at now, for every lock it holds and in the
+	// scan's row, as Lock does. It gives ErrNoLock when the scan holds none, and ErrBusy when another process kept the
 	// database locked.
 	Heartbeat(ctx context.Context, scanId int64, now time.Time) error
 

@@ -20,7 +20,7 @@ import (
 func (s *staged) asks(subAccountId string, now time.Time) int64 {
 	s.t.Helper()
 
-	asking, err := s.store.BeginScan(s.t.Context(), now)
+	asking, err := s.store.BeginScan(s.t.Context(), store.NewScan{Started: now})
 	if err != nil {
 		s.t.Errorf("BeginScan gave the error %v", err)
 		return -1
@@ -99,7 +99,7 @@ func TestAScanThatGetsNoLock(t *testing.T) {
 		t.Parallel()
 
 		s := stage(t, nil, entry("a.one", plugin.PerRegion))
-		holder, err := s.store.BeginScan(t.Context(), s.now())
+		holder, err := s.store.BeginScan(t.Context(), store.NewScan{Started: s.now()})
 		if err != nil {
 			t.Fatalf("BeginScan gave the error %v", err)
 		}

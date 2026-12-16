@@ -97,7 +97,7 @@ func viewed(t *testing.T) string {
 			}},
 		},
 	} {
-		scanId, err := database.BeginScan(t.Context(), hour)
+		scanId, err := database.BeginScan(t.Context(), store.NewScan{Started: hour})
 		if err != nil {
 			t.Fatalf("BeginScan gave the error %v", err)
 		}
