@@ -1,6 +1,6 @@
 # Research write-ups
 
-These six files are the research behind `docs/architecture.md`. They were written while
+These seven files are the research behind `docs/architecture.md`. They were written while
 the design was worked out, and they are records: they are not kept up to date.
 
 - **The design wins.** Where a write-up and `docs/architecture.md` differ, the design is
@@ -26,3 +26,4 @@ the design was worked out, and they are records: they are not kept up to date.
 | `relationship-types.md` | What was measured about relationships between resources, and what the predecessor tool's typing showed. The detailed review of that private repository was left out |
 | `cloudcontrol-poc.md` | Measurements of AWS Cloud Control as a scan source |
 | `aws-source-checks.md` | Live checks of the AWS source map |
+| `cli-library.md` | Size, linker pruning and parsing of eleven command-line libraries, measured against the core's other dependencies |
