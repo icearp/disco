@@ -25,7 +25,8 @@ func scanTests() map[string]func(*testing.T, *played) {
 func began(started time.Time) store.NewScan {
 	return store.NewScan{
 		ServiceProviderName: provider, PrincipalId: "role/audit", PluginVersion: "1.2.3",
-		Options: `{"Regions":["r-1"]}`, Started: started,
+		PluginSHA256: "4f1c9a0e7d2b6c8a3e5f9b1d0c7a2e4f6b8d1c3a5e7f9b0d2c4a6e8f1b3d5c7a",
+		Options:      `{"Regions":["r-1"]}`, Started: started,
 	}
 }
 
@@ -41,6 +42,12 @@ func (p *played) begun(scan store.NewScan) int64 {
 	return scanId
 }
 
+// withoutTimes returns a scan's row with its times left out, which compare by Equal.
+func withoutTimes(scan store.Scan) store.Scan {
+	scan.Started, scan.Heartbeat, scan.Ended = time.Time{}, time.Time{}, time.Time{}
+	return scan
+}
+
 // wantRow reads a scan's row, and must find it as wanted.
 func (p *played) wantRow(want store.Scan) {
 	p.t.Helper()
@@ -49,9 +56,7 @@ func (p *played) wantRow(want store.Scan) {
 	if err != nil || !found {
 		p.t.Fatalf("ReadScan of scan %d found a row: %t, with the error %v", want.ScanId, found, err)
 	}
-	facts := got.ScanId == want.ScanId && got.State == want.State &&
-		got.ServiceProviderName == want.ServiceProviderName && got.PrincipalId == want.PrincipalId &&
-		got.PluginVersion == want.PluginVersion && got.Options == want.Options
+	facts := withoutTimes(got) == withoutTimes(want)
 	// A time comes back in UTC, whatever zone it was given in.
 	times := got.Started.Equal(want.Started) && got.Heartbeat.Equal(want.Heartbeat) && got.Ended.Equal(want.Ended) &&
 		got.Started.Location() == time.UTC && got.Heartbeat.Location() == time.UTC && got.Ended.Location() == time.UTC
@@ -81,7 +86,7 @@ func noSuchScan(t *testing.T, p *played) {
 	if _, found, err := p.store.ReadScan(t.Context(), absent); found || err != nil {
 		t.Errorf("ReadScan found a row: %t, with the error %v, want none of either", found, err)
 	}
-	if err := p.store.ResumeScan(t.Context(), absent, lockTime()); !errors.Is(err, store.ErrNoScan) {
+	if _, err := p.store.ResumeScan(t.Context(), absent, lockTime()); !errors.Is(err, store.ErrNoScan) {
 		t.Errorf("ResumeScan gave the error %v, want store.ErrNoScan", err)
 	}
 	if err := p.store.EndScan(t.Context(), absent, store.ScanEnded, lockTime()); !errors.Is(err, store.ErrNoScan) {
@@ -182,7 +187,7 @@ func scanThatDied(t *testing.T, p *played) {
 
 	// The second and the third scan are dead by now, and the first is resumed.
 	later := stale.Add(store.StaleAfter + time.Second)
-	if err := p.store.ResumeScan(t.Context(), first, later.In(elsewhere())); err != nil {
+	if _, err := p.store.ResumeScan(t.Context(), first, later.In(elsewhere())); err != nil {
 		t.Fatalf("ResumeScan gave the error %v", err)
 	}
 	p.wantRow(store.Scan{NewScan: began(lockTime()), ScanId: first, State: store.ScanRunning, Heartbeat: later})
@@ -201,7 +206,7 @@ func scanThatIsResumed(t *testing.T, p *played) {
 
 	scanId := p.begun(began(lockTime()))
 	running := store.Scan{NewScan: began(lockTime()), ScanId: scanId, State: store.ScanRunning, Heartbeat: lockTime()}
-	if err := p.store.ResumeScan(t.Context(), scanId, lockTime().Add(store.StaleAfter)); !errors.Is(err, store.ErrScanRuns) {
+	if _, err := p.store.ResumeScan(t.Context(), scanId, lockTime().Add(store.StaleAfter)); !errors.Is(err, store.ErrScanRuns) {
 		t.Errorf("ResumeScan of a scan that runs gave the error %v, want store.ErrScanRuns", err)
 	}
 	p.wantRow(running)
@@ -212,16 +217,29 @@ func scanThatIsResumed(t *testing.T, p *played) {
 			t.Fatalf("EndScan gave the error %v", err)
 		}
 		resumed := ended.Add(time.Minute)
-		if err := p.store.ResumeScan(t.Context(), scanId, resumed); err != nil {
+		before, err := p.store.ResumeScan(t.Context(), scanId, resumed)
+		if err != nil {
 			t.Fatalf("ResumeScan of a scan that is %s gave the error %v", state, err)
+		}
+		want := running
+		want.State, want.Ended = state, ended
+		if withoutTimes(before) != withoutTimes(want) || !before.Ended.Equal(ended) {
+			t.Errorf("ResumeScan gave the row before as\n%+v, want\n%+v", before, want)
 		}
 		running.Heartbeat = resumed
 		p.wantRow(running)
 	}
 
 	died := running.Heartbeat.Add(store.StaleAfter + time.Second)
-	if err := p.store.ResumeScan(t.Context(), scanId, died); err != nil {
+	before, err := p.store.ResumeScan(t.Context(), scanId, died)
+	if err != nil {
 		t.Fatalf("ResumeScan of a scan that died gave the error %v", err)
+	}
+	// The scan is marked as interrupted first, as ended at its last heartbeat.
+	want := running
+	want.State, want.Ended = store.ScanInterrupted, running.Heartbeat
+	if withoutTimes(before) != withoutTimes(want) || !before.Ended.Equal(want.Ended) {
+		t.Errorf("ResumeScan gave the row before as\n%+v, want\n%+v", before, want)
 	}
 	running.Heartbeat = died
 	p.wantRow(running)
@@ -253,7 +271,7 @@ func deadScanThatStillRuns(t *testing.T, p *played) {
 			t.Fatalf("after %s: the error %v", name, err)
 		}
 		p.wantRow(store.Scan{NewScan: began(lockTime()), ScanId: slow, State: store.ScanRunning, Heartbeat: woke})
-		if err := p.store.ResumeScan(t.Context(), slow, woke.Add(10*time.Second)); !errors.Is(err, store.ErrScanRuns) {
+		if _, err := p.store.ResumeScan(t.Context(), slow, woke.Add(10*time.Second)); !errors.Is(err, store.ErrScanRuns) {
 			t.Errorf("after %s, ResumeScan gave the error %v, want store.ErrScanRuns", name, err)
 		}
 		if err := p.store.Unlock(t.Context(), slow); err != nil {
