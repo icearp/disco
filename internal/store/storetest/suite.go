@@ -39,6 +39,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 	})
 	unitTests := map[string]func(*testing.T, *played){
 		"ChangePeriods":               changePeriods,
+		"ACheckOfWhatScansWrote":      checkOfWhatScansWrote,
 		"ChangePeriodOfAMove":         changePeriodOfAMove,
 		"AUnitIsAllThereOrAbsent":     allOrNothing,
 		"AFailedUnitDeletesNothing":   failedUnitDeletesNothing,
@@ -275,6 +276,23 @@ func (p *played) current(serviceProvider, resourceId string) (store.Record, bool
 
 func withUniqueId(uniqueId string) func(*store.Record) {
 	return func(record *store.Record) { record.UniqueId = uniqueId }
+}
+
+// checkOfWhatScansWrote covers point 4 of "Crash safety" under "Operations" in the
+// design: the check finds no damage in a store that scans have written, with versions,
+// changes and a deleted resource in it.
+func checkOfWhatScansWrote(t *testing.T, p *played) {
+	t.Helper()
+
+	p.complete(p.scan(), &run{records: []store.Record{p.thing("thing/a", `{"Size":1}`), p.thing("thing/b", `{"Size":1}`)}})
+	p.complete(p.scan(), &run{records: []store.Record{p.thing("thing/a", `{"Size":2}`)}})
+	if _, found := p.current(provider, "thing/b"); found {
+		t.Fatal("the resource that the second scan did not see still exists")
+	}
+
+	if err := p.store.Check(t.Context()); err != nil {
+		t.Errorf("Check gave the error %v", err)
+	}
 }
 
 // changePeriods covers the stable surface's change period: a change happened between
@@ -628,6 +646,9 @@ func afterClose(t *testing.T, p *played) {
 
 	if _, err := p.store.BeginScan(t.Context(), store.NewScan{Started: p.clock.next()}); !errors.Is(err, store.ErrClosed) {
 		t.Errorf("BeginScan gave %v, want store.ErrClosed", err)
+	}
+	if err := p.store.Check(t.Context()); !errors.Is(err, store.ErrClosed) {
+		t.Errorf("Check gave %v, want store.ErrClosed", err)
 	}
 	if _, _, err := p.store.ReadScan(t.Context(), scanId); !errors.Is(err, store.ErrClosed) {
 		t.Errorf("ReadScan gave %v, want store.ErrClosed", err)
