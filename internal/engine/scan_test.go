@@ -39,6 +39,10 @@ type part struct {
 
 	// breaks has the stream break the contract at once, with a record that is nil.
 	breaks bool
+
+	// silence is how long the unit waits before it gives anything, unless its context
+	// ends first. It is for a test in a synctest bubble, where the clock is fake.
+	silence time.Duration
 }
 
 // reply is what a held unit gives when its context ends.
@@ -138,6 +142,14 @@ func (c *course) Collect(ctx context.Context, unit plugin.Unit) iter.Seq2[plugin
 		if played.breaks {
 			yield(nil, nil)
 			return
+		}
+		if played.silence > 0 {
+			select {
+			case <-time.After(played.silence):
+			case <-ctx.Done():
+				yield(nil, ctx.Err())
+				return
+			}
 		}
 		if c.gate != nil && !slices.Contains(c.free, unit.CollectorId) {
 			select {
@@ -850,28 +862,117 @@ func TestAFaultInTheSecondPass(t *testing.T) {
 	}
 }
 
-// TestATimeOutWithUnitsAtOnce covers "Time-outs" under "Operations" in the design, "The
-// clock runs only while the core is ready to read": the engine cannot keep that rule
-// for units that share a pipe, so it refuses a unit time-out with more than one unit
-// at once and runs nothing.
-func TestATimeOutWithUnitsAtOnce(t *testing.T) {
+// TestTheClocksOfAScanStandWhileAUnitIsStaged covers "Time-outs" under "Operations" in
+// the design, "The clock runs only while the core is ready to read", and "Time-outs
+// measure the plugin" under "Transports": while the core stages a record of one unit,
+// the lines of the others may wait in a shared pipe, so no unit's clock runs then. The
+// clock of each case is fake.
+//
+// Four units run, three at once. a.busy and a.second give records that the store is
+// slow to stage. a.first is silent for a second and gives nothing, and a.quiet runs
+// after it, so that it begins while a.busy is staged. a.quiet is silent for a while and
+// gives one record.
+func TestTheClocksOfAScanStandWhileAUnitIsStaged(t *testing.T) {
 	t.Parallel()
 
-	for _, limit := range []int{1, 2} {
-		t.Run(fmt.Sprintf("Of%d", limit), func(t *testing.T) {
+	const timeout = time.Minute
+	cases := []struct {
+		name string
+
+		// busy is the part of a.busy and second that of a.second, and staging is how
+		// long the store takes to stage a record. silence is that of a.quiet.
+		busy, second part
+		staging      time.Duration
+		silence      time.Duration
+
+		// quiet is how a.quiet ends, and took is how long the scan takes.
+		quiet string
+		took  time.Duration
+	}{
+		{
+			// The silence is longer than the time-out, and the core stages all the while.
+			"TheCoreStagesAllTheWhile",
+			part{records: 4},
+			part{},
+			timeout, 3 * timeout,
+			"a.quiet r-1 Complete 1", 4*timeout + time.Second,
+		},
+		{
+			// a.quiet begins while a record is staged, and its clock does not run yet.
+			"AUnitBeginsWhileARecordIsStaged",
+			part{records: 2},
+			part{},
+			2 * timeout, 3 * timeout,
+			"a.quiet r-1 Complete 1", 5*timeout + time.Second,
+		},
+		{
+			// The core stages for one time-out. The clock of a.quiet runs after that, for
+			// a whole time-out, and once more when the unit is tried again.
+			"TheCoreStagesForAWhile",
+			part{records: 1},
+			part{},
+			timeout, 5 * timeout,
+			"a.quiet r-1 Failed 2", 3 * timeout,
+		},
+		{
+			// The clock of a.quiet runs for 39 seconds, stands for a minute, and has 21
+			// seconds left. The second attempt has a whole time-out.
+			"TheClockKeepsWhatItCounted",
+			part{records: 1, silence: 40 * time.Second},
+			part{},
+			timeout, 5 * timeout,
+			"a.quiet r-1 Failed 2", 3*timeout + time.Second,
+		},
+		{
+			// a.busy is staged for two minutes, and a.second from 1:30 to 3:30. The clock
+			// of a.quiet runs when both have ended, and not when the first has.
+			"TwoRecordsAreStagedAtOnce",
+			part{records: 1},
+			part{records: 1, silence: 90 * time.Second},
+			2 * timeout, 10 * timeout,
+			"a.quiet r-1 Failed 2", 5*timeout + 30*time.Second,
+		},
+		{
+			"TheCoreStagesNothing",
+			part{},
+			part{},
+			0, 5 * timeout,
+			"a.quiet r-1 Failed 2", 2*timeout + time.Second,
+		},
+		{
+			"TheSilenceIsShort",
+			part{},
+			part{},
+			0, timeout - 2*time.Second,
+			"a.quiet r-1 Complete 1", timeout - time.Second,
+		},
+	}
+	for _, one := range cases {
+		t.Run(one.name, func(t *testing.T) {
 			t.Parallel()
 
-			s := stage(t, nil, entry("a.one", plugin.PerRegion))
-			runner := engine.Runner{From: s.course, Into: s.store, Now: s.now, Concurrency: limit, UnitTimeout: time.Minute}
+			synctest.Test(t, func(t *testing.T) {
+				s := stage(t, nil, entry("a.busy", plugin.PerRegion), entry("a.first", plugin.PerRegion),
+					entry("a.quiet", plugin.PerRegion, "a.first"), entry("a.second", plugin.PerRegion))
+				s.course.parts = map[string][]part{
+					"a.busy": {one.busy}, "a.second": {one.second}, "a.first": {{silence: time.Second}}, "a.quiet": {{records: 1, silence: one.silence}},
+				}
+				runner := engine.Runner{
+					From: s.course, Into: slow{s.store, one.staging}, Now: s.now, Concurrency: 3, UnitTimeout: timeout,
+				}
 
-			_, err := runner.Run(t.Context(), s.units)
-
-			if refused := errors.Is(err, engine.ErrTimeoutAtOnce); refused != (limit > 1) || (!refused && err != nil) {
-				t.Errorf("with %d at once, Run gave the error %v, want engine.ErrTimeoutAtOnce only above one", limit, err)
-			}
-			if began := len(s.course.order()); began != 2-limit {
-				t.Errorf("with %d at once, %d units began, want %d", limit, began, 2-limit)
-			}
+				began := time.Now()
+				results, err := runner.Run(t.Context(), s.units)
+				if err != nil {
+					t.Fatalf("Run gave the error %v", err)
+				}
+				same(t, "the results", ends(results), []string{
+					"a.busy r-1 Complete 1", "a.first r-1 Complete 1", one.quiet, "a.second r-1 Complete 1",
+				})
+				if took := time.Since(began); took != one.took {
+					t.Errorf("the scan took %s, want %s", took, one.took)
+				}
+			})
 		})
 	}
 }

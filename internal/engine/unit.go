@@ -48,11 +48,14 @@ type Runner struct {
 	// counted over the whole unit. The time that the loop takes to stage a record of
 	// its own unit does not count. Zero, or less, is no time-out.
 	//
-	// The time that the engine takes over a record of another unit is not taken out:
-	// where units share one pipe, the records of one wait in the pipe while another is
-	// staged, and its clock runs. So Run refuses a UnitTimeout with a Concurrency
-	// above one.
+	// In a scan, the time that the engine takes to stage a record of any unit does not
+	// count for any unit: the units may share one pipe, on which the records of one
+	// wait while another is staged.
 	UnitTimeout time.Duration
+
+	// clocks is the set of the clocks of a scan's units. It is nil for a unit that
+	// runs alone.
+	clocks *clocks
 }
 
 // Unit is one scan unit to run: one collector in one scope, in one scan.
@@ -200,7 +203,11 @@ func (r Runner) read(ctx context.Context, staging store.Staging, unit Unit, stor
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	clock := startClock(r.UnitTimeout, func() { cancel(ErrUnitTimedOut) })
+	set := r.clocks
+	if set == nil {
+		set = newClocks()
+	}
+	clock := set.start(r.UnitTimeout, func() { cancel(ErrUnitTimedOut) })
 	defer clock.stop()
 
 	for record, err := range r.From.Collect(ctx, wire) {
