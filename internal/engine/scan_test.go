@@ -188,8 +188,7 @@ func (c *course) Collect(ctx context.Context, unit plugin.Unit) iter.Seq2[plugin
 	}
 }
 
-// staged is the scene of a scan: a store, a scan that holds the lock of the tests'
-// Sub Account, a course, and the units that Plan makes of a catalog in one Region,
+// staged is the scene of a scan: a store, a scan that holds no lock, a course, and the units that Plan makes of a catalog in one Region,
 // or in the Regions that a test names.
 type staged struct {
 	*played
@@ -205,7 +204,7 @@ func stage(t *testing.T, regions []string, catalog ...plugin.Collector) *staged 
 	t.Helper()
 
 	p := play(t)
-	p.scan()
+	p.begin()
 	if regions == nil {
 		regions = []string{"r-1"}
 	}
@@ -221,7 +220,7 @@ func stage(t *testing.T, regions []string, catalog ...plugin.Collector) *staged 
 func (s *staged) nextScan() {
 	s.t.Helper()
 
-	s.scan()
+	s.begin()
 	for at := range s.units {
 		s.units[at].ScanId = s.scanId
 	}
@@ -428,10 +427,6 @@ func TestAUnitWaitsOnlyInItsOwnSubAccount(t *testing.T) {
 
 	const other = "444455556666"
 	s := stage(t, nil, entry("a.free", plugin.PerRegion))
-	held := []store.SubAccount{{ServiceProviderName: provider, SubAccountId: other}}
-	if err := s.store.Lock(t.Context(), s.scanId, held, s.now()); err != nil {
-		t.Fatalf("Lock gave the error %v", err)
-	}
 	catalog := []plugin.Collector{entry("a.one", plugin.PerSubAccount), entry("a.child", plugin.PerSubAccount, "a.one")}
 	places := []engine.Place{{SubAccountId: account}, {SubAccountId: other}}
 	units, err := engine.Plan(s.scanId, plugin.Descriptor{ServiceProviderName: provider, Collectors: catalog}, places, engine.Only{})
@@ -809,9 +804,11 @@ func TestAFaultStopsAScan(t *testing.T) {
 	t.Parallel()
 
 	s := stage(t, nil, entry("a.one", plugin.PerRegion), entry("a.two", plugin.PerRegion))
-	if err := s.store.Unlock(t.Context(), s.scanId); err != nil {
-		t.Fatalf("Unlock gave the error %v", err)
-	}
+	s.course.parts = map[string][]part{"a.one": {{atStart: func() {
+		if err := s.store.Unlock(t.Context(), s.scanId); err != nil {
+			t.Errorf("Unlock gave the error %v", err)
+		}
+	}}}}
 
 	results, err := s.run(t.Context(), 1)
 	if !errors.Is(err, store.ErrNoLock) {
@@ -987,7 +984,10 @@ func TestUnitsThatCannotBeRunInAnOrder(t *testing.T) {
 	unit := func(id string, runsAfter ...string) engine.Unit {
 		return engine.Unit{ServiceProviderName: provider, Collector: entry(id, plugin.PerRegion, runsAfter...), SubAccountId: account, RegionId: "r-1"}
 	}
+	ofAnotherScan := unit("a.one")
+	ofAnotherScan.ScanId = 1
 	plans := map[string][]engine.Unit{
+		"UnitsOfTwoScans":           {unit("a.free"), ofAnotherScan},
 		"UnitsThatWaitForEachOther": {unit("a.free"), unit("a.one", "a.two"), unit("a.two", "a.one")},
 		"TwoUnitsOfOneScope":        {unit("a.free"), unit("a.one"), unit("a.one")},
 		"AUnitWhoseParentHasNoUnit": {unit("a.free"), unit("a.child", "a.one")},
@@ -998,7 +998,7 @@ func TestUnitsThatCannotBeRunInAnOrder(t *testing.T) {
 
 			s := stage(t, nil, entry("a.free", plugin.PerRegion))
 			for at := range units {
-				units[at].ScanId = s.scanId
+				units[at].ScanId += s.scanId
 			}
 			s.units = units
 

@@ -21,10 +21,10 @@ var ErrNoParent = errors.New("no unit that the unit runs after gave it a parent"
 // [store.Failed], as a unit with no claim is, and nothing of it is read as deleted.
 var ErrParentNotComplete = errors.New("a unit that the unit runs after was not complete")
 
-// ErrBadPlan is the error of units that cannot be run as one scan: two of them are one
-// collector in one scope, one of them runs after a collector that has no unit in its
-// scope, or some of them wait for each other.
-var ErrBadPlan = errors.New("the units cannot be run in an order")
+// ErrBadPlan is the error of units that cannot be run as one scan: they are of more
+// than one scan, two of them are one collector in one scope, one of them runs after a
+// collector that has no unit in its scope, or some of them wait for each other.
+var ErrBadPlan = errors.New("the units cannot be run as one scan")
 
 // Result is what became of one unit of a scan.
 type Result struct {
@@ -44,8 +44,14 @@ type Result struct {
 }
 
 // Run runs the units of one scan, as [Plan] gives them, and returns what became of
-// each, in the order of units. The caller holds the scan lock of each unit's Sub
-// Account. Run gives [ErrBadPlan], and runs nothing, for units it cannot order.
+// each, in the order of units. Run gives [ErrBadPlan], and runs nothing, for units
+// that cannot be run as one scan.
+//
+// Run first takes the scan lock of each unit's Sub Account, all of them or none. Where
+// it gets none it runs nothing, and its error wraps that of [store.Store.Lock], such
+// as a [*store.LockedError] or [store.ErrSuperseded]. While the units run, Run sets the
+// heartbeat of the locks once a minute, until it has given the locks up, which it
+// does when it ends, however it ends. For no unit it takes no lock.
 //
 // A unit starts when the units it waits for have ended, and at most Concurrency units
 // run at once. A unit is not started, and ends [store.NotRun], when none of the units
@@ -59,13 +65,18 @@ type Result struct {
 // not run to its end, for what stopped it first:
 //   - an error that wraps [plugin.ErrCredentialsExpired], when a unit ended with it;
 //   - an error of [Runner.RunUnit], which is a fault;
-//   - ctx's error, when ctx has ended.
+//   - an error of [store.Store.Heartbeat], but for a busy database, whose heartbeat
+//     is left out. It is [store.ErrNoLock] when another scan took the locks over;
+//   - ctx's error, when ctx has ended and none of the above had stopped the scan.
 //
 // First is by when Run takes a unit's end, not by when the provider sent it. The scan
 // then starts no further unit, and cancels the units that run, which end as
 // cancelled units do. What such a unit answers does not change the reason: expired
 // credentials that come after the stop are not in Run's error. A fault that comes
 // after the stop is, behind the reason, so that no fault is lost.
+//
+// Run gives an error also for a scan whose units all ended, when it cannot give the
+// locks up, or when a heartbeat failed after the last unit.
 func (r Runner) Run(ctx context.Context, units []Unit) ([]Result, error) {
 	r.clocks = newClocks()
 	s := &scan{runner: r, results: make([]Result, len(units))}
@@ -75,14 +86,34 @@ func (r Runner) Run(ctx context.Context, units []Unit) ([]Result, error) {
 	if err := s.link(); err != nil {
 		return s.results, err
 	}
-	all := make([]int, len(units))
-	for index := range units {
-		all[index] = index
+	if len(units) == 0 {
+		return s.results, nil
 	}
-	if err := s.pass(ctx, all); err != nil {
+	flight, locks, err := r.hold(ctx, units)
+	if err != nil {
 		return s.results, err
 	}
-	return s.results, s.pass(ctx, s.again())
+	later, stopped := s.passes(flight)
+	released := locks.release(ctx)
+	if stopped == nil && !locks.first && ctx.Err() != nil {
+		stopped = fmt.Errorf("the scan was cut short: %w", ctx.Err())
+	}
+	return s.results, errors.Join(append([]error{stopped, released}, later...)...)
+}
+
+// passes runs the scan's units, and then once more those that are tried again, unless
+// the scan was stopped. It returns the faults that came after a stop, and as its error
+// what a unit stopped the scan with, which is nil for a scan that no unit stopped.
+func (s *scan) passes(ctx context.Context) (later []error, stopped error) {
+	all := make([]int, len(s.results))
+	for index := range s.results {
+		all[index] = index
+	}
+	later, stopped = s.pass(ctx, all)
+	if stopped != nil || ctx.Err() != nil {
+		return later, stopped
+	}
+	return s.pass(ctx, s.again())
 }
 
 // scan is one run of a scan's units. Its units are known by their place in results.
@@ -104,6 +135,9 @@ func (s *scan) link() error {
 	at := make(map[scope]int, len(s.results))
 	for index, result := range s.results {
 		unit := result.Unit
+		if first := s.results[0].Unit.ScanId; unit.ScanId != first {
+			return fmt.Errorf("%w: they are of the scans %d and %d", ErrBadPlan, first, unit.ScanId)
+		}
 		key := scope{unit.Collector.CollectorId, unit.SubAccountId, unit.RegionId}
 		if _, twice := at[key]; twice {
 			return fmt.Errorf("%w: two units are %s in one scope", ErrBadPlan, key.collectorId)
@@ -221,8 +255,8 @@ type pass struct {
 }
 
 // pass runs some of the scan's units to their ends, each after the units of the pass
-// that it waits for.
-func (s *scan) pass(ctx context.Context, units []int) error {
+// that it waits for. It returns what passes returns.
+func (s *scan) pass(ctx context.Context, units []int) (later []error, stopped error) {
 	flight, stop := context.WithCancel(ctx)
 	defer stop()
 	p := &pass{scan: s, blocked: make(map[int]int, len(units)), endings: make(chan ending), stop: stop}
@@ -250,12 +284,7 @@ func (s *scan) pass(ctx context.Context, units []int) error {
 		p.take(flight, end)
 	}
 	p.units.Wait()
-
-	why := p.stopped
-	if why == nil && ctx.Err() != nil {
-		why = fmt.Errorf("the scan was cut short: %w", ctx.Err())
-	}
-	return errors.Join(append([]error{why}, p.later...)...)
+	return p.later, p.stopped
 }
 
 // start starts the units that are ready, as far as the limit on units at once allows,

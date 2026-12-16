@@ -37,8 +37,9 @@ type Runner struct {
 	// Into is the inventory.
 	Into store.Store
 
-	// Now gives the time at which a unit's run starts and ends. A scan calls it from
-	// several goroutines at once.
+	// Now gives the time at which a unit's run starts and ends, and the time of a
+	// scan's locks and of each heartbeat. A scan calls it from several goroutines at
+	// once.
 	Now func() time.Time
 
 	// Concurrency is how many units of a scan run at once. Less than one is one.

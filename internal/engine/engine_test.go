@@ -163,9 +163,8 @@ func (p *played) now() time.Time {
 	return time.Date(2026, time.December, 15, 12, int(p.ticks.Add(1)), 0, 0, time.UTC)
 }
 
-// scan begins a scan that holds the lock of the tests' Sub Account. The scan before
-// it gives the lock up.
-func (p *played) scan() int64 {
+// begin begins a scan that holds no lock. The scan before it gives its locks up.
+func (p *played) begin() int64 {
 	p.t.Helper()
 
 	if err := p.store.Unlock(p.t.Context(), p.scanId); err != nil {
@@ -175,11 +174,20 @@ func (p *played) scan() int64 {
 	if err != nil {
 		p.t.Fatalf("BeginScan gave the error %v", err)
 	}
+	p.scanId = scanId
+	return scanId
+}
+
+// scan begins a scan that holds the lock of the tests' Sub Account. The scan before
+// it gives the lock up.
+func (p *played) scan() int64 {
+	p.t.Helper()
+
+	scanId := p.begin()
 	held := []store.SubAccount{{ServiceProviderName: provider, SubAccountId: account}}
 	if err := p.store.Lock(p.t.Context(), scanId, held, p.now()); err != nil {
 		p.t.Fatalf("Lock gave the error %v", err)
 	}
-	p.scanId = scanId
 	return scanId
 }
 
