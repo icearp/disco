@@ -1,5 +1,6 @@
-# The checks a change must pass. CI runs `make check` and nothing else, so CI and a
-# developer run the same commands. The Go patch release and the vulnerability database
+# The checks a change must pass. CI runs `make check` for a pull request and
+# `make check-full` for a push to main, and nothing else, so CI and a developer run the
+# same commands. The Go patch release and the vulnerability database
 # can still differ between the two.
 #
 # Each target runs in every Go module of the repository. A nested module is not part of
@@ -25,8 +26,13 @@ define in_each_module
 	done
 endef
 
+# What every pull request must pass, and what a developer runs before a commit.
 .PHONY: check
 check: mod-check lint build test vuln licences
+
+# The full suite: `make check` with the slow tests. CI runs it on every push to main.
+.PHONY: check-full
+check-full: mod-check lint build test-full vuln licences
 
 # Changes nothing: fails when go.mod or go.sum is not tidy, or a downloaded module does
 # not match go.sum.
@@ -44,9 +50,38 @@ build:
 	$(call in_each_module,go build ./...)
 
 # The race detector needs cgo and a C compiler.
+#
+# The tests come in two tiers, which the project owner decided:
+# .claude/rules/ci.instructions.md, under Speed, has the rule. The build tag `full`
+# marks the full suite, and two tests of internal/endtoend read it.
+# - The crash test runs under the race detector in the full suite only, and without it
+#   in `make test`: its file carries `!race || full`. So the first line of `make test`
+#   runs no test of internal/endtoend, and the second runs the crash test.
+# - The million-resource test runs in the full suite only, and never under the race
+#   detector: its file carries `full && !race`.
 .PHONY: test
 test:
 	$(call in_each_module,CGO_ENABLED=1 go test -race -count=1 ./...)
+	go test -count=1 ./internal/endtoend/
+
+# The two runs of the full suite go on at once, to shorten the wait: the tests under
+# the race detector, the crash test among them, and internal/endtoend without it, for
+# the million-resource test. The second run has the crash test too, a second time,
+# without the race detector. --output-sync keeps the output of each run together.
+# The timeout is go test's limit for one package, 10 minutes by default. It is under
+# the limit of the CI job, so that a test that hangs ends with go test's list of
+# goroutines, and not with the job cut off.
+.PHONY: test-full
+test-full:
+	@$(MAKE) --no-print-directory -j2 --output-sync=target test-full-race test-full-norace
+
+.PHONY: test-full-race
+test-full-race:
+	$(call in_each_module,CGO_ENABLED=1 go test -race -count=1 -timeout 25m -tags full ./...)
+
+.PHONY: test-full-norace
+test-full-norace:
+	go test -count=1 -timeout 25m -tags full ./internal/endtoend/
 
 # `go run package@version` does not read this module's go.mod. Left alone it can build
 # govulncheck with an older Go than the module requires, and govulncheck then refuses to
