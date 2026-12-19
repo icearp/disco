@@ -8,6 +8,12 @@
 # directive that names no linter or gives no reason.
 version: "2"
 
+run:
+  # The tag of the full suite, so that the tests it marks are linted too. The Makefile,
+  # at its test targets, says what the tag is for.
+  build-tags:
+    - full
+
 linters:
   default: none
   enable:

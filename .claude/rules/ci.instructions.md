@@ -10,8 +10,9 @@ paths:
 
 ## One list of checks
 
-- The checks are targets of the `Makefile`. CI runs `make check` and decides nothing
-  else. If CI is ever split into jobs, the jobs together run every part of `check`.
+- The checks are targets of the `Makefile`. CI runs `make check` for a pull request
+  and `make check-full` for a push to main, and decides nothing else. If CI is ever
+  split into jobs, the jobs together run every part of the target that the event runs.
   Add a check to the `Makefile`, never to the workflow alone: a check that exists only
   in CI cannot be run before a push.
 - Every target runs in each Go module, the core and `plugin/`. A nested module is not
@@ -86,10 +87,30 @@ paths:
   result, not the runner time that is billed.
 - When you add or change a check, look for the faster way to the same proof. A repeat
   that is part of the proof stays, such as the golden tests that run twice.
-- Never buy speed with proof. Every test runs in full on every pull request, the slow
-  ones included: no short form, and no check skipped to save time. Two exceptions: a
-  test that needs the live sandbox needs credentials and stays on its schedule, and a
-  test that needs a platform disco is not yet built for waits for that platform.
+- Never buy speed with proof: no short form of a test, and no check skipped to save
+  time. Every test runs in full in one of two tiers, which the project owner decided.
+  `make check` runs on every pull request and before every commit. `make check-full`
+  is `make check` with the slow tests, and runs on every push to main. Two tests differ
+  between the tiers, both in `internal/endtoend`:
+  - The crash test, `TestAScanKilledAtRandomPoints`, runs without the race detector in
+    `make check` and with it in `make check-full`. With it, it takes minutes.
+  - The million-resource test, `TestAMillionResourcesInFlatMemory`, runs in
+    `make check-full` only, and never with the race detector. Without it, it takes
+    minutes. With it, inferred and not measured, it would take more than an hour: the
+    race detector made the crash test's scans about 18 times slower.
+- Every other test runs in `make check`, with the race detector. Ask the project owner
+  before you move a test out of `make check`. Two more exceptions: a test that needs
+  the live sandbox needs credentials and stays on its schedule, and a test that needs a
+  platform disco is not yet built for waits for that platform.
+- A failure of `make check-full` on main comes after the merge. After every merge,
+  wait for the run of main to end, and read its result before you merge anything else.
+  Look into a failure as a real defect, starting from the change just merged, and fix
+  it in the next pull request, before other work. The cause can be older: the crash
+  test's kills are random, and `govulncheck` reads the newest database.
+- The crash test's units hold 100 resources each. The project owner chose that size
+  over 300: with 300, and with the race detector, the test did not end within 10
+  minutes. The cost is a smaller commit for a kill to land in. It is not a cut to put
+  back.
 - Do not take `-count=1` or `-race` out of the `Makefile` to save time. A cached test
   result is not a run. The caches of the Go toolchain, modules, build and linter stay.
 - A second job is worth it only when it shortens the wait by more than the start-up it

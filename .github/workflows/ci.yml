@@ -1,5 +1,6 @@
 # The checks every change must pass. The checks themselves are in the Makefile: this
-# file only prepares the machine and runs `make check`.
+# file only prepares the machine and runs `make check` for a pull request, and
+# `make check-full`, which is `make check` with the slow tests, for a push to main.
 name: ci
 
 on:
@@ -21,7 +22,8 @@ jobs:
     # A Ubicloud runner with 2 vCPUs on x64. The label names the Ubuntu version.
     # `ubicloud-standard-2` is an alias for the version that Ubicloud makes its default.
     runs-on: ubicloud-standard-2-ubuntu-2604
-    timeout-minutes: 15
+    # A guard against a hang, not a limit on speed. The full suite takes longer.
+    timeout-minutes: ${{ github.event_name == 'push' && 30 || 15 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,4 +47,4 @@ jobs:
           version: ${{ steps.pins.outputs.golangci-lint }}
           install-only: true
 
-      - run: make check
+      - run: make ${{ github.event_name == 'push' && 'check-full' || 'check' }}

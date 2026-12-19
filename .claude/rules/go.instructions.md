@@ -78,7 +78,9 @@ paths:
 - Every goroutine has an owner that waits for it. Use `sync.WaitGroup.Go` or an
   `errgroup`; never start one that nothing waits for.
 - Wait for a state, never for a length of time. No `time.Sleep` to let something finish.
-- Run the tests with the race detector.
+- Run the tests with the race detector, through `make check` or `make check-full`. A
+  bare `go test -race ./...` builds neither the crash test nor the million-resource
+  test of `internal/endtoend`: the `Makefile` says why at its test targets.
 
 ## Style
 
