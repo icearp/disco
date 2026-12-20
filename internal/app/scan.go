@@ -86,6 +86,17 @@ type Request struct {
 	UnitTimeout time.Duration `json:"UnitTimeout,omitzero"`
 }
 
+// Pace is how a resume runs its units where that is not how the scan began. A nil
+// field keeps the scan's own value.
+type Pace struct {
+	// Concurrency is how many units of the resume run at once. Less than one is one.
+	Concurrency *int
+
+	// UnitTimeout is how long a unit of the resume may keep the core waiting for its
+	// records. Zero, or less, is no time-out.
+	UnitTimeout *time.Duration
+}
+
 // planned is what the scan row holds of a scan, as JSON: its request, and the places
 // that the scan found when it began. A resume plans the scan again from them, so it
 // runs the units that the scan planned, and no others.
@@ -166,7 +177,9 @@ func (s Scanner) Start(ctx context.Context, request Request) (report Report, err
 // had ended is left as it is, and any other is recorded as Ended, and gives up the
 // scan locks that it still holds.
 //
-// Once the scan runs again, with the concurrency and the unit time-out it began with,
+// The scan runs again with the concurrency and the unit time-out of pace, and with
+// those it began with where pace has none. The scan row keeps the values that the scan
+// began with. Once the scan runs again,
 // its row ends as Start's does, but for a run that ran no unit, such as one that got
 // no scan lock: the scan gives up the locks it holds, which the resume had renewed,
 // and the row gets back the state and the end that it had just before the resume.
@@ -175,13 +188,13 @@ func (s Scanner) Start(ctx context.Context, request Request) (report Report, err
 // Resume picks the units before the scan runs again, so another process that resumes
 // the scan and ends in between has its units run once more. The store keeps the row
 // of a unit that was complete in the scan.
-func (s Scanner) Resume(ctx context.Context, scanId int64) (report Report, err error) {
+func (s Scanner) Resume(ctx context.Context, scanId int64, pace Pace) (report Report, err error) {
 	report.ScanId = scanId
 	if s.PluginSHA256 == "" {
 		return report, ErrNoPluginSHA256
 	}
 	descriptor := s.Provider.Descriptor()
-	before, scan, err := s.resumable(ctx, scanId, descriptor)
+	before, scan, err := s.resumable(ctx, scanId, descriptor, pace)
 	if err != nil {
 		return report, err
 	}
@@ -192,7 +205,7 @@ func (s Scanner) Resume(ctx context.Context, scanId int64) (report Report, err e
 	defer func() { err = errors.Join(err, closeSession(session, descriptor)) }()
 
 	principal := session.Identity().PrincipalId
-	if err = samePrincipal(scanId, before.PrincipalId, principal, descriptor.Key, scan.Request); err != nil {
+	if err = samePrincipal(scanId, before.PrincipalId, principal, descriptor.Key, pace.of(scan.Request), pace); err != nil {
 		return report, err
 	}
 	units, err := s.rest(ctx, descriptor, scanId, scan)
@@ -204,7 +217,7 @@ func (s Scanner) Resume(ctx context.Context, scanId int64) (report Report, err e
 	}
 	was, err := s.Store.ResumeScan(ctx, scanId, s.Now())
 	if err != nil {
-		return report, s.refused(scanId, err)
+		return report, refused(scanId, pace, err)
 	}
 	if len(units) == 0 {
 		// Another process may have ended the scan since it was read: its end stays.
@@ -214,23 +227,37 @@ func (s Scanner) Resume(ctx context.Context, scanId int64) (report Report, err e
 		}
 		return report, errors.Join(s.release(ctx, scanId), s.end(ctx, scanId, store.ScanEnded, ended))
 	}
-	report.Results, err = s.run(ctx, session, scan.Request, scanId, units, &was)
+	report.Results, err = s.run(ctx, session, pace.of(scan.Request), scanId, units, &was)
 	return report, err
 }
 
+// of returns a request with the concurrency and the unit time-out that a resume was
+// given in place of the scan's own.
+func (p Pace) of(request Request) Request {
+	if p.Concurrency != nil {
+		request.Concurrency = *p.Concurrency
+	}
+	if p.UnitTimeout != nil {
+		request.UnitTimeout = *p.UnitTimeout
+	}
+	return request
+}
+
 // refused says why the store refused to resume a scan, and what to do.
-func (s Scanner) refused(scanId int64, err error) error {
+func refused(scanId int64, pace Pace, err error) error {
 	if errors.Is(err, store.ErrScanRuns) {
 		return fmt.Errorf("scan %d runs in another process, or did less than %s ago: %w. "+
-			"Wait for it to end, or run `disco scan resume %d` again in %s", scanId, store.StaleAfter,
-			store.ErrScanRuns, scanId, store.StaleAfter)
+			"Wait for it to end, or run `%s` again in %s", scanId, store.StaleAfter,
+			store.ErrScanRuns, resumeCommand(scanId, pace), store.StaleAfter)
 	}
 	return err
 }
 
 // samePrincipal gives an error that wraps ErrChanged unless the session's principal is
-// the scan's, and neither is empty.
-func samePrincipal(scanId int64, began, now, key string, request Request) error {
+// the scan's, and neither is empty. pace is what the resume was given, and request is
+// the scan's with pace in it: the commands that the error prints run as the resume was
+// asked to.
+func samePrincipal(scanId int64, began, now, key string, request Request, pace Pace) error {
 	switch {
 	case began == "":
 		return fmt.Errorf("%w: scan %d recorded no principal, so it cannot be resumed. Run `%s` for a new scan",
@@ -240,15 +267,18 @@ func samePrincipal(scanId int64, began, now, key string, request Request) error 
 			"Run `%s` for a new scan", ErrChanged, key, scanId, startCommand(key, request))
 	case now != began:
 		return fmt.Errorf("%w: scan %d ran as %s, and you are signed in as %s. "+
-			"Sign in as %s and run `disco scan resume %d` again, or run `%s`", ErrChanged, scanId,
-			printable(began), printable(now), printable(began), scanId, startCommand(key, request))
+			"Sign in as %s and run `%s` again, or run `%s`", ErrChanged, scanId,
+			printable(began), printable(now), printable(began), resumeCommand(scanId, pace), startCommand(key, request))
 	}
 	return nil
 }
 
 // resumable reads a scan's row and what it planned, and gives an error when the row's
-// provider or plugin executable is not the Scanner's, or the plan cannot be read.
-func (s Scanner) resumable(ctx context.Context, scanId int64, descriptor plugin.Descriptor) (store.Scan, planned, error) {
+// provider or plugin executable is not the Scanner's, or the plan cannot be read. The
+// start command that an error prints has the pace that the resume was given.
+func (s Scanner) resumable(
+	ctx context.Context, scanId int64, descriptor plugin.Descriptor, pace Pace,
+) (store.Scan, planned, error) {
 	var stored planned
 	scan, found, err := s.Store.ReadScan(ctx, scanId)
 	if err != nil {
@@ -274,7 +304,7 @@ func (s Scanner) resumable(ctx context.Context, scanId int64, descriptor plugin.
 		return scan, stored, fmt.Errorf("%w: scan %d ran with another build of the plugin %s: "+
 			"version %q, whose executable had the SHA-256 %s, and it is version %q with the SHA-256 %s now. Run `%s`",
 			ErrChanged, scanId, descriptor.Key, scan.PluginVersion, scan.PluginSHA256, s.PluginVersion, s.PluginSHA256,
-			startCommand(descriptor.Key, stored.Request))
+			startCommand(descriptor.Key, pace.of(stored.Request)))
 	}
 	return scan, stored, nil
 }
