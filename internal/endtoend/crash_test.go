@@ -80,7 +80,8 @@ const (
 // A run that nothing killed must succeed, and leave its scan ended with a complete
 // unit in every place. A core whose plugin died must end by itself and leave no scan
 // running. No run, killed or not, may run again a unit that its scan had completed, or
-// leave a unit changed without a new attempt. No run may report a data race.
+// leave a unit changed without a new attempt. The fake provider has no unit that runs
+// after another, so no resume has a complete parent to run again. No run may report a data race.
 func TestAScanKilledAtRandomPoints(t *testing.T) {
 	t.Parallel()
 
@@ -388,8 +389,9 @@ func (c *crashing) unitsToResume(verb []string) map[string]unitRun {
 }
 
 // resumedOnlyWhatWasLeft checks the run of verb against the outcome rows that
-// unitsToResume gave before it. A resume runs only the units that did not complete, so
-// a complete unit has no new attempt. And a unit with no new attempt is as it was: an
+// unitsToResume gave before it. A resume runs the units that did not complete, and
+// the fake provider has no parent for it to run again with them, so a complete unit
+// has no new attempt. And a unit with no new attempt is as it was: an
 // attempt writes its records and counts itself in one transaction, so a kill leaves
 // both or neither.
 func (c *crashing) resumedOnlyWhatWasLeft(verb []string, before map[string]unitRun) {
