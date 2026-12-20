@@ -39,6 +39,11 @@ var (
 
 	// ErrNoResourceId is the error of a record with an empty ResourceId.
 	ErrNoResourceId = errors.New("the record has no ResourceId")
+
+	// ErrOtherSubAccount is the error of a record whose Sub Account is not its unit's.
+	// The end of a unit checks the lock of the unit's Sub Account alone, so such a
+	// record would be written under a lock that nothing checked.
+	ErrOtherSubAccount = errors.New("the record's Sub Account is not its unit's")
 )
 
 // StaleAfter is how old the heartbeat of a scan lock may be. A lock with an older
@@ -232,7 +237,10 @@ type Rules func(ctx context.Context, inventory change.Inventory, unit change.Uni
 // goroutine uses it.
 type Staging interface {
 	// Stage keeps one record until the unit ends. A record with a ResourceId that the
-	// unit has staged before takes the place of that record.
+	// unit has staged before takes the place of that record. Stage fails with
+	// [ErrNoResourceId] for a record with no ResourceId, with [ErrOtherSubAccount] for
+	// one whose Sub Account is not the unit's, with [ErrEnded] after the unit's end, and
+	// with [ErrClosed] after the store's Close.
 	Stage(ctx context.Context, record Record) error
 
 	// Complete ends the unit in one transaction: it runs the rules over the staged

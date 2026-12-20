@@ -47,6 +47,9 @@ func (g *staging) Stage(ctx context.Context, record store.Record) error {
 	if record.ResourceId == "" {
 		return fmt.Errorf("stage a record of the type %s: %w", record.ResourceType, store.ErrNoResourceId)
 	}
+	if record.SubAccountId != g.unit.SubAccountId {
+		return fmt.Errorf("stage the record %s: %w", record.ResourceId, store.ErrOtherSubAccount)
+	}
 	row, err := g.row(record)
 	if err != nil {
 		return err
