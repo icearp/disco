@@ -36,6 +36,8 @@ CREATE TABLE ScanUnit (
   RecordCount         INTEGER NOT NULL,   -- of the attempt that gave the outcome
   UnreadCount         INTEGER NOT NULL,   -- the unread calls of that attempt's records
   Error               TEXT,
+  LastAttemptOutcome  TEXT,               -- of the last attempt, where the row holds a complete run and that attempt was not complete
+  LastAttemptError    TEXT,               -- the error of that attempt
   UnitStart           TEXT NOT NULL,      -- of the first attempt
   UnitEnd             TEXT NOT NULL       -- of the attempt that gave the outcome
 ) STRICT;

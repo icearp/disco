@@ -291,6 +291,13 @@ type UnitRun struct {
 	UnreadCount int
 	Error       string
 
+	// LastAttemptOutcome and LastAttemptError are of the unit's last attempt in the
+	// scan where that attempt ended otherwise than Outcome says: the row holds a
+	// complete run, and a later attempt was not complete. Both are empty for any
+	// other row.
+	LastAttemptOutcome Outcome
+	LastAttemptError   string
+
 	// Started is when the unit's first try in the scan began, and Ended is when the
 	// attempt that gave the outcome ended.
 	Started time.Time

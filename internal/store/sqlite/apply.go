@@ -365,7 +365,8 @@ VALUES (?, ?, ?, ?, 'Resource', ?, ?, NULLIF(?, ''), ?)`
 //
 // A unit that was Complete in the scan and ends otherwise in a later try keeps the row
 // of its complete run, with one attempt more. That run's records and deletions are
-// stored, and a later scan looks for it by the outcome.
+// stored, and a later scan looks for it by the outcome. The row then shows the outcome
+// and the error of that later try as its last attempt, until a complete run takes it.
 func (v *view) finish(ctx context.Context) error {
 	unit := v.staging.unit
 	// kept is true of a row that holds a complete run when the attempt that ends is
@@ -384,6 +385,8 @@ ON CONFLICT (ScanId, ServiceProviderName, CollectorId, SubAccountId, COALESCE(Re
   RecordCount = iif(` + kept + `, RecordCount, excluded.RecordCount),
   UnreadCount = iif(` + kept + `, UnreadCount, excluded.UnreadCount),
   Error = iif(` + kept + `, Error, excluded.Error),
+  LastAttemptOutcome = iif(` + kept + `, excluded.Outcome, NULL),
+  LastAttemptError = iif(` + kept + `, excluded.Error, NULL),
   UnitEnd = iif(` + kept + `, UnitEnd, excluded.UnitEnd)`
 	changed, err := v.exec(ctx, outcome, append(v.identity(), unit.ScanId, string(v.ending.Outcome), v.staging.staged,
 		v.ending.Error, timeText(unit.Started), timeText(v.ending.Ended), v.staging.key)...)
