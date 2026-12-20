@@ -363,7 +363,7 @@ func TestAResumedScan(t *testing.T) {
 		t.Fatalf("the stopped scan's state is %s, want Interrupted", scan.State)
 	}
 
-	report, err := p.scanner(fakeprovider.New(), sha256).Resume(t.Context(), scanId)
+	report, err := p.scanner(fakeprovider.New(), sha256).Resume(t.Context(), scanId, app.Pace{})
 	if err != nil {
 		t.Fatalf("Resume gave the error %v", err)
 	}
@@ -379,7 +379,7 @@ func TestAResumedScan(t *testing.T) {
 
 	// A scan with nothing left to run is left as it is.
 	before := p.row(scanId)
-	if report, err = p.scanner(fakeprovider.New(), sha256).Resume(t.Context(), scanId); err != nil || len(report.Results) != 0 {
+	if report, err = p.scanner(fakeprovider.New(), sha256).Resume(t.Context(), scanId, app.Pace{}); err != nil || len(report.Results) != 0 {
 		t.Errorf("a second Resume gave %d results and the error %v, want none and no error", len(report.Results), err)
 	}
 	if after := p.row(scanId); after != before {
@@ -415,7 +415,7 @@ func TestAResumeThatGetsNoLock(t *testing.T) {
 				before.State, before.Ended = store.ScanInterrupted, before.Heartbeat
 			}
 
-			report, err := p.scanner(fakeprovider.New(), sha256).Resume(t.Context(), scanId)
+			report, err := p.scanner(fakeprovider.New(), sha256).Resume(t.Context(), scanId, app.Pace{})
 			if !errors.Is(err, store.ErrSuperseded) {
 				t.Errorf("Resume gave the error %v, want store.ErrSuperseded", err)
 			}
@@ -440,7 +440,7 @@ func TestAResumeThatStopsAgain(t *testing.T) {
 	before := p.row(scanId)
 
 	failing := twisted{Provider: fakeprovider.New(), failing: plugin.ErrCredentialsExpired}
-	report, err := p.scanner(failing, sha256).Resume(t.Context(), scanId)
+	report, err := p.scanner(failing, sha256).Resume(t.Context(), scanId, app.Pace{})
 	if !errors.Is(err, plugin.ErrCredentialsExpired) {
 		t.Errorf("Resume gave the error %v, want one that wraps plugin.ErrCredentialsExpired", err)
 	}
@@ -493,7 +493,7 @@ func TestAResumeOfANarrowedScan(t *testing.T) {
 	}
 
 	again := twisted{Provider: fakeprovider.New(), other: true, regions: regions, opened: &opened}
-	resumed, err := p.scanner(again, sha256).Resume(t.Context(), report.ScanId)
+	resumed, err := p.scanner(again, sha256).Resume(t.Context(), report.ScanId, app.Pace{})
 	if err != nil {
 		t.Fatalf("Resume gave the error %v", err)
 	}
@@ -524,7 +524,7 @@ func TestASessionThatFailsToClose(t *testing.T) {
 	}
 
 	scanId := p.interrupted()
-	if _, err = p.scanner(twisted{Provider: fakeprovider.New(), closing: closing}, sha256).Resume(t.Context(), scanId); !errors.Is(err, plugin.ErrUnavailable) {
+	if _, err = p.scanner(twisted{Provider: fakeprovider.New(), closing: closing}, sha256).Resume(t.Context(), scanId, app.Pace{}); !errors.Is(err, plugin.ErrUnavailable) {
 		t.Errorf("Resume gave the error %v, want one that wraps plugin.ErrUnavailable", err)
 	}
 	if scan := p.row(scanId); scan.State != store.ScanEnded {
@@ -553,7 +553,7 @@ func TestAResumeWithNoPrincipal(t *testing.T) {
 				t.Fatalf("Start gave the error %v, want one that wraps plugin.ErrCredentialsExpired", err)
 			}
 			resuming := twisted{Provider: fakeprovider.New(), anonymous: !test.now}
-			_, err = p.scanner(resuming, sha256).Resume(t.Context(), report.ScanId)
+			_, err = p.scanner(resuming, sha256).Resume(t.Context(), report.ScanId, app.Pace{})
 			if !errors.Is(err, app.ErrChanged) {
 				t.Errorf("Resume gave the error %v, want app.ErrChanged", err)
 			}
@@ -570,33 +570,66 @@ func TestAResumeWithNoPrincipal(t *testing.T) {
 		p := play(t)
 		scanId := p.interrupted()
 		escaping := twisted{Provider: fakeprovider.New(), principal: "fake:principal/\x1b[2J\u009bother"}
-		_, err := p.scanner(escaping, sha256).Resume(t.Context(), scanId)
+		_, err := p.scanner(escaping, sha256).Resume(t.Context(), scanId, app.Pace{})
 		if err == nil || strings.ContainsFunc(err.Error(), unicode.IsControl) {
 			t.Errorf("Resume gave the error %q, want one with no control characters", err)
 		}
 	})
 }
 
-// TestAResumeKeepsThePaceOfTheScan covers "API pressure" and "Time-outs" under
-// "Operations" in the design: a resume runs with the concurrency and the unit time-out
-// that the scan began with, which `scan resume` cannot be given.
-func TestAResumeKeepsThePaceOfTheScan(t *testing.T) {
+// TestThePaceOfAResume covers "Long scans resume" under "CLI surface" in the design: a resume
+// runs with the concurrency and the unit time-out that it is given, whatever the scan
+// began with, and with those that the scan began with where it is given none. A unit
+// time-out of zero is none, also for a resume of a scan that began with one.
+func TestThePaceOfAResume(t *testing.T) {
 	t.Parallel()
 
 	regions := []plugin.Region{{RegionId: fakeprovider.RegionId}, {RegionId: "fake-region-2"}}
 	// A unit time-out lets the next unit start while the plugin still runs the last
 	// one, so the concurrency is tested without one.
+	one, two, none, short := 1, 2, time.Duration(0), 20*time.Millisecond
 	for name, test := range map[string]struct {
 		paced   app.Request
+		pace    app.Pace
 		resumed twisted
+
+		// together is how many units of a resume that gathers wait together.
+		together int
+
+		// cut is true where the units hang until the context of the resume ends.
+		cut bool
 	}{
-		"TheConcurrency": {
-			paced:   app.Request{Concurrency: 2},
-			resumed: twisted{Provider: fakeprovider.New(), regions: regions, gathering: gather(2)},
+		"TheConcurrencyOfTheScan": {
+			paced:    app.Request{Concurrency: 2},
+			resumed:  twisted{Provider: fakeprovider.New(), regions: regions, gathering: gather(2)},
+			together: 2,
 		},
-		"TheUnitTimeout": {
-			paced:   app.Request{UnitTimeout: 20 * time.Millisecond},
+		"TheUnitTimeoutOfTheScan": {
+			paced:   app.Request{UnitTimeout: short},
 			resumed: twisted{Provider: fakeprovider.New(), regions: regions, hang: true},
+		},
+		"AHigherConcurrencyOfItsOwn": {
+			paced:    app.Request{Concurrency: 1},
+			pace:     app.Pace{Concurrency: &two},
+			resumed:  twisted{Provider: fakeprovider.New(), regions: regions, gathering: gather(2)},
+			together: 2,
+		},
+		"ALowerConcurrencyOfItsOwn": {
+			paced:    app.Request{Concurrency: 2},
+			pace:     app.Pace{Concurrency: &one},
+			resumed:  twisted{Provider: fakeprovider.New(), regions: regions, gathering: gather(2)},
+			together: 1,
+		},
+		"AUnitTimeoutOfItsOwn": {
+			paced:   app.Request{UnitTimeout: time.Hour},
+			pace:    app.Pace{UnitTimeout: &short},
+			resumed: twisted{Provider: fakeprovider.New(), regions: regions, hang: true},
+		},
+		"NoUnitTimeoutOfItsOwn": {
+			paced:   app.Request{UnitTimeout: short},
+			pace:    app.Pace{UnitTimeout: &none},
+			resumed: twisted{Provider: fakeprovider.New(), regions: regions, hang: true},
+			cut:     true,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -609,21 +642,83 @@ func TestAResumeKeepsThePaceOfTheScan(t *testing.T) {
 				t.Fatalf("Start gave the error %v, want one that wraps plugin.ErrCredentialsExpired", err)
 			}
 
-			// Without the unit time-out, the units that hang end only with ctx.
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			// Without a unit time-out, the units that hang end only with ctx.
+			wait := 10 * time.Second
+			if test.cut {
+				wait = time.Second
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), wait)
 			defer cancel()
-			again, err := p.scanner(test.resumed, sha256).Resume(ctx, report.ScanId)
+			again, err := p.scanner(test.resumed, sha256).Resume(ctx, report.ScanId, test.pace)
+			if test.cut {
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("Resume gave the error %v, want its units to hang until the context ended", err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("Resume gave the error %v", err)
 			}
 			if len(again.Results) != 2 {
 				t.Errorf("the resume ran %+v, want two units", again.Results)
 			}
-			if gathering := test.resumed.gathering; gathering != nil && gathering.gathered != 2 {
-				t.Errorf("at most %d units of the resume waited together, want 2", gathering.gathered)
+			if gathering := test.resumed.gathering; gathering != nil && gathering.gathered != test.together {
+				t.Errorf("at most %d units of the resume waited together, want %d", gathering.gathered, test.together)
 			}
 		})
 	}
+}
+
+// TestAResumeDoesNotStoreItsPace covers "Long scans resume" under "CLI surface" in the
+// design: the concurrency and the unit time-out that one resume is given are for that
+// resume alone. The scan began with neither, so the next resume, which is given none,
+// runs one unit at a time, and its units that hang do so until its context ends.
+func TestAResumeDoesNotStoreItsPace(t *testing.T) {
+	t.Parallel()
+
+	regions := []plugin.Region{{RegionId: fakeprovider.RegionId}, {RegionId: "fake-region-2"}}
+	stopping := twisted{Provider: fakeprovider.New(), regions: regions, failing: plugin.ErrCredentialsExpired}
+	// interrupted starts a scan of two units and resumes it once with pace. Both runs
+	// end with neither unit complete.
+	interrupted := func(t *testing.T, p *played, pace app.Pace) int64 {
+		t.Helper()
+		report, err := p.scanner(stopping, sha256).Start(t.Context(), app.Request{})
+		if !errors.Is(err, plugin.ErrCredentialsExpired) {
+			t.Fatalf("Start gave the error %v, want one that wraps plugin.ErrCredentialsExpired", err)
+		}
+		if _, err = p.scanner(stopping, sha256).Resume(t.Context(), report.ScanId, pace); !errors.Is(err, plugin.ErrCredentialsExpired) {
+			t.Fatalf("the resume with its own pace gave the error %v, want one that wraps plugin.ErrCredentialsExpired", err)
+		}
+		return report.ScanId
+	}
+
+	t.Run("TheConcurrency", func(t *testing.T) {
+		t.Parallel()
+
+		p, two := play(t), 2
+		scanId := interrupted(t, p, app.Pace{Concurrency: &two})
+		gathering := twisted{Provider: fakeprovider.New(), regions: regions, gathering: gather(2)}
+		again, err := p.scanner(gathering, sha256).Resume(t.Context(), scanId, app.Pace{})
+		if err != nil || len(again.Results) != 2 {
+			t.Fatalf("the resume with no concurrency ran %+v and gave the error %v, want two units and none", again.Results, err)
+		}
+		if gathered := gathering.gathering.gathered; gathered != 1 {
+			t.Errorf("at most %d units of the resume waited together, want 1", gathered)
+		}
+	})
+
+	t.Run("TheUnitTimeout", func(t *testing.T) {
+		t.Parallel()
+
+		p, short := play(t), 20*time.Millisecond
+		scanId := interrupted(t, p, app.Pace{UnitTimeout: &short})
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		hanging := twisted{Provider: fakeprovider.New(), regions: regions, hang: true}
+		if _, err := p.scanner(hanging, sha256).Resume(ctx, scanId, app.Pace{}); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("the resume with no unit time-out gave %v, want its units to hang until the context ended", err)
+		}
+	})
 }
 
 // endless is a store whose EndScan and Unlock fail: the process dies before it records
@@ -656,12 +751,12 @@ func TestAScanWhoseEndWasLost(t *testing.T) {
 	if err == nil {
 		t.Fatal("Start gave no error, want the one of EndScan")
 	}
-	if _, err = p.scanner(fakeprovider.New(), sha256).Resume(t.Context(), report.ScanId); !errors.Is(err, store.ErrScanRuns) {
+	if _, err = p.scanner(fakeprovider.New(), sha256).Resume(t.Context(), report.ScanId, app.Pace{}); !errors.Is(err, store.ErrScanRuns) {
 		t.Errorf("Resume of the scan before its heartbeat is stale gave the error %v, want store.ErrScanRuns", err)
 	}
 	p.advance(store.StaleAfter + time.Minute)
 
-	again, err := p.scanner(fakeprovider.New(), sha256).Resume(t.Context(), report.ScanId)
+	again, err := p.scanner(fakeprovider.New(), sha256).Resume(t.Context(), report.ScanId, app.Pace{})
 	if err != nil || len(again.Results) != 0 {
 		t.Errorf("Resume gave %d results and the error %v, want none and no error", len(again.Results), err)
 	}
@@ -698,7 +793,7 @@ func TestAScanEndedMeanwhile(t *testing.T) {
 		}
 	}
 
-	if _, err = p.scanner(twisted{Provider: fakeprovider.New(), opening: other}, sha256).Resume(t.Context(), report.ScanId); err != nil {
+	if _, err = p.scanner(twisted{Provider: fakeprovider.New(), opening: other}, sha256).Resume(t.Context(), report.ScanId, app.Pace{}); err != nil {
 		t.Errorf("Resume gave the error %v", err)
 	}
 	if scan := p.row(report.ScanId); scan.State != store.ScanEnded || !scan.Ended.Equal(ended) {
@@ -732,7 +827,7 @@ func TestAResumeRunsWhatTheScanPlanned(t *testing.T) {
 			}
 
 			now := twisted{Provider: fakeprovider.New(), regions: test.now}
-			again, err := p.scanner(now, sha256).Resume(t.Context(), report.ScanId)
+			again, err := p.scanner(now, sha256).Resume(t.Context(), report.ScanId, app.Pace{})
 			if err != nil {
 				t.Fatalf("Resume gave the error %v", err)
 			}
@@ -777,7 +872,7 @@ func TestTwoResumesAtOnce(t *testing.T) {
 			t.Errorf("the other process's ResumeScan gave the error %v", err)
 		}
 	}
-	report, err := p.scanner(twisted{Provider: fakeprovider.New(), opening: first}, sha256).Resume(t.Context(), scanId)
+	report, err := p.scanner(twisted{Provider: fakeprovider.New(), opening: first}, sha256).Resume(t.Context(), scanId, app.Pace{})
 	if !errors.Is(err, store.ErrScanRuns) || len(report.Results) != 0 {
 		t.Errorf("Resume ran %+v and gave the error %v, want nothing run and store.ErrScanRuns", report.Results, err)
 	}
@@ -809,7 +904,7 @@ func TestAResumeAfterAnotherEnded(t *testing.T) {
 		}
 	}
 
-	_, err := p.scanner(twisted{Provider: fakeprovider.New(), opening: other}, sha256).Resume(t.Context(), scanId)
+	_, err := p.scanner(twisted{Provider: fakeprovider.New(), opening: other}, sha256).Resume(t.Context(), scanId, app.Pace{})
 	if !errors.Is(err, store.ErrSuperseded) {
 		t.Errorf("Resume gave the error %v, want store.ErrSuperseded", err)
 	}
@@ -837,7 +932,7 @@ func TestAResumeThatRunsNothingGivesUpItsLocks(t *testing.T) {
 	defer cancel()
 	resuming := p.scanner(fakeprovider.New(), sha256)
 	resuming.Store = cancelling{Store: p.store, cancel: cancel}
-	report, err := resuming.Resume(ctx, scanId)
+	report, err := resuming.Resume(ctx, scanId, app.Pace{})
 	ran := slices.ContainsFunc(report.Results, func(result engine.Result) bool { return result.Attempts > 0 })
 	if !errors.Is(err, context.Canceled) || len(report.Results) == 0 || ran {
 		t.Fatalf("Resume ran %+v and gave the error %v, want no unit run and context.Canceled", report.Results, err)
@@ -885,7 +980,7 @@ func TestAResumeThatIsRefused(t *testing.T) {
 				pluginSHA256 = sha256
 			}
 
-			if _, err := p.scanner(test.provider, pluginSHA256).Resume(t.Context(), scanId); !errors.Is(err, test.want) {
+			if _, err := p.scanner(test.provider, pluginSHA256).Resume(t.Context(), scanId, app.Pace{}); !errors.Is(err, test.want) {
 				t.Errorf("Resume gave the error %v, want %v", err, test.want)
 			}
 			if after := p.row(scanId); after != before {
@@ -898,7 +993,7 @@ func TestAResumeThatIsRefused(t *testing.T) {
 		t.Parallel()
 
 		p := play(t)
-		if _, err := p.scanner(fakeprovider.New(), sha256).Resume(t.Context(), 7); !errors.Is(err, store.ErrNoScan) {
+		if _, err := p.scanner(fakeprovider.New(), sha256).Resume(t.Context(), 7, app.Pace{}); !errors.Is(err, store.ErrNoScan) {
 			t.Errorf("Resume gave the error %v, want store.ErrNoScan", err)
 		}
 	})
@@ -912,7 +1007,7 @@ func TestAResumeThatIsRefused(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BeginScan gave the error %v", err)
 		}
-		if _, err = p.scanner(fakeprovider.New(), sha256).Resume(t.Context(), scanId); !errors.Is(err, store.ErrScanRuns) {
+		if _, err = p.scanner(fakeprovider.New(), sha256).Resume(t.Context(), scanId, app.Pace{}); !errors.Is(err, store.ErrScanRuns) {
 			t.Errorf("Resume gave the error %v, want store.ErrScanRuns", err)
 		}
 	})
@@ -937,7 +1032,7 @@ func TestAResumeThatIsRefused(t *testing.T) {
 				t.Fatalf("EndScan gave the error %v", err)
 			}
 			var unread *app.OptionsError
-			if _, err = p.scanner(fakeprovider.New(), sha256).Resume(t.Context(), scanId); !errors.As(err, &unread) ||
+			if _, err = p.scanner(fakeprovider.New(), sha256).Resume(t.Context(), scanId, app.Pace{}); !errors.As(err, &unread) ||
 				unread.ScanId != scanId || unread.Cause == nil {
 				t.Errorf("Resume gave the error %v, want an *app.OptionsError of scan %d with its cause", err, scanId)
 			}
@@ -966,7 +1061,7 @@ func TestAScannerWithNoPluginSHA256(t *testing.T) {
 	if _, err := blind.Start(t.Context(), app.Request{}); !errors.Is(err, app.ErrNoPluginSHA256) {
 		t.Errorf("Start gave the error %v, want app.ErrNoPluginSHA256", err)
 	}
-	if _, err := blind.Resume(t.Context(), scanId); !errors.Is(err, app.ErrNoPluginSHA256) {
+	if _, err := blind.Resume(t.Context(), scanId, app.Pace{}); !errors.Is(err, app.ErrNoPluginSHA256) {
 		t.Errorf("Resume gave the error %v, want app.ErrNoPluginSHA256", err)
 	}
 	if after := p.row(scanId); after != before {

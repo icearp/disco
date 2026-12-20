@@ -136,7 +136,7 @@ func runCore(ctx context.Context, args []string) (err error) {
 		if err != nil {
 			return err
 		}
-		_, err = scanner.Resume(ctx, scanId)
+		_, err = scanner.Resume(ctx, scanId, app.Pace{})
 		return err
 	default:
 		return fmt.Errorf("the core has no verb %q", verb)
