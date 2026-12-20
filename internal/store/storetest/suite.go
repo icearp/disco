@@ -67,6 +67,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"ARecordStagedTwice":          stagedTwice,
 		"AStagingThatHasEnded":        endedStaging,
 		"ARecordWithNoResourceId":     noResourceId,
+		"ARecordOfAnotherSubAccount":  otherSubAccount,
 		"ProvidersAreApart":           providersAreApart,
 	}
 	for _, tests := range []map[string]func(*testing.T, *played){unitTests, lockTests(), scanTests()} {
@@ -106,11 +107,14 @@ type run struct {
 	// has a name that sorts after t.thing, so that a backend which reads the runs of
 	// any collector meets the wrong one first.
 	collector string
-	region    string
-	outcome   store.Outcome
-	failure   string
-	rules     store.Rules
-	records   []store.Record
+
+	// subAccount is the unit's Sub Account: 111122223333 unless a test names another.
+	subAccount string
+	region     string
+	outcome    store.Outcome
+	failure    string
+	rules      store.Rules
+	records    []store.Record
 
 	// unlocked is set by a test that takes the scan locks itself. For any other unit
 	// the suite takes the lock of the unit's Sub Account as the unit begins.
@@ -184,13 +188,16 @@ func (p *played) begin(scanId int64, unit *run) store.Staging {
 	if unit.collector == "" {
 		unit.collector, resourceType = "t.thing", "T::Thing"
 	}
+	if unit.subAccount == "" {
+		unit.subAccount = "111122223333"
+	}
 	unit.started = p.clock.next()
 	if !unit.unlocked {
-		p.lock(scanId, unit.started, store.SubAccount{ServiceProviderName: unit.provider, SubAccountId: "111122223333"})
+		p.lock(scanId, unit.started, store.SubAccount{ServiceProviderName: unit.provider, SubAccountId: unit.subAccount})
 	}
 	staging, err := p.store.BeginUnit(p.t.Context(), store.Unit{
 		ScanId: scanId, ServiceProviderName: unit.provider, CollectorId: unit.collector, ServiceName: "Test Service",
-		SubAccountId: "111122223333", RegionId: unit.region, ResourceTypes: []string{resourceType},
+		SubAccountId: unit.subAccount, RegionId: unit.region, ResourceTypes: []string{resourceType},
 		Schema: p.schema(), Replacement: map[string]string{"T::Thing": "UniqueId"}, Started: unit.started.In(elsewhere()),
 	})
 	if err != nil {
@@ -815,7 +822,7 @@ func storedCopyIsRefreshed(t *testing.T, p *played) {
 		record.ManagedBy, record.OwnerAccountId, record.OwnerAccountName = "ServiceProvider", "444455556666", "shared"
 	})
 	scanId := p.scan()
-	p.complete(scanId, &run{region: "us-east-1", records: []store.Record{moved}})
+	p.complete(scanId, &run{subAccount: "444455556666", region: "us-east-1", records: []store.Record{moved}})
 	p.wantPeriods(scanId)
 	got, found := p.current(provider, "thing/a")
 	if !found || !reflect.DeepEqual(got, moved) {
@@ -925,22 +932,33 @@ func resourceAnotherUnitSaw(t *testing.T, p *played) {
 	p.complete(two, west)
 	p.wantPeriods(two, period{change.Modified, "thing/a", "", oneStarted, west.ended})
 
-	three := p.scan()
+	three, threeStarted := p.scanAt()
 	south := in("sa-east-1", `{"Size":3}`)
 	p.complete(three, south)
 	p.wantPeriods(three, period{change.Modified, "thing/a", "", twoStarted, south.ended})
 
-	// A record that names another Sub Account or another type than its unit leaves a
-	// row outside the unit's scope and types, so the unit does not count as the one
-	// that saw the resource.
-	for _, outside := range []func(*store.Record){
-		func(record *store.Record) { record.SubAccountId = "444455556666" },
-		func(record *store.Record) { record.ResourceType = "T::Else" },
+	// A unit of another Sub Account, and a record that names another type than its
+	// unit, each leave a row outside the scope and types of the unit of sa-east-1, so
+	// that unit does not count as the one that saw the resource. The unit of another
+	// Sub Account is another unit than the one that saw the resource last, so its
+	// change starts with that unit's scan. The unit of sa-east-1 runs after it in the
+	// same scan and lists nothing: the row is not in its scope any more, so it logs no
+	// deletion, and its start in that scan is not where the next change starts.
+	for _, outside := range []struct {
+		subAccount string
+		record     func(*store.Record)
+		since      func() time.Time
+	}{
+		{"444455556666", func(record *store.Record) { record.SubAccountId = "444455556666" }, func() time.Time { return threeStarted }},
+		{"", func(record *store.Record) { record.ResourceType = "T::Else" }, func() time.Time { return south.started }},
 	} {
 		four, fourStarted := p.scanAt()
-		odd := run{region: "sa-east-1", records: []store.Record{p.thing("thing/a", `{"Size":4}`, outside)}}
+		odd := run{subAccount: outside.subAccount, region: "sa-east-1", records: []store.Record{p.thing("thing/a", `{"Size":4}`, outside.record)}}
 		p.complete(four, &odd)
-		p.wantPeriods(four, period{change.Modified, "thing/a", "", south.started, odd.ended})
+		if outside.subAccount != "" {
+			p.complete(four, &run{region: "sa-east-1"})
+		}
+		p.wantPeriods(four, period{change.Modified, "thing/a", "", outside.since(), odd.ended})
 
 		five := p.scan()
 		south = in("sa-east-1", `{"Size":3}`)
@@ -1128,6 +1146,28 @@ func endedStaging(t *testing.T, p *played) {
 		if err := staging.Discard(t.Context()); !errors.Is(err, store.ErrEnded) {
 			t.Errorf("Discard on a %s staging gave %v, want store.ErrEnded", name, err)
 		}
+	}
+}
+
+// otherSubAccount covers "Scan locks" in the design's section "Data model": a record
+// whose Sub Account is not its unit's is refused when staged, and the unit stores
+// nothing of it.
+func otherSubAccount(t *testing.T, p *played) {
+	t.Helper()
+
+	staging := p.begin(p.scan(), &run{})
+	for name, subAccount := range map[string]string{"another Sub Account": "444455556666", "no Sub Account": ""} {
+		record := p.thing("thing/elsewhere", `{"Size":1}`, func(record *store.Record) { record.SubAccountId = subAccount })
+		if err := staging.Stage(t.Context(), record); !errors.Is(err, store.ErrOtherSubAccount) {
+			t.Errorf("Stage of a record of %s gave %v, want store.ErrOtherSubAccount", name, err)
+		}
+	}
+	end := store.End{Outcome: store.Complete, Ended: p.clock.next().In(elsewhere())}
+	if err := staging.Complete(t.Context(), end, change.Apply); err != nil {
+		t.Fatalf("Complete gave the error %v", err)
+	}
+	if got, found := p.current(provider, "thing/elsewhere"); found {
+		t.Errorf("the unit stored the record that Stage refused: %+v", got)
 	}
 }
 
