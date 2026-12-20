@@ -124,8 +124,12 @@ paths:
 - When the licence check fails, ask the project owner. Do not change the `licences`
   target of the `Makefile` or its list. Do not move the import or the code to where the
   check does not look, such as a file for another operating system or a copy of the
-  code inside this repository. The design names one exception, the EPL-2.0 layout
-  engine. The check has no entry for it yet, so ask for that one too.
+  code inside this repository. The design names two exceptions, under
+  Dependencies in "Threat model and release integrity". SQLite's own code, which the
+  SQLite driver carries, is in the public domain. The check reads the driver's BSD
+  `LICENSE` alone, so it says nothing about the code that the driver carries.
+  The EPL-2.0 layout engine is allowed in 0.x only. The check has no entry for it yet,
+  so ask for that one too.
 - A tool that a check depends on is pinned to a version. Never `@latest`.
 - When `modernc.org/sqlite` is added or raised, `modernc.org/libc` gets exactly the
   version that the driver's own `go.mod` names. The driver's documentation says so under
