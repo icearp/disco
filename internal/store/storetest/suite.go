@@ -737,7 +737,8 @@ func failedUnitDeletesNothing(t *testing.T, p *played) {
 
 // unitTriedAgain covers a unit that ends twice in one scan: it keeps one outcome row,
 // with the second outcome and a count of the attempts. A complete run after a complete
-// one takes the row too.
+// one takes the row too. A unit that fails twice shows no last attempt beside its
+// outcome: the row is of that attempt already.
 func unitTriedAgain(t *testing.T, p *played) {
 	t.Helper()
 
@@ -770,12 +771,30 @@ func unitTriedAgain(t *testing.T, p *played) {
 	if !slices.Equal(runs, want) {
 		t.Errorf("after a second complete run the outcome rows are\n%+v\nwant\n%+v", runs, want)
 	}
+
+	failing := p.scan()
+	once := run{region: "us-east-1", outcome: store.Failed, failure: "Throttled"}
+	twice := run{region: "us-east-1", outcome: store.Failed, failure: "ServiceUnavailable"}
+	p.complete(failing, &once)
+	p.complete(failing, &twice)
+	if runs, err = p.store.UnitRuns(t.Context(), failing); err != nil {
+		t.Fatalf("UnitRuns gave the error %v", err)
+	}
+	want = []store.UnitRun{{
+		ServiceProviderName: provider, CollectorId: "t.thing", SubAccountId: "111122223333", RegionId: "us-east-1",
+		Outcome: store.Failed, Attempts: 2, Error: "ServiceUnavailable", Started: once.started, Ended: twice.ended,
+	}}
+	if !slices.Equal(runs, want) {
+		t.Errorf("after two failed runs the outcome rows are\n%+v\nwant\n%+v", runs, want)
+	}
 }
 
-// completeUnitStaysComplete covers "Scan resume" under "Operations" in the design, where
+// completeUnitStaysComplete covers "Retries" under "Operations" in the design, where
 // a resume runs units of a scan again: a unit that was Complete in a scan, and ends
 // otherwise when the scan runs it again, keeps the row of its complete run with one
-// attempt more. A later scan still has that run as the unit's last complete one.
+// attempt more, and the row shows the outcome and the error of that last attempt
+// beside it. A later scan still has that run as the unit's last complete one. A
+// complete run after it takes the row, which then shows no last attempt.
 func completeUnitStaysComplete(t *testing.T, p *played) {
 	t.Helper()
 
@@ -795,9 +814,21 @@ func completeUnitStaysComplete(t *testing.T, p *played) {
 	want := []store.UnitRun{{
 		ServiceProviderName: provider, CollectorId: "t.thing", SubAccountId: "111122223333",
 		Outcome: store.Complete, Attempts: 3, RecordCount: 2, Started: complete.started, Ended: complete.ended,
+		LastAttemptOutcome: store.Partial, LastAttemptError: "the stream ended early",
 	}}
 	if !slices.Equal(runs, want) {
 		t.Errorf("the outcome rows are\n%+v\nwant\n%+v", runs, want)
+	}
+
+	again := run{records: []store.Record{p.thing("thing/a", `{"Size":1}`, unread), p.thing("thing/b", `{"Size":1}`)}}
+	p.complete(scanId, &again)
+	if runs, err = p.store.UnitRuns(t.Context(), scanId); err != nil {
+		t.Fatalf("UnitRuns gave the error %v", err)
+	}
+	want[0].Attempts, want[0].UnreadCount, want[0].Ended = 4, 1, again.ended
+	want[0].LastAttemptOutcome, want[0].LastAttemptError = "", ""
+	if !slices.Equal(runs, want) {
+		t.Errorf("after a complete run the outcome rows are\n%+v\nwant\n%+v", runs, want)
 	}
 
 	later := run{records: []store.Record{
