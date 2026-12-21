@@ -23,8 +23,9 @@ A message answers three questions, in this order:
 
 Examples of the shape, from rules the design sets:
 
-- Expired credentials: name the identity, and print the `scan resume` line to run after
-  signing in again.
+- Expired credentials: name the identity, say that the finished units are kept, and
+  print the `scan start` line of the scan, with the flags of `scan start` that it was
+  given, to run after signing in again.
 - A plugin that speaks another major version of the contract: say which side to
   upgrade.
 - A plugin signed with a key the core does not embed: name the plugin upgrade command.

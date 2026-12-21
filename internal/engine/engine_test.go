@@ -749,9 +749,9 @@ func TestAUnitWhoseWriteCouldNotStart(t *testing.T) {
 
 // TestACancelledUnitHasItsOutcomeRow covers "Cancellation" under "Operations" in the
 // design: a unit in flight that is cancelled is recorded, Partial where records had
-// arrived, so that `scan resume` picks it up. The write happens after the context has
-// ended. In the second case the provider sends one more record before it sees the
-// cancellation, which the store then does not stage.
+// arrived. The write happens after the context has ended. In the second case the
+// provider sends one more record before it sees the cancellation, which the store then
+// does not stage.
 func TestACancelledUnitHasItsOutcomeRow(t *testing.T) {
 	t.Parallel()
 

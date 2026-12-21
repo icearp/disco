@@ -63,11 +63,6 @@ var ErrSuperseded = errors.New("a later scan has written the Sub Account")
 // ErrNoScan is the error of a call that names a scan the store does not hold.
 var ErrNoScan = errors.New("the store holds no such scan")
 
-// ErrScanRuns is the error of resuming a scan that says it runs, and whose heartbeat
-// is not older than [StaleAfter]. Another process runs it, or one did until less than
-// that long ago.
-var ErrScanRuns = errors.New("the scan still runs")
-
 // ErrScanState is the error of ending a scan in a state that is no end: any but
 // [ScanEnded] and [ScanInterrupted].
 var ErrScanState = errors.New("a scan ends as ended or as interrupted")
@@ -77,8 +72,7 @@ type ScanState string
 
 // The states of a scan.
 const (
-	// ScanRunning is the state of a scan from its beginning or its resumption to its
-	// end.
+	// ScanRunning is the state of a scan from its beginning to its end.
 	ScanRunning ScanState = "Running"
 
 	// ScanEnded is the state of a scan that ran to its end.
@@ -105,9 +99,9 @@ type NewScan struct {
 	// one who starts the plugin gave it. It tells one build of the plugin from another.
 	PluginSHA256 string
 
-	// Options is what the caller keeps of the scan's plan: what the scan was asked to
-	// include and what it found to scan, as the caller wrote it. The store keeps the
-	// text and does not read it.
+	// Options is what the caller keeps of the scan's request: what the scan was asked
+	// to include, as the caller wrote it. The store keeps the text and does not read
+	// it.
 	Options string
 
 	// Started is when the scan began.
@@ -124,9 +118,8 @@ type Scan struct {
 	// State says whether the scan runs.
 	State ScanState
 
-	// Heartbeat is when the scan last said that it runs: when it began or was
-	// resumed, at its last call of Lock that gave no error, or at its last heartbeat
-	// with a lock held.
+	// Heartbeat is when the scan last said that it runs: when it began, at its
+	// last call of Lock that gave no error, or at its last heartbeat with a lock held.
 	Heartbeat time.Time
 
 	// Ended is when the scan ended, and the zero time for a scan that runs. For a scan
@@ -275,10 +268,7 @@ type UnitRun struct {
 	SubAccountId        string
 	RegionId            string
 
-	// Outcome is that of the unit's last attempt in the scan, unless an earlier
-	// attempt was Complete. A unit that was Complete in the scan stays so: a later
-	// attempt that ends otherwise counts as an attempt and changes nothing else of
-	// the row.
+	// Outcome is that of the unit's last attempt in the scan.
 	Outcome Outcome
 
 	// Attempts counts the times the unit ended in the scan.
@@ -291,13 +281,6 @@ type UnitRun struct {
 	UnreadCount int
 	Error       string
 
-	// LastAttemptOutcome and LastAttemptError are of the unit's last attempt in the
-	// scan where that attempt ended otherwise than Outcome says: the row holds a
-	// complete run, and a later attempt was not complete. Both are empty for any
-	// other row.
-	LastAttemptOutcome Outcome
-	LastAttemptError   string
-
 	// Started is when the unit's first try in the scan began, and Ended is when the
 	// attempt that gave the outcome ended.
 	Started time.Time
@@ -307,22 +290,14 @@ type UnitRun struct {
 // Store is the inventory.
 type Store interface {
 	// BeginScan records a new scan, which runs, and returns its ScanId. The scan's
-	// first heartbeat is its start. BeginScan first marks each scan that died, as
-	// ResumeScan does, at the new scan's start. It gives ErrBusy when another process
-	// kept the database locked.
+	// first heartbeat is its start. BeginScan first marks each scan that died as
+	// ScanInterrupted: a scan that says it runs and whose heartbeat is older than
+	// StaleAfter at the new scan's start. It gives ErrBusy when another process kept
+	// the database locked.
 	BeginScan(ctx context.Context, scan NewScan) (scanId int64, err error)
 
 	// ReadScan returns a scan's row.
 	ReadScan(ctx context.Context, scanId int64) (scan Scan, found bool, err error)
-
-	// ResumeScan has a scan that was interrupted, or that ended, run again from now,
-	// which is its heartbeat and that of the locks it still holds. It first marks each scan that died as ScanInterrupted: a
-	// scan that says it runs and whose heartbeat is older than StaleAfter at now.
-	// ResumeScan gives ErrScanRuns for a scan that runs after that, ErrNoScan for
-	// one the store does not hold, and ErrBusy when another process kept the database
-	// locked. It returns the scan's row as it was just before the resume, after the
-	// marking: no other process can change it in between.
-	ResumeScan(ctx context.Context, scanId int64, now time.Time) (Scan, error)
 
 	// EndScan records that a scan ended at now, as ScanEnded or as ScanInterrupted,
 	// whatever its row said before. It gives ErrScanState for any other state, and

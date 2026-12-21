@@ -55,7 +55,7 @@ FROM Change WHERE ScanId = ? ORDER BY ChangeId`
 func (s *Store) UnitRuns(ctx context.Context, scanId int64) ([]store.UnitRun, error) {
 	const find = `
 SELECT ServiceProviderName, CollectorId, SubAccountId, COALESCE(RegionId, ''), Outcome, Attempts, RecordCount,
-  UnreadCount, COALESCE(Error, ''), COALESCE(LastAttemptOutcome, ''), COALESCE(LastAttemptError, ''), UnitStart, UnitEnd
+  UnreadCount, COALESCE(Error, ''), UnitStart, UnitEnd
 FROM ScanUnit WHERE ScanId = ? ORDER BY ScanUnitKey`
 	if err := s.open(); err != nil {
 		return nil, err
@@ -71,8 +71,7 @@ FROM ScanUnit WHERE ScanId = ? ORDER BY ScanUnitKey`
 		var run store.UnitRun
 		var start, end string
 		err := rows.Scan(&run.ServiceProviderName, &run.CollectorId, &run.SubAccountId, &run.RegionId, &run.Outcome,
-			&run.Attempts, &run.RecordCount, &run.UnreadCount, &run.Error, &run.LastAttemptOutcome, &run.LastAttemptError,
-			&start, &end)
+			&run.Attempts, &run.RecordCount, &run.UnreadCount, &run.Error, &start, &end)
 		if err != nil {
 			return nil, fmt.Errorf("read the units of scan %d: %w", scanId, err)
 		}
