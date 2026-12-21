@@ -13,6 +13,12 @@ func OpenWithBusyWait(ctx context.Context, path string, wait time.Duration) (*St
 	return openWith(ctx, path, wait)
 }
 
+// WhileBusy runs try as the store runs what needs a lock that another process may
+// hold.
+func (s *Store) WhileBusy(ctx context.Context, try func() error) error {
+	return s.whileBusy(ctx, "try", try)
+}
+
 // Examiner opens a file as Open does to examine it.
 func Examiner(path string) (*sql.DB, error) {
 	return examiner(path)
