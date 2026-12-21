@@ -263,6 +263,94 @@ func TestAWriteWaitsForABusyDatabase(t *testing.T) {
 	}
 }
 
+// staleSnapshot returns a statement that SQLite refuses with SQLITE_BUSY_SNAPSHOT, and
+// what ends that. The statement writes in a transaction that has read the file as it
+// was before another connection wrote to it.
+func staleSnapshot(t *testing.T) (write func() error, renew func()) {
+	t.Helper()
+
+	source := "file:" + filepath.Join(t.TempDir(), "other.db") + "?_journal_mode=WAL"
+	reader, err := sql.Open("sqlite", source)
+	if err != nil {
+		t.Fatalf("open a file with the driver: %v", err)
+	}
+	reader.SetMaxOpenConns(1)
+	t.Cleanup(func() {
+		if failed := reader.Close(); failed != nil {
+			t.Errorf("close the file: %v", failed)
+		}
+	})
+	ctx := t.Context()
+	if _, err = reader.ExecContext(ctx, "CREATE TABLE Thing (Name)"); err != nil {
+		t.Fatalf("make a table: %v", err)
+	}
+	reading, err := reader.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin to read: %v", err)
+	}
+	var things int
+	if err = reading.QueryRowContext(ctx, "SELECT count(*) FROM Thing").Scan(&things); err != nil {
+		t.Fatalf("read the file: %v", err)
+	}
+	writer, err := sql.Open("sqlite", source)
+	if err != nil {
+		t.Fatalf("open the file once more: %v", err)
+	}
+	_, err = writer.ExecContext(ctx, "INSERT INTO Thing VALUES ('a')")
+	if err = errors.Join(err, writer.Close()); err != nil {
+		t.Fatalf("write to the file from the other connection: %v", err)
+	}
+	var renewed bool
+	write = func() error {
+		if renewed {
+			_, refused := reader.ExecContext(ctx, "INSERT INTO Thing VALUES ('b')")
+			return refused
+		}
+		_, refused := reading.ExecContext(ctx, "INSERT INTO Thing VALUES ('b')")
+		return refused
+	}
+	renew = func() {
+		if failed := reading.Rollback(); failed != nil {
+			t.Errorf("end the transaction that read: %v", failed)
+		}
+		renewed = true
+	}
+	return write, renew
+}
+
+// TestABusyCodeWithAnExtension covers "A busy database" under "What the store leaves
+// open" in the design's section "Data model": the store reads SQLite's code
+// SQLITE_BUSY with any extension. A try that SQLite refuses with SQLITE_BUSY_SNAPSHOT
+// is tried again like one that it refuses with the plain code.
+func TestABusyCodeWithAnExtension(t *testing.T) {
+	t.Parallel()
+
+	database, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "disco.db"))
+	if err != nil {
+		t.Fatalf("Open gave the error %v", err)
+	}
+	defer func() {
+		if failed := database.Close(); failed != nil {
+			t.Errorf("Close gave the error %v", failed)
+		}
+	}()
+	write, renew := staleSnapshot(t)
+	if err = write(); codeOf(err) != sqlite3.SQLITE_BUSY_SNAPSHOT {
+		t.Fatalf("the write on a stale snapshot gave the error %v, want SQLite's SQLITE_BUSY_SNAPSHOT", err)
+	}
+
+	var tries int
+	err = database.WhileBusy(t.Context(), func() error {
+		if tries++; tries == 2 {
+			renew()
+		}
+		return write()
+	})
+	if err != nil || tries != 2 {
+		t.Errorf("the store gave the error %v after %d tries, want none after 2", err, tries)
+	}
+}
+
 // TestOnlyABusyDatabaseIsWaitedFor covers "A busy database" under "What the store
 // leaves open" in the design's section "Data model": a write that cannot begin for
 // another reason than a busy database fails with that reason, and not with
