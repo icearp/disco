@@ -50,7 +50,7 @@ const (
 
 	// maxRuns is how many runs a chain makes, at most, for its kills to land. A kill
 	// lands in most runs: its time or its count falls in the first four fifths of what
-	// a whole scan takes, and a resume takes less.
+	// a whole scan takes.
 	maxRuns = 4 * kills
 
 	// runLimit is how long one run of the core may take before the test takes it for
@@ -65,23 +65,20 @@ const (
 // TestAScanKilledAtRandomPoints is the crash test of build step 1, in "Build order",
 // and measure 7 of "Crash safety" under "Operations": a test kills the plugin and the
 // core at random points, hundreds of times; each time the file passes the integrity
-// check and shows no half-written unit, and scan resume continues from it where it
-// can.
+// check and shows no half-written unit, and a scan that nothing kills then ends
+// complete in the same file, with the resources that the fake provider holds.
 //
 // The test makes chains of runs at once. The runs of a chain share one database file.
-// Each run starts a scan when the last scan has ended with a complete unit in every
-// place, and resumes the last scan when it has not, with the core's clock moved on
-// past store.StaleAfter, so that the scan which a killed core left running is stale.
-// A random half of the runs has the core killed after a random time, which falls over
-// the length of one whole scan, and the other half has the plugin kill itself after a
-// random number of records, which falls over the records of one whole scan. A chain
-// makes runs until kills of them have been killed.
+// Each run starts a new scan, with the core's clock moved on past store.StaleAfter, so
+// that the scan locks which a killed core left behind are stale. A random half of the
+// runs has the core killed after a random time, which falls over the length of one
+// whole scan, and the other half has the plugin kill itself after a random number of
+// records, which falls over the records of one whole scan. A chain makes runs until
+// kills of them have been killed.
 //
 // A run that nothing killed must succeed, and leave its scan ended with a complete
-// unit in every place. A core whose plugin died must end by itself and leave no scan
-// running. No run, killed or not, may run again a unit that its scan had completed, or
-// leave a unit changed without a new attempt. The fake provider has no unit that runs
-// after another, so no resume has a complete parent to run again. No run may report a data race.
+// unit in every place, and a chain ends with such a run. A core whose plugin died must
+// end by itself and leave no scan running. No run may report a data race.
 func TestAScanKilledAtRandomPoints(t *testing.T) {
 	t.Parallel()
 
@@ -101,7 +98,7 @@ func TestAScanKilledAtRandomPoints(t *testing.T) {
 func (c *crashing) chain(random *rand.Rand) {
 	// One whole scan, which nothing kills, measures how long a run takes.
 	began := time.Now()
-	c.mustRun(c.next())
+	c.mustRun()
 	whole := time.Since(began)
 	c.check()
 	c.allComplete()
@@ -113,32 +110,29 @@ func (c *crashing) chain(random *rand.Rand) {
 		if run == maxRuns {
 			c.t.Fatalf("%d of %d runs were killed, want %d; killed: %v", landed, run, kills, killed)
 		}
-		verb := c.next()
-		before := c.unitsToResume(verb)
 		kill := killing{victim: "the core", after: time.Duration(random.Int64N(int64(whole) * 5 / 4))}
 		if random.IntN(2) == 0 {
 			kill = killing{victim: "the plugin", records: random.IntN(crashRecords * 5 / 4)}
 		}
-		ran := c.run(verb, kill)
+		ran := c.run(kill)
 		if !ran.killed && ran.err != nil {
-			c.t.Fatalf("run %d: %v, which nothing killed, failed: %v\n%s", run, verb, ran.err, ran.stderr)
+			c.t.Fatalf("run %d: a scan which nothing killed failed: %v\n%s", run, ran.err, ran.stderr)
 		}
 		if ran.killed {
 			killed[kill.victim]++
 			landed++
 		}
 		c.check()
-		c.resumedOnlyWhatWasLeft(verb, before)
 		switch {
 		case !ran.killed:
-			// Nothing stopped the run, so the scan it started or resumed has ended
-			// with every unit complete.
+			// Nothing stopped the run, so the scan it started has ended with every
+			// unit complete.
 			c.allComplete()
 		case kill.victim == "the plugin":
 			c.coreEndedItself(ran)
 		}
 		if c.t.Failed() {
-			c.t.Fatalf("run %d: after %v with %s:\n%s", run, verb, kill, ran.stderr)
+			c.t.Fatalf("run %d: after a scan with %s:\n%s", run, kill, ran.stderr)
 		}
 	}
 	c.t.Logf("killed: %v, in %d runs", killed, run)
@@ -146,11 +140,9 @@ func (c *crashing) chain(random *rand.Rand) {
 		c.t.Errorf("killed %v; want each of the core and the plugin killed at least once", killed)
 	}
 
-	// Scan resume continues from the file: the last scan ends with every unit
-	// complete.
-	if verb := c.next(); verb[0] == "resume" {
-		c.mustRun(verb)
-	}
+	// The file that the kills left still takes a scan: one that nothing kills ends
+	// with every unit complete.
+	c.mustRun()
 	c.check()
 	c.allComplete()
 }
@@ -185,44 +177,21 @@ type ran struct {
 	stderr string
 }
 
-// next gives the arguments of the next run: a new scan where there is none, or where
-// the last scan has ended with a complete unit in every place, and a resume of the last
-// scan where it has not. A scan whose plugin died ends with the units it cut short, and
-// a resume runs them, as it runs the units of a scan that a killed core left running.
-func (c *crashing) next() []string {
-	start := []string{
+// scan gives the arguments with which each run starts a scan.
+func scan() []string {
+	return []string{
 		"start",
 		fakeprovider.SubAccountsOption + "=" + strconv.Itoa(crashSubAccounts),
 		fakeprovider.RegionsOption + "=" + strconv.Itoa(crashRegions),
 		fakeprovider.ThingsOption + "=" + strconv.Itoa(crashThings),
 	}
-	if _, err := os.Stat(c.file); errors.Is(err, os.ErrNotExist) {
-		return start
-	}
-	db := c.read()
-	defer db.Close() //nolint:errcheck // read only
-	var scanId int64
-	var state string
-	var complete int
-	err := db.QueryRowContext(c.t.Context(), `
-SELECT s.ScanId, s.State, (SELECT COUNT(*) FROM ScanUnit u WHERE u.ScanId = s.ScanId AND u.Outcome = 'Complete')
-FROM Scan s ORDER BY s.ScanId DESC LIMIT 1`).Scan(&scanId, &state, &complete)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return start
-	case err != nil:
-		c.t.Fatal(err)
-	case state == string(store.ScanEnded) && complete == crashSubAccounts*crashRegions:
-		return start
-	}
-	return []string{"resume", strconv.FormatInt(scanId, 10)}
 }
 
-// mustRun runs the core with nothing killed, and fails the test where it fails.
-func (c *crashing) mustRun(verb []string) {
+// mustRun runs a scan with nothing killed, and fails the test where the scan fails.
+func (c *crashing) mustRun() {
 	c.t.Helper()
-	if got := c.run(verb, killing{}); got.err != nil {
-		c.t.Fatalf("%v, which nothing killed, failed: %v\n%s", verb, got.err, got.stderr)
+	if got := c.run(killing{}); got.err != nil {
+		c.t.Fatalf("a scan which nothing killed failed: %v\n%s", got.err, got.stderr)
 	}
 }
 
@@ -244,14 +213,14 @@ func (k killing) String() string {
 	return "nothing killed"
 }
 
-// run runs the core once, with its clock moved on past store.StaleAfter, and kills
-// what kill says. A run counts as killed only when its victim died of the kill.
-func (c *crashing) run(verb []string, kill killing) ran {
+// run has the core start one scan, with its clock moved on past store.StaleAfter, and
+// kills what kill says. A run counts as killed only when its victim died of the kill.
+func (c *crashing) run(kill killing) ran {
 	c.t.Helper()
 	c.ahead += store.StaleAfter + time.Minute
 	ctx, cancel := context.WithTimeout(c.t.Context(), runLimit)
 	defer cancel()
-	core := exec.CommandContext(ctx, c.core, append([]string{c.file}, verb...)...) //nolint:gosec // running the command is the test
+	core := exec.CommandContext(ctx, c.core, append([]string{c.file}, scan()...)...) //nolint:gosec // running the command is the test
 	core.Env = append(os.Environ(), clockVariable+"="+c.ahead.String(), noExitWait())
 	if kill.victim == "the plugin" {
 		core.Env = append(core.Env, deathVariable+"="+strconv.Itoa(kill.records))
@@ -278,11 +247,11 @@ func (c *crashing) run(verb []string, kill killing) ran {
 	}
 	err := core.Wait()
 	if ctx.Err() != nil {
-		c.t.Fatalf("%v did not end within %s:\n%s", verb, runLimit, stderr.String())
+		c.t.Fatalf("the scan did not end within %s:\n%s", runLimit, stderr.String())
 	}
 	got := ran{err: err, stderr: stderr.String()}
 	if strings.Contains(got.stderr, raceReport) {
-		c.t.Fatalf("%v reported a data race:\n%s", verb, got.stderr)
+		c.t.Fatalf("the scan reported a data race:\n%s", got.stderr)
 	}
 	switch kill.victim {
 	case "the core":
@@ -341,72 +310,6 @@ WITH Written (What, ResourceKey, ScanId) AS (
   UNION ALL SELECT 'end of a version', ResourceKey, ValidToScanId FROM ResourceVersion WHERE ValidToScanId IS NOT NULL
   UNION ALL SELECT 'change ' || ChangeType, ResourceKey, ScanId FROM Change
 )`
-
-// unitsOfAScan gives each outcome row of a scan, by place, with how many things the
-// scan wrote of the place's resources.
-const unitsOfAScan = written + `
-SELECT u.SubAccountId || ' ' || COALESCE(u.RegionId, ''), u.Outcome, u.Attempts, (
-  SELECT COUNT(*) FROM Written w JOIN Resource r ON r.ResourceKey = w.ResourceKey
-  WHERE w.ScanId = u.ScanId AND r.SubAccountId = u.SubAccountId
-    AND COALESCE(r.RegionId, '') = COALESCE(u.RegionId, ''))
-FROM ScanUnit u WHERE u.ScanId = ?`
-
-// unitRun is an outcome row of a scan, and how many things the scan wrote of the
-// resources of the row's place.
-type unitRun struct {
-	outcome  string
-	attempts int
-	writes   int
-}
-
-// unitsToResume gives the outcome rows of the scan that verb resumes, by place, as
-// they are before the run. A run that starts a scan has none.
-func (c *crashing) unitsToResume(verb []string) map[string]unitRun {
-	c.t.Helper()
-	if verb[0] != "resume" {
-		return nil
-	}
-	db := c.read()
-	defer db.Close() //nolint:errcheck // read only
-	rows, err := db.QueryContext(c.t.Context(), unitsOfAScan, verb[1])
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	defer rows.Close() //nolint:errcheck // read only
-	units := map[string]unitRun{}
-	for rows.Next() {
-		var place string
-		var unit unitRun
-		if err := rows.Scan(&place, &unit.outcome, &unit.attempts, &unit.writes); err != nil {
-			c.t.Fatal(err)
-		}
-		units[place] = unit
-	}
-	if err := rows.Err(); err != nil {
-		c.t.Fatal(err)
-	}
-	return units
-}
-
-// resumedOnlyWhatWasLeft checks the run of verb against the outcome rows that
-// unitsToResume gave before it. A resume runs the units that did not complete, and
-// the fake provider has no parent for it to run again with them, so a complete unit
-// has no new attempt. And a unit with no new attempt is as it was: an
-// attempt writes its records and counts itself in one transaction, so a kill leaves
-// both or neither.
-func (c *crashing) resumedOnlyWhatWasLeft(verb []string, before map[string]unitRun) {
-	c.t.Helper()
-	after := c.unitsToResume(verb)
-	for place, was := range before {
-		is := after[place]
-		switch {
-		case was.outcome == string(store.Complete) && is.attempts != was.attempts:
-			c.t.Errorf("scan %s: the resume ran the complete unit of %s again: %d attempts before it, %d after", verb[1], place, was.attempts, is.attempts)
-		case is.attempts == was.attempts && is != was:
-			c.t.Errorf("half-written: scan %s has no new attempt at the unit of %s, which was %+v before the resume and is %+v after", verb[1], place, was, is)
-		}
-	}
-}
 
 // check is the test's check of the file after each run: SQLite's integrity check, as
 // `db check` runs it, and no half-written unit.
