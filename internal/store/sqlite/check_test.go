@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -62,15 +63,23 @@ VALUES (99, 'Test', 't.thing', '111122223333', 'Complete', 1, 0, 0, '2026-12-01T
 	for name, test := range map[string]struct {
 		statements []string
 
-		// findings is how many things the check finds.
-		findings int
+		// findings is how many things the check finds, and references is what it
+		// finds of references that name no row.
+		findings   int
+		references []store.BrokenReferences
 	}{
-		"AFileWithNoDamage":     {},
-		"ARowThatRefersToNoRow": {statements: []string{orphan}, findings: 1},
+		"AFileWithNoDamage": {},
+		"ARowThatRefersToNoRow": {
+			statements: []string{orphan}, findings: 1,
+			references: []store.BrokenReferences{{From: "ScanUnit", To: "Scan", Count: 1}},
+		},
 		"RowsOfTwoTablesThatReferToNoRow": {
 			statements: []string{orphan, strings.Replace(orphan, "t.thing", "t.other", 1), `
 INSERT INTO ScanLock (ServiceProviderName, SubAccountId, ScanId, Heartbeat) VALUES ('Test', '111122223333', 98, '2026-12-01T00:00:00Z')`},
 			findings: 2,
+			references: []store.BrokenReferences{
+				{From: "ScanLock", To: "Scan", Count: 1}, {From: "ScanUnit", To: "Scan", Count: 2},
+			},
 		},
 		"AnIndexThatLacksARow": {
 			statements: []string{
@@ -96,8 +105,11 @@ VALUES ('Test', '', '', '', '', 'Running', '2026-12-01T00:00:00Z', '2026-12-01T0
 				return
 			}
 			var found *store.DamagedError
-			if !errors.As(err, &found) || len(found.Findings) != test.findings {
-				t.Errorf("Check gave the error %v, want a *store.DamagedError with %d findings", err, test.findings)
+			if !errors.As(err, &found) || len(found.Findings)+len(found.References) != test.findings {
+				t.Fatalf("Check gave the error %v, want a *store.DamagedError with %d findings", err, test.findings)
+			}
+			if !slices.Equal(found.References, test.references) {
+				t.Errorf("Check found the broken references %+v, want %+v", found.References, test.references)
 			}
 		})
 	}
@@ -208,7 +220,7 @@ func TestCheckOfAPageThatIsOverwritten(t *testing.T) {
 		}
 	})
 	var found *store.DamagedError
-	if err = database.Check(t.Context()); !errors.As(err, &found) || len(found.Findings) != 3 {
+	if err = database.Check(t.Context()); !errors.As(err, &found) || len(found.Findings)+len(found.References) != 3 {
 		t.Errorf("Check gave the error %v, want a *store.DamagedError with 3 findings", err)
 	}
 }
