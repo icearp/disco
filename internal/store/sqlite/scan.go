@@ -89,36 +89,6 @@ FROM Scan WHERE ScanId = ?`
 	return scan, true, nil
 }
 
-// ResumeScan has a scan that does not run, run again from now, and returns its row as
-// it was before.
-func (s *Store) ResumeScan(ctx context.Context, scanId int64, now time.Time) (store.Scan, error) {
-	var before store.Scan
-	err := s.inWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		if err := markDead(ctx, tx, now); err != nil {
-			return err
-		}
-		var found bool
-		var err error
-		before, found, err = readScan(ctx, tx, scanId)
-		switch {
-		case err != nil:
-			return err
-		case !found:
-			return store.ErrNoScan
-		case before.State == store.ScanRunning:
-			return store.ErrScanRuns
-		}
-		// The scan runs from now, and the locks it still holds are heard of with it:
-		// a scan has one heartbeat.
-		_, err = heard(ctx, tx, scanId, now)
-		return err
-	})
-	if err != nil {
-		return store.Scan{}, fmt.Errorf("resume scan %d: %w", scanId, err)
-	}
-	return before, nil
-}
-
 // EndScan records that a scan ended at now.
 func (s *Store) EndScan(ctx context.Context, scanId int64, state store.ScanState, now time.Time) error {
 	if state != store.ScanEnded && state != store.ScanInterrupted {

@@ -16,7 +16,6 @@ func scanTests() map[string]func(*testing.T, *played) {
 		"AScanThatEnds":            scanThatEnds,
 		"AHeartbeatInTheScanRow":   heartbeatInTheScanRow,
 		"AScanThatDied":            scanThatDied,
-		"AScanThatIsResumed":       scanThatIsResumed,
 		"ADeadScanThatStillRuns":   deadScanThatStillRuns,
 	}
 }
@@ -78,16 +77,13 @@ func scanRow(t *testing.T, p *played) {
 }
 
 // noSuchScan covers "What the store leaves open" in the design's section "Data model":
-// a scan that the store does not hold has no row to read, to resume or to end.
+// a scan that the store does not hold has no row to read or to end.
 func noSuchScan(t *testing.T, p *played) {
 	t.Helper()
 
 	const absent = 99
 	if _, found, err := p.store.ReadScan(t.Context(), absent); found || err != nil {
 		t.Errorf("ReadScan found a row: %t, with the error %v, want none of either", found, err)
-	}
-	if _, err := p.store.ResumeScan(t.Context(), absent, lockTime()); !errors.Is(err, store.ErrNoScan) {
-		t.Errorf("ResumeScan gave the error %v, want store.ErrNoScan", err)
 	}
 	if err := p.store.EndScan(t.Context(), absent, store.ScanEnded, lockTime()); !errors.Is(err, store.ErrNoScan) {
 		t.Errorf("EndScan gave the error %v, want store.ErrNoScan", err)
@@ -160,12 +156,11 @@ func heartbeatInTheScanRow(t *testing.T, p *played) {
 	p.wantRow(store.Scan{NewScan: began(lockTime()), ScanId: other, State: store.ScanRunning, Heartbeat: lockTime()})
 }
 
-// scanThatDied covers "Scan resume" under "Operations" in the design, "the next
-// command marks a scan whose process died as interrupted": a scan that says it runs
-// and whose heartbeat is older than store.StaleAfter is marked when the next scan
-// begins or is resumed, and ended when it was last heard of. A heartbeat is stale as
-// a scan lock's is, to the second. A scan that is resumed has one heartbeat again: the
-// lock it still holds is heard of with its row.
+// scanThatDied covers "Scans that were cut short" under "Operations" in the design,
+// "the next command marks a scan whose process died as interrupted": a scan that says
+// it runs and whose heartbeat is older than store.StaleAfter is marked when the next
+// scan begins, and ended when it was last heard of. A heartbeat is stale as a scan
+// lock's is, to the second.
 func scanThatDied(t *testing.T, p *played) {
 	t.Helper()
 
@@ -185,70 +180,18 @@ func scanThatDied(t *testing.T, p *played) {
 	p.wantRow(dead)
 	p.wantRow(store.Scan{NewScan: began(notYet), ScanId: second, State: store.ScanRunning, Heartbeat: notYet})
 
-	// The second and the third scan are dead by now, and the first is resumed.
+	// The second and the third scan are dead by now.
 	later := stale.Add(store.StaleAfter + time.Second)
-	if _, err := p.store.ResumeScan(t.Context(), first, later.In(elsewhere())); err != nil {
-		t.Fatalf("ResumeScan gave the error %v", err)
-	}
-	p.wantRow(store.Scan{NewScan: began(lockTime()), ScanId: first, State: store.ScanRunning, Heartbeat: later})
+	p.begun(began(later.In(elsewhere())))
+	p.wantRow(dead)
 	p.wantRow(store.Scan{NewScan: began(notYet), ScanId: second, State: store.ScanInterrupted, Heartbeat: notYet, Ended: notYet})
 	p.wantRow(store.Scan{NewScan: began(stale), ScanId: third, State: store.ScanInterrupted, Heartbeat: stale, Ended: stale})
-	p.wantLocked(third, later.Add(time.Second), []store.SubAccount{accountX()},
-		store.LockedError{SubAccount: accountX(), ScanId: first, Heartbeat: later})
-}
-
-// scanThatIsResumed covers "Scan resume" under "Operations" in the design, and "Scan
-// locks" under "What the store leaves open" in its section "Data model": a scan that
-// ended or was interrupted runs again when it is resumed, and has no end. A scan that
-// runs is not resumed, unless it died.
-func scanThatIsResumed(t *testing.T, p *played) {
-	t.Helper()
-
-	scanId := p.begun(began(lockTime()))
-	running := store.Scan{NewScan: began(lockTime()), ScanId: scanId, State: store.ScanRunning, Heartbeat: lockTime()}
-	if _, err := p.store.ResumeScan(t.Context(), scanId, lockTime().Add(store.StaleAfter)); !errors.Is(err, store.ErrScanRuns) {
-		t.Errorf("ResumeScan of a scan that runs gave the error %v, want store.ErrScanRuns", err)
-	}
-	p.wantRow(running)
-
-	for at, state := range []store.ScanState{store.ScanEnded, store.ScanInterrupted} {
-		ended := lockTime().Add(time.Duration(2*at+1) * time.Minute)
-		if err := p.store.EndScan(t.Context(), scanId, state, ended); err != nil {
-			t.Fatalf("EndScan gave the error %v", err)
-		}
-		resumed := ended.Add(time.Minute)
-		before, err := p.store.ResumeScan(t.Context(), scanId, resumed)
-		if err != nil {
-			t.Fatalf("ResumeScan of a scan that is %s gave the error %v", state, err)
-		}
-		want := running
-		want.State, want.Ended = state, ended
-		if withoutTimes(before) != withoutTimes(want) || !before.Ended.Equal(ended) {
-			t.Errorf("ResumeScan gave the row before as\n%+v, want\n%+v", before, want)
-		}
-		running.Heartbeat = resumed
-		p.wantRow(running)
-	}
-
-	died := running.Heartbeat.Add(store.StaleAfter + time.Second)
-	before, err := p.store.ResumeScan(t.Context(), scanId, died)
-	if err != nil {
-		t.Fatalf("ResumeScan of a scan that died gave the error %v", err)
-	}
-	// The scan is marked as interrupted first, as ended at its last heartbeat.
-	want := running
-	want.State, want.Ended = store.ScanInterrupted, running.Heartbeat
-	if withoutTimes(before) != withoutTimes(want) || !before.Ended.Equal(want.Ended) {
-		t.Errorf("ResumeScan gave the row before as\n%+v, want\n%+v", before, want)
-	}
-	running.Heartbeat = died
-	p.wantRow(running)
 }
 
 // deadScanThatStillRuns covers "The scan row" under "What the store leaves open" in the
 // design's section "Data model": a scan that was taken for dead, was only slow and
 // still holds a lock runs again as soon as it is heard of, by a heartbeat or by taking
-// a lock, and is then not resumed by another process.
+// a lock.
 func deadScanThatStillRuns(t *testing.T, p *played) {
 	t.Helper()
 
@@ -271,9 +214,6 @@ func deadScanThatStillRuns(t *testing.T, p *played) {
 			t.Fatalf("after %s: the error %v", name, err)
 		}
 		p.wantRow(store.Scan{NewScan: began(lockTime()), ScanId: slow, State: store.ScanRunning, Heartbeat: woke})
-		if _, err := p.store.ResumeScan(t.Context(), slow, woke.Add(10*time.Second)); !errors.Is(err, store.ErrScanRuns) {
-			t.Errorf("after %s, ResumeScan gave the error %v, want store.ErrScanRuns", name, err)
-		}
 		if err := p.store.Unlock(t.Context(), slow); err != nil {
 			t.Fatalf("Unlock gave the error %v", err)
 		}

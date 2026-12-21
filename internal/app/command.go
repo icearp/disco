@@ -8,9 +8,10 @@ import (
 	"unicode"
 )
 
-// startCommand returns the command that starts a new scan of the plugin with the
-// request, ready to run in a shell.
-func startCommand(key string, request Request) string {
+// StartCommand returns the command that starts a new scan of the plugin with the
+// request, ready to run in a shell. It is the line for the message of a scan that was
+// cut short. It has the flags that the request holds, and no other.
+func StartCommand(key string, request Request) string {
 	words := []string{"disco", "scan", "start", shellWord(key)}
 	for _, flag := range []struct {
 		name   string
@@ -33,20 +34,6 @@ func startCommand(key string, request Request) string {
 	}
 	for _, name := range slices.Sorted(maps.Keys(request.Options)) {
 		words = append(words, "--"+shellWord(name), shellWord(request.Options[name]))
-	}
-	return strings.Join(words, " ")
-}
-
-// resumeCommand returns the command that resumes a scan with the concurrency and the
-// unit time-out that a resume was given, ready to run in a shell. A resume that is
-// run again without them would run as the scan began, and not as it was asked to.
-func resumeCommand(scanId int64, pace Pace) string {
-	words := []string{"disco", "scan", "resume", strconv.FormatInt(scanId, 10)}
-	if pace.Concurrency != nil {
-		words = append(words, "--concurrency", strconv.Itoa(*pace.Concurrency))
-	}
-	if pace.UnitTimeout != nil {
-		words = append(words, "--unit-timeout", pace.UnitTimeout.String())
 	}
 	return strings.Join(words, " ")
 }

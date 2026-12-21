@@ -325,7 +325,7 @@ func byError(err error) Ended {
 	case errors.Is(err, plugin.ErrRecordTooLarge), refusedByTheCore(err):
 		// It would fail the same way.
 	case errors.Is(err, plugin.ErrCredentialsExpired), errors.Is(err, context.Canceled):
-		// The scan stops, or `scan resume` picks the unit up.
+		// The scan stops, or was stopped.
 	default:
 		// Throttled, Unavailable, Internal and a time-out: a reason that may pass.
 		ended.Again = true
