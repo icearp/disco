@@ -114,7 +114,7 @@ paths:
   name or invalid text in a record's other fields. The design holds candidates that
   the project owner has not confirmed. Ask before you write that code.
 - Before a change adds a module to `go.mod`, read the module's licence yourself. Do the
-  same for each indirect module the change adds. The allowed licences are MIT,
+  same for each indirect module the change adds. The allowed licences are MIT, 0BSD,
   BSD-2-Clause, BSD-3-Clause, ISC, Apache-2.0 and MPL-2.0. `make check` has a licence
   check as well, and it has gaps, so it does not replace your reading. It does not see
   an import that the build on the checking machine leaves out: a file for another
