@@ -34,7 +34,7 @@ func TestASchemaVersionRollsBackWithItsTransaction(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Open gave the error %v", err)
 		}
-		if err = database.StatementInWrite(t.Context(), "PRAGMA user_version = 2", write.then); !errors.Is(err, write.then) {
+		if err = database.StatementInWrite(t.Context(), "PRAGMA user_version = 2", func() error { return write.then }); !errors.Is(err, write.then) {
 			t.Errorf("the write gave the error %v, want %v", err, write.then)
 		}
 		if version, failed := database.WriterSetting(t.Context(), "user_version"); failed != nil || version != write.version {

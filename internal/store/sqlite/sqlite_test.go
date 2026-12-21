@@ -394,6 +394,42 @@ func codeOf(err error) int {
 	return refused.Code()
 }
 
+// TestAWriteWhoseCallerGivesUpInsideIt covers "A caller that gives up" under "What
+// the store leaves open" in the design's section "Data model": a write's transaction
+// is begun without the caller's context, so it is the store's to end. Here the caller
+// gives up inside the transaction, when no statement is left to run, and the store
+// commits what the transaction wrote. A transaction that had the caller's context
+// could not be committed then.
+func TestAWriteWhoseCallerGivesUpInsideIt(t *testing.T) {
+	t.Parallel()
+
+	database, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "disco.db"))
+	if err != nil {
+		t.Fatalf("Open gave the error %v", err)
+	}
+	defer func() {
+		if failed := database.Close(); failed != nil {
+			t.Errorf("Close gave the error %v", failed)
+		}
+	}()
+
+	const scan = `
+INSERT INTO Scan (ServiceProviderName, PrincipalId, PluginVersion, PluginSHA256, Options, State, ScanStart, Heartbeat)
+VALUES ('Test', '', '', '', '', 'Running', '2026-12-01T06:00:00Z', '2026-12-01T06:00:00Z')`
+	caller, giveUp := context.WithCancel(t.Context())
+	defer giveUp()
+	err = database.StatementInWrite(caller, scan, func() error {
+		giveUp()
+		return nil
+	})
+	if err != nil {
+		t.Errorf("a write whose caller gave up inside it gave the error %v, want none", err)
+	}
+	if _, found, failed := database.ReadScan(t.Context(), 1); failed != nil || !found {
+		t.Errorf("the scan that the write stored was found: %t, with the error %v, want it stored", found, failed)
+	}
+}
+
 // TestWriteLockAtBegin covers a transaction of the write connection before its first
 // statement: it holds the file's write lock already, so another connection that wants
 // it is told at once that the database is busy. Then the database opens all the same,
