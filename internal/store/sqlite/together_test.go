@@ -92,20 +92,22 @@ func noFile(t *testing.T) string {
 	return filepath.Join(t.TempDir(), "disco.db")
 }
 
-// writeLocked reports whether a connection holds SQLite's write lock on a file.
+// writeLocked reports whether a connection holds SQLite's write lock on a file. It
+// fails the test with Errorf and not with Fatalf: it can run off the test's goroutine,
+// on a store's writer goroutine for one, which must not end here. Where it cannot
+// tell, it says that the file is locked, so that its caller leaves the file alone.
 func writeLocked(t *testing.T, path string) bool {
 	t.Helper()
 
 	impatient, err := sql.Open("sqlite", "file:"+path+"?mode=rw&_busy_timeout=0")
 	if err != nil {
-		t.Fatalf("open the file with the driver: %v", err)
+		t.Errorf("open the file with the driver: %v", err)
+		return true
 	}
 	defer impatient.Close() //nolint:errcheck // the test looks at the error of the statement
 
 	_, err = impatient.ExecContext(t.Context(), "BEGIN IMMEDIATE; ROLLBACK")
 	if err != nil && codeOf(err)&0xff != sqlite3.SQLITE_BUSY {
-		// Not Fatalf: this can run on a store's writer goroutine, which must not end
-		// here.
 		t.Errorf("try for the write lock: %v", err)
 	}
 	return err != nil
@@ -118,10 +120,12 @@ func writeLocked(t *testing.T, path string) bool {
 // whether its caller has given up. The first store must open every time: it reads a
 // whole schema or none.
 //
-// The first store does not wait here, where the step runs inside its code: the second
-// has closed before the first goes on. The second store is the one that finds the file
-// locked, and it gives store.ErrBusy after one try of 100 milliseconds, with its wait
-// of a millisecond. TestOpenBesideAWriter covers the wait.
+// Where the step runs on the caller's goroutine or on the first store's writer
+// goroutine, the first store does not wait: the second has closed before the first
+// goes on. Where a goroutine of database/sql or of the driver asks, the step runs
+// beside the first store's code and may end after it. The second store is the one
+// that finds the file locked, and it gives store.ErrBusy after one try of 100
+// milliseconds, with its wait of a millisecond. TestOpenBesideAWriter covers the wait.
 func TestAStoreOpensWhileAnotherWritesTheSchema(t *testing.T) {
 	t.Parallel()
 
