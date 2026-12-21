@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -205,13 +206,32 @@ func TestACallerEndsTheWaitForABusyDatabase(t *testing.T) {
 	}
 }
 
+// refusedOnce is a context that runs a step the first time it is asked for its error.
+// A BeginScan that succeeds asks that only after a try that SQLite refused because
+// the database was busy, so the step runs once the store has begun to wait.
+type refusedOnce struct {
+	context.Context
+
+	asks atomic.Int64
+	step func()
+}
+
+func (r *refusedOnce) Err() error {
+	if r.asks.Add(1) == 1 {
+		r.step()
+	}
+	return r.Context.Err()
+}
+
 // TestAWriteWaitsForABusyDatabase covers "A busy database" in the design's table of
 // decisions, "waits for the other writer": a write that finds the lock taken begins
-// once the other writer is done.
+// once the other writer is done. The other writer is done when the store has been
+// refused once, and not before.
 //
-// Its limit: the other writer is done after a fixed time. Were the test held up for
-// longer than that before its write, the write would find the lock free and the test
-// would pass without a wait.
+// Its limit: it rests on how the store sees whether its caller has given up, which is
+// by asking the context for its error between two tries. A store that saw it another
+// way, such as by the context's channel, would fail this test though it waits, and the
+// test would then have to learn of the refused try another way.
 func TestAWriteWaitsForABusyDatabase(t *testing.T) {
 	t.Parallel()
 
@@ -225,12 +245,21 @@ func TestAWriteWaitsForABusyDatabase(t *testing.T) {
 			t.Errorf("Close gave the error %v", failed)
 		}
 	}()
-	// The other writer is done after more than one of the store's tries.
-	done := time.AfterFunc(250*time.Millisecond, writeLock(t, path))
-	defer done.Stop()
+	// What the test rests on: a write that finds the lock free does not ask.
+	free := &refusedOnce{Context: t.Context(), step: func() {}}
+	if _, err = database.BeginScan(free, store.NewScan{Started: firstHour()}); err != nil {
+		t.Fatalf("BeginScan with no other writer gave the error %v", err)
+	}
+	if asks := free.asks.Load(); asks != 0 {
+		t.Fatalf("BeginScan with no other writer asked its context for an error %d times, want none", asks)
+	}
 
-	if _, err = database.BeginScan(t.Context(), store.NewScan{Started: firstHour()}); err != nil {
+	waiting := &refusedOnce{Context: t.Context(), step: writeLock(t, path)}
+	if _, err = database.BeginScan(waiting, store.NewScan{Started: firstHour()}); err != nil {
 		t.Errorf("BeginScan beside a writer that finished gave the error %v", err)
+	}
+	if asks := waiting.asks.Load(); asks != 1 {
+		t.Errorf("BeginScan beside a writer asked its context for an error %d times, want once, after the try that was refused", asks)
 	}
 }
 
