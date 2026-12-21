@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -151,13 +152,29 @@ func (e *LockedError) Error() string {
 
 // DamagedError is the error of a store whose check found damage in what it holds.
 type DamagedError struct {
-	// Findings holds what the check found, some of it in the backend's own words. They
-	// can name tables, indexes and pages, so they are text for a log.
+	// Findings holds what the check found in the backend's own words. They can name
+	// tables, indexes and pages, so they are text for a log.
 	Findings []string
+
+	// References counts the references that name a row which is not there.
+	References []BrokenReferences
+}
+
+// BrokenReferences counts the references from the rows of the table From that name a
+// row of the table To which is not there. A row can hold more than one, and From and
+// To can be one table. The names are the backend's.
+type BrokenReferences struct {
+	From  string
+	To    string
+	Count int
 }
 
 func (e *DamagedError) Error() string {
-	return "the database is damaged: " + strings.Join(e.Findings, "; ")
+	found := slices.Clone(e.Findings)
+	for _, broken := range e.References {
+		found = append(found, fmt.Sprintf("%d references from %s to %s name no row", broken.Count, broken.From, broken.To))
+	}
+	return "the database is damaged: " + strings.Join(found, "; ")
 }
 
 // Outcome is how a scan unit ended.
