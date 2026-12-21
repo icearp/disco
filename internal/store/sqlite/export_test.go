@@ -33,14 +33,15 @@ func (s *Store) OnWriter(ctx context.Context, statement string) error {
 	})
 }
 
-// StatementInWrite runs one statement inside a write transaction of the store. The
-// transaction commits when then is nil, and rolls back and returns then otherwise.
-func (s *Store) StatementInWrite(ctx context.Context, statement string, then error) error {
+// StatementInWrite runs one statement inside a write transaction of the store, and
+// then calls then. The transaction commits when then returns nil, and rolls back and
+// returns the error of then otherwise.
+func (s *Store) StatementInWrite(ctx context.Context, statement string, then func() error) error {
 	return s.inWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return err
 		}
-		return then
+		return then()
 	})
 }
 
