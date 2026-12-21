@@ -31,10 +31,10 @@ import (
 // The test binary is also the core and the plugin. A test makes a link to it under one
 // of these names, and the name says which one it is.
 const (
-	// roleCore runs one scan, or resumes one, as the command `disco scan` will: its
-	// arguments are the database file, then "start" and the options of the fake
-	// provider as name=value, or "resume" and a ScanId. It exits with 0 when the
-	// scan ran to its end, and with 1 and the error on stderr when it did not.
+	// roleCore runs one scan, as the command `disco scan start` will: its arguments
+	// are the database file, then "start" and the options of the fake provider as
+	// name=value. It exits with 0 when the scan ran to its end, and with 1 and the
+	// error on stderr when it did not.
 	roleCore = "disco-test-core"
 
 	// rolePlugin serves the fake provider as a plugin.
@@ -45,8 +45,8 @@ const (
 // inherits the core's environment.
 const (
 	// clockVariable holds a duration that the core adds to the time it reads. A test
-	// moves the clock on so that a scan which a killed core left running is stale, and
-	// can be resumed, without waiting for store.StaleAfter.
+	// moves the clock on so that the scan locks which a killed core left behind are
+	// stale, and the next scan takes them over, without waiting for store.StaleAfter.
 	clockVariable = "DISCO_TEST_CLOCK_AHEAD"
 
 	// deathVariable holds how many records the plugin yields, over all its units,
@@ -127,16 +127,6 @@ func runCore(ctx context.Context, args []string) (err error) {
 			return err
 		}
 		_, err = scanner.Start(ctx, app.Request{Options: options, Concurrency: concurrency})
-		return err
-	case "resume":
-		if len(rest) != 1 {
-			return fmt.Errorf("resume takes one ScanId, not %q", rest)
-		}
-		scanId, err := strconv.ParseInt(rest[0], 10, 64)
-		if err != nil {
-			return err
-		}
-		_, err = scanner.Resume(ctx, scanId, app.Pace{})
 		return err
 	default:
 		return fmt.Errorf("the core has no verb %q", verb)
