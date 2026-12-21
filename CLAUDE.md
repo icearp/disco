@@ -28,6 +28,13 @@ It is changed the way code is: on a branch, by pull request.
 - Its diagrams are Mermaid blocks. Change a diagram when the text beside it changes.
 - "Candidate (not confirmed)" in the doc marks a proposal. Do not build on one as if it
   were decided. Ask first.
+- The names and signatures of Go packages, types, functions and errors under
+  `internal/`, and the layout of the tests there, are not candidates: choose them, and
+  do not list them in the doc as candidates or under Open questions. Where the doc
+  names one that you change, change the doc's text in the same pull request. A name
+  that Decisions or Build order states is decided text: ask before you change it.
+  What the code does stays a design point, also where the doc states it with such a
+  name. The SQL schema and the `plugin` module are not internal in this sense.
 - "Not verified", "Not measured", "Not tested", "Inferred" and "From memory" mark
   statements nobody has checked. If your work depends on one, check it first and record
   the result with its date and source.
