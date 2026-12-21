@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	sqlite3 "modernc.org/sqlite/lib"
@@ -349,6 +350,64 @@ func TestABusyCodeWithAnExtension(t *testing.T) {
 	if err != nil || tries != 2 {
 		t.Errorf("the store gave the error %v after %d tries, want none after 2", err, tries)
 	}
+}
+
+// TestCloseWaitsForAWriteThatWaits covers "A close beside a write" under "What the
+// store leaves open" in the design's section "Data model": Close returns when the
+// write that is running has ended, and that write ends as it would have without the
+// Close. Here the write waits for another writer when Close is called. The other
+// writer is done only when Close can go no further, and the write then begins.
+//
+// The test runs in a synctest bubble, where it can see that Close has not returned:
+// synctest.Wait returns when no goroutine of the bubble can go on.
+func TestCloseWaitsForAWriteThatWaits(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "disco.db")
+	synctest.Test(t, func(t *testing.T) {
+		database, err := sqlite.Open(t.Context(), path)
+		if err != nil {
+			t.Fatalf("Open gave the error %v", err)
+		}
+		release := writeLock(t, path)
+		var (
+			closing       sync.WaitGroup
+			closed, early atomic.Bool
+			failed        error
+		)
+		// The step runs between two tries of the write, on the store's writer goroutine.
+		waiting := &refusedOnce{Context: t.Context(), step: func() {
+			closing.Go(func() {
+				failed = database.Close()
+				closed.Store(true)
+			})
+			synctest.Wait()
+			early.Store(closed.Load())
+			release()
+		}}
+
+		scanId, err := database.BeginScan(waiting, store.NewScan{Started: firstHour()})
+		if err != nil {
+			t.Errorf("BeginScan beside a Close gave the error %v, want none: the write had begun to wait", err)
+		}
+		if closing.Wait(); failed != nil {
+			t.Errorf("Close gave the error %v", failed)
+		}
+		if early.Load() {
+			t.Error("Close returned while a write waited for another writer")
+		}
+
+		again, err := sqlite.Open(t.Context(), path)
+		if err != nil {
+			t.Fatalf("Open after the Close gave the error %v", err)
+		}
+		if _, found, unread := again.ReadScan(t.Context(), scanId); unread != nil || !found {
+			t.Errorf("the scan that the write began was found: %t, with the error %v, want it stored", found, unread)
+		}
+		if err = again.Close(); err != nil {
+			t.Errorf("Close of the store that read gave the error %v", err)
+		}
+	})
 }
 
 // TestOnlyABusyDatabaseIsWaitedFor covers "A busy database" under "What the store
