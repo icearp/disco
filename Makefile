@@ -13,10 +13,12 @@ GOLANGCI_LINT_VERSION := 2.16.0
 GOVULNCHECK_VERSION := v1.11.0
 GO_LICENSES_VERSION := v2.0.1
 
-# The licences a dependency may carry, by SPDX name. docs/architecture.md, under Threat
-# model and release integrity, has the list. The project owner chose the tool, these
-# two BSD names, and that tests are checked too. Ask before you change any of the three.
-ALLOWED_LICENCES := MIT,BSD-2-Clause,BSD-3-Clause,ISC,Apache-2.0,MPL-2.0
+# The licences a dependency may carry, each by the name go-licenses gives it. That is
+# the SPDX name, except BSD-0-Clause: SPDX calls that licence 0BSD.
+# docs/architecture.md, under Threat model and release integrity, has the list. The
+# project owner chose the tool, these three BSD names, and that tests are checked too.
+# Ask before you change any of the three.
+ALLOWED_LICENCES := MIT,BSD-0-Clause,BSD-2-Clause,BSD-3-Clause,ISC,Apache-2.0,MPL-2.0
 
 # Run one command in every module, and stop at the first module where it fails.
 define in_each_module
