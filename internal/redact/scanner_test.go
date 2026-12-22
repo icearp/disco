@@ -4,9 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"slices"
 	"sync"
 	"testing"
+
+	"github.com/pkoukk/tiktoken-go"
 
 	"github.com/icearp/disco/internal/redact"
 )
@@ -115,4 +118,43 @@ func TestAScannerServesGoroutinesTogether(t *testing.T) {
 		})
 	}
 	scans.Wait()
+}
+
+// Scanners made and used in several goroutines at once do not disturb one another. The
+// race detector is what fails here when they do. The text is one that the rule
+// generic-api-key matches, because the filter of that rule uses the tokenizer, and
+// Betterleaks sets a variable that every detector shares before it loads the tokenizer.
+func TestScannersAreMadeAndUsedTogether(t *testing.T) {
+	t.Parallel()
+	digest := sha256.Sum256([]byte("a made-up key for the tests of disco"))
+	key := hex.EncodeToString(digest[:])
+	want := []redact.Finding{{Rule: "generic-api-key", Secret: key}}
+
+	var scans sync.WaitGroup
+	for range 4 {
+		scans.Go(func() {
+			scanner, err := redact.NewScanner()
+			if err != nil {
+				t.Errorf("NewScanner: %v", err)
+				return
+			}
+			if got := scanner.Find("SERVICE_API_KEY=" + key); !slices.Equal(got, want) {
+				t.Errorf("Find gave %d findings, want the made-up key under the rule generic-api-key", len(got))
+			}
+		})
+	}
+	scans.Wait()
+}
+
+// A scanner is not made without the tokenizer: Betterleaks would go on without it, and
+// the rules whose filters use it would keep matches that those filters drop.
+func TestNoScannerWithoutTheTokenizer(t *testing.T) {
+	t.Parallel()
+	err := redact.LoadTokenizer(func() *tiktoken.Tiktoken { return nil })
+	if !errors.Is(err, redact.ErrNoTokenizer) {
+		t.Errorf("a tokenizer that did not load gave the error %v, want redact.ErrNoTokenizer", err)
+	}
+	if err := redact.LoadTokenizer(func() *tiktoken.Tiktoken { return new(tiktoken.Tiktoken) }); err != nil {
+		t.Errorf("a tokenizer that loaded gave the error %v, want none", err)
+	}
 }
