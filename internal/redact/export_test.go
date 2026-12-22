@@ -8,3 +8,10 @@ import "github.com/pkoukk/tiktoken-go"
 func LoadTokenizer(load func() *tiktoken.Tiktoken) error {
 	return loadTokenizer(load)
 }
+
+// ScannerThatFinds returns a scanner whose rules have the IDs given and match what find
+// returns, for a test that needs a finding Betterleaks would not give. Each finding
+// that find returns must name one of the IDs.
+func ScannerThatFinds(find func(text string) []Finding, ids ...string) (*Scanner, error) {
+	return newScanner(ids, find)
+}

@@ -59,7 +59,7 @@ func TestAScannerFindsNothingWhereNoSecretIs(t *testing.T) {
 // Text from the account cannot switch the scanner off. Betterleaks leaves out a match on
 // a line that holds "gitleaks:allow" or "betterleaks:allow", which a person writes in
 // source code to pass a known match. In a record that text would be a tag's value or a
-// description, and a record handed over whole is one line.
+// description, on the same line as a secret.
 func TestAnAllowCommentInTheTextHidesNothing(t *testing.T) {
 	t.Parallel()
 	scanner, err := redact.NewScanner()

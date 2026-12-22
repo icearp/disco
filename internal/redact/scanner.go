@@ -3,17 +3,27 @@ package redact
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 
 	"github.com/betterleaks/betterleaks/detect"
+	"github.com/betterleaks/betterleaks/report"
 	"github.com/pkoukk/tiktoken-go"
 )
 
 // A Scanner finds secrets in text. One Scanner serves several goroutines at once, and
 // so do several Scanners. Its zero value is not usable: NewScanner makes one.
 type Scanner struct {
-	detector *detect.Detector
+	// find returns what the rules match in a text.
+	find func(text string) []Finding
+	// rules holds the ID of every rule that find can name.
+	rules map[string]bool
 }
+
+// ErrRuleID says that a rule of the scanner has an ID that cannot stand in a redaction
+// marker, or the ID that marks a path a plugin declares secret.
+var ErrRuleID = errors.New("redact: a rule's ID cannot stand in a redaction marker")
 
 // A Finding is one secret that a rule of the scanner matched.
 type Finding struct {
@@ -24,7 +34,8 @@ type Finding struct {
 }
 
 // NewScanner returns a scanner that holds the rules Betterleaks ships. It fails with
-// ErrNoTokenizer when the tokenizer of Betterleaks does not load.
+// ErrNoTokenizer when the tokenizer of Betterleaks does not load, and with ErrRuleID
+// when one of those rules has an ID that a redaction marker cannot hold.
 //
 // Not every fault comes back as the error. Where the validation expressions or the
 // filters of those rules do not compile, or the runtime that evaluates them cannot be
@@ -41,7 +52,23 @@ func NewScanner() (*Scanner, error) {
 	if err := loadTokenizer(detector.Tokenizer); err != nil {
 		return nil, err
 	}
-	return &Scanner{detector: detector}, nil
+	return newScanner(slices.Collect(maps.Keys(detector.Config.Rules)), func(text string) []Finding {
+		return findings(detector.DetectString(text))
+	})
+}
+
+// newScanner returns a scanner whose rules have the IDs given and match what find
+// returns. It fails with ErrRuleID for an ID that a marker cannot hold or that a marker
+// uses for a declared path: a marker with such an ID could not be told from other text.
+func newScanner(ids []string, find func(text string) []Finding) (*Scanner, error) {
+	rules := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if id == declaredRule || !ruleForm.MatchString(id) {
+			return nil, fmt.Errorf("%w: the rule %q; the rules are built into disco, so this is a fault in disco and not in how it was run", ErrRuleID, id)
+		}
+		rules[id] = true
+	}
+	return &Scanner{find: find, rules: rules}, nil
 }
 
 // ErrNoTokenizer says that Betterleaks could not load the tokenizer that the filters of
@@ -70,7 +97,11 @@ func loadTokenizer(load func() *tiktoken.Tiktoken) error {
 
 // Find returns the secrets that the rules match in text, and nil when they match none.
 func (s *Scanner) Find(text string) []Finding {
-	matches := s.detector.DetectString(text)
+	return s.find(text)
+}
+
+// findings returns Betterleaks' matches as findings, and nil for none.
+func findings(matches []report.Finding) []Finding {
 	if len(matches) == 0 {
 		return nil
 	}
