@@ -90,8 +90,10 @@ paths:
 - Accept the narrowest interface that the function uses. Define an interface where it is
   used, and only when there is more than one implementation, a test needs one, or the
   design names it, as it does for `Store`.
-- No package-level mutable state. Pass dependencies in. The one registry the design
-  names, for transports, is the exception.
+- No package-level mutable state. Pass dependencies in. Two exceptions, and no other:
+  the one registry the design names, for transports, and the lock `tokenizerLoading`
+  in `internal/redact`, which guards a package-level variable inside a library that
+  disco links.
 - No option, flag or parameter that nothing uses.
 
 ## Dependencies

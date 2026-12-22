@@ -7,6 +7,7 @@ toolchain go1.27.5
 require (
 	github.com/betterleaks/betterleaks v1.10.1
 	github.com/icearp/disco/plugin v0.1.0
+	github.com/pkoukk/tiktoken-go v0.1.8
 	golang.org/x/sys v0.49.0
 	modernc.org/sqlite v1.64.0
 )
@@ -46,7 +47,6 @@ require (
 	github.com/nwaples/rardecode/v2 v2.2.2 // indirect
 	github.com/pelletier/go-toml/v2 v2.3.1 // indirect
 	github.com/pierrec/lz4/v4 v4.1.26 // indirect
-	github.com/pkoukk/tiktoken-go v0.1.8 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/rrethy/ahocorasick v1.0.0 // indirect
 	github.com/rs/zerolog v1.33.0 // indirect
