@@ -56,6 +56,31 @@ func (s *Store) ReadScan(ctx context.Context, scanId int64) (store.Scan, bool, e
 	return readScan(ctx, s.read, scanId)
 }
 
+// Scans returns the row of every scan, the latest first.
+func (s *Store) Scans(ctx context.Context) ([]store.Scan, error) {
+	if err := s.open(); err != nil {
+		return nil, err
+	}
+	rows, err := s.read.QueryContext(ctx, selectScan+" ORDER BY ScanId DESC")
+	if err != nil {
+		return nil, fmt.Errorf("read the rows of the scans: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck // rows.Err below has the error of the read
+
+	var scans []store.Scan
+	for rows.Next() {
+		scan, err := scanOf(rows)
+		if err != nil {
+			return nil, fmt.Errorf("read the rows of the scans: %w", err)
+		}
+		scans = append(scans, scan)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the rows of the scans: %w", err)
+	}
+	return scans, nil
+}
+
 // rowReader is a pool or a transaction.
 type rowReader interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
@@ -63,19 +88,30 @@ type rowReader interface {
 
 // readScan returns a scan's row, and whether the store holds it.
 func readScan(ctx context.Context, from rowReader, scanId int64) (store.Scan, bool, error) {
-	const find = `
-SELECT ServiceProviderName, PrincipalId, PluginVersion, PluginSHA256, RulesSHA256, Options, State, ScanStart, Heartbeat,
-  COALESCE(ScanEnd, '')
-FROM Scan WHERE ScanId = ?`
-	scan := store.Scan{ScanId: scanId}
-	var started, heartbeat, ended string
-	err := from.QueryRowContext(ctx, find, scanId).Scan(&scan.ServiceProviderName, &scan.PrincipalId,
-		&scan.PluginVersion, &scan.PluginSHA256, &scan.RulesSHA256, &scan.Options, &scan.State, &started, &heartbeat, &ended)
+	scan, err := scanOf(from.QueryRowContext(ctx, selectScan+" WHERE ScanId = ?", scanId))
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.Scan{}, false, nil
 	}
 	if err != nil {
 		return store.Scan{}, false, fmt.Errorf("read the row of scan %d: %w", scanId, err)
+	}
+	return scan, true, nil
+}
+
+// selectScan reads the columns that scanOf takes.
+const selectScan = `
+SELECT ScanId, ServiceProviderName, PrincipalId, PluginVersion, PluginSHA256, RulesSHA256, Options, State, ScanStart,
+  Heartbeat, COALESCE(ScanEnd, '')
+FROM Scan`
+
+// scanOf returns the scan in a row of selectScan.
+func scanOf(row interface{ Scan(into ...any) error }) (store.Scan, error) {
+	var scan store.Scan
+	var started, heartbeat, ended string
+	err := row.Scan(&scan.ScanId, &scan.ServiceProviderName, &scan.PrincipalId,
+		&scan.PluginVersion, &scan.PluginSHA256, &scan.RulesSHA256, &scan.Options, &scan.State, &started, &heartbeat, &ended)
+	if err != nil {
+		return store.Scan{}, err //nolint:wrapcheck // the callers say which scan
 	}
 	times := []struct {
 		text string
@@ -83,10 +119,10 @@ FROM Scan WHERE ScanId = ?`
 	}{{started, &scan.Started}, {heartbeat, &scan.Heartbeat}, {ended, &scan.Ended}}
 	for _, one := range times {
 		if *one.into, err = readTime(one.text); err != nil {
-			return store.Scan{}, false, fmt.Errorf("read the row of scan %d: %w", scanId, err)
+			return store.Scan{}, err
 		}
 	}
-	return scan, true, nil
+	return scan, nil
 }
 
 // EndScan records that a scan ended at now.

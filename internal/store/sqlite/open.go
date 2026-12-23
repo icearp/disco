@@ -6,6 +6,7 @@ import (
 	_ "embed" // The schema is an embedded file.
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -118,6 +119,20 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	return openWith(ctx, path, busyWait)
 }
 
+// OpenExisting is Open for a database that is there already. Where there is no file, or
+// one that is empty as Open has it, it gives store.ErrNothingThere, and it makes and
+// changes no file.
+func OpenExisting(ctx context.Context, path string) (*Store, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("find the database file %s: %w", path, err)
+	}
+	if _, err := os.Stat(absolute); errors.Is(err, fs.ErrNotExist) {
+		return nil, store.ErrNothingThere
+	}
+	return start(ctx, absolute, busyWait, false)
+}
+
 // openWith is Open with a wait of the caller's choice for another process that has
 // the database locked.
 func openWith(ctx context.Context, path string, wait time.Duration) (*Store, error) {
@@ -128,9 +143,14 @@ func openWith(ctx context.Context, path string, wait time.Duration) (*Store, err
 	if err := create(absolute); err != nil {
 		return nil, err
 	}
+	return start(ctx, absolute, wait, true)
+}
+
+// start opens the file at a path. fill says whether an empty one gets the schema.
+func start(ctx context.Context, path string, wait time.Duration, fill bool) (*Store, error) {
 	opened := &Store{jobs: make(chan func()), stop: make(chan struct{}), busyWait: wait}
 	opened.running.Go(opened.runJobs)
-	if err := opened.connect(ctx, absolute); err != nil {
+	if err := opened.connect(ctx, path, fill); err != nil {
 		return nil, errors.Join(err, opened.Close())
 	}
 	return opened, nil
@@ -162,12 +182,15 @@ func dataSource(path string, wait time.Duration, ofPool url.Values) string {
 	return (&url.URL{Scheme: "file", OmitHost: true, Path: path, RawQuery: ofPool.Encode()}).String()
 }
 
-func (s *Store) connect(ctx context.Context, path string) error {
+func (s *Store) connect(ctx context.Context, path string, fill bool) error {
 	// The write connection puts the file into the write-ahead mode as it opens, so a
 	// file that will be refused is refused first, on a connection that cannot write.
 	empty, err := s.inspect(ctx, path)
 	if err != nil {
 		return fmt.Errorf("open the database %s: %w", path, err)
+	}
+	if empty && !fill {
+		return store.ErrNothingThere
 	}
 	// The write-ahead log lets readers read while a scan writes. With it, the sync
 	// level NORMAL cannot corrupt the file in a power cut, as SQLite documents it.

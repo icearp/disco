@@ -141,7 +141,7 @@ func (p *program) start(command *cobra.Command, ask *asked, args []string) error
 
 // withPlugin starts the plugin with the key, calls use with it, and closes it.
 func (p *program) withPlugin(ctx context.Context, key string, use func(*app.Plugin, *app.Rules, []plugin.Option) error) (err error) {
-	if err = p.globals.checkOutput(); err != nil {
+	if err = p.globals.checkOutput(asTable, asJSON); err != nil {
 		return err
 	}
 	rules, err := app.LoadRules()
@@ -164,7 +164,7 @@ func (p *program) withPlugin(ctx context.Context, key string, use func(*app.Plug
 
 // parse reads the whole command line, with the plugin's own flags, and returns the scans
 // that it asks for.
-func (a *asked) parse(flags *pflag.FlagSet, key string, args []string, options []plugin.Option) ([]app.Request, app.FailOn, error) {
+func (a *asked) parse(flags *pflag.FlagSet, key string, args []string, options []plugin.Option) ([]app.Request, app.Outcomes, error) {
 	if err := a.addOptions(flags, key, options); err != nil {
 		return nil, nil, err
 	}
@@ -179,7 +179,7 @@ func (a *asked) parse(flags *pflag.FlagSet, key string, args []string, options [
 	}
 	failOn, err := app.ParseFailOn(a.failOn)
 	if err != nil {
-		return nil, nil, err //nolint:wrapcheck // it names the flag's value
+		return nil, nil, fmt.Errorf("--fail-on: %w", err)
 	}
 	if a.concurrency < 1 || a.unitTimeout < 0 {
 		return nil, nil, errors.New("--concurrency takes a number from 1 up, and --unit-timeout a time that is not below zero")
@@ -223,7 +223,7 @@ func (a *asked) scans(requests []app.Request, key string, flags *pflag.FlagSet) 
 // scans runs scans in sequence. One that does not succeed does not keep the others from
 // running, and an interrupt does. The exit code is that of the interrupt, or of the
 // first scan that did not succeed.
-func (p *program) scans(ctx context.Context, scanner app.Scanner, scans []oneScan, failOn app.FailOn, wait bool) {
+func (p *program) scans(ctx context.Context, scanner app.Scanner, scans []oneScan, failOn app.Outcomes, wait bool) {
 	for index, one := range scans {
 		ended := p.scan(ctx, scanner, one, failOn, wait)
 		if ended == exitInterrupted {

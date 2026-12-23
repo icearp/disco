@@ -13,6 +13,10 @@ import (
 
 // The errors of a file that a backend will not open.
 var (
+	// ErrNothingThere is the error of a file that is to be opened as it is, and that is
+	// not there or that no store has written its tables to.
+	ErrNothingThere = errors.New("there is no database in the file")
+
 	// ErrNotDisco is the error of a file that is not a disco database.
 	ErrNotDisco = errors.New("the file is not a disco database")
 
@@ -130,6 +134,16 @@ type Scan struct {
 	// Ended is when the scan ended, and the zero time for a scan that runs. For a scan
 	// that was marked as dead it is the scan's last heartbeat.
 	Ended time.Time
+}
+
+// AsOf returns the row as a BeginScan at now would leave it: a scan that says it runs and
+// whose heartbeat is stale has died, and ended when it was last heard of. It is for one
+// who shows a scan and writes nothing.
+func (s Scan) AsOf(now time.Time) Scan {
+	if s.State == ScanRunning && now.Truncate(time.Second).Sub(s.Heartbeat) > StaleAfter {
+		s.State, s.Ended = ScanInterrupted, s.Heartbeat
+	}
+	return s
 }
 
 // SubAccount names a Sub Account of one service provider.
@@ -316,6 +330,9 @@ type Store interface {
 	// StaleAfter at the new scan's start. It gives ErrBusy when another process kept
 	// the database locked.
 	BeginScan(ctx context.Context, scan NewScan) (scanId int64, err error)
+
+	// Scans returns the row of every scan, the latest scan first.
+	Scans(ctx context.Context) ([]Scan, error)
 
 	// ReadScan returns a scan's row.
 	ReadScan(ctx context.Context, scanId int64) (scan Scan, found bool, err error)

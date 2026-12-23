@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -17,8 +18,10 @@ import (
 
 // The forms of what a command prints on stdout.
 const (
-	asTable = "table"
-	asJSON  = "json"
+	asTable     = "table"
+	asJSON      = "json"
+	asJSONLines = "jsonl"
+	asCSV       = "csv"
 )
 
 // globals are the values of the global flags.
@@ -26,6 +29,7 @@ type globals struct {
 	database        path
 	allowUnverified bool
 	output          string
+	csvRaw          bool
 	quiet           bool
 	logLevel        string
 	logFormat       string
@@ -54,16 +58,17 @@ func (p *path) Type() string { return "string" }
 func (g *globals) add(flags *pflag.FlagSet) {
 	flags.Var(&g.database, "db", "the database `PATH` (default: disco.db in disco's data folder)")
 	flags.BoolVar(&g.allowUnverified, "allow-unverified-plugins", false, "run a plugin that disco cannot verify as first-party")
-	flags.StringVar(&g.output, "output", asTable, "the `FORM` of what is printed: table or json")
+	flags.StringVar(&g.output, "output", asTable, "the `FORM` of what is printed: table, json, jsonl or csv")
+	flags.BoolVar(&g.csvRaw, "csv-raw", false, "leave a CSV cell as it is that a spreadsheet would run as a formula")
 	flags.BoolVar(&g.quiet, "quiet", false, "print no progress")
 	flags.StringVar(&g.logLevel, "log-level", "warn", "the lowest `LEVEL` that is logged: debug, info, warn or error")
 	flags.StringVar(&g.logFormat, "log-format", "text", "the `FORM` of the log: text or json")
 }
 
-// checkOutput refuses a form of output that no command has.
-func (g *globals) checkOutput() error {
-	if g.output != asTable && g.output != asJSON {
-		return fmt.Errorf("--output is %q, and takes table or json", g.output)
+// checkOutput refuses a form of output that a command does not have.
+func (g *globals) checkOutput(forms ...string) error {
+	if !slices.Contains(forms, g.output) {
+		return fmt.Errorf("--output is %q, and takes %s here", g.output, strings.Join(forms, ", "))
 	}
 	return nil
 }
@@ -101,7 +106,7 @@ func (p *program) root() *cobra.Command {
 	root.SetOut(p.stdout)
 	root.SetErr(p.stderr)
 	p.globals.add(root.PersistentFlags())
-	root.AddCommand(group("scan", "Scan accounts, and read what scans did", p.scanStart()))
+	root.AddCommand(group("scan", "Scan accounts, and read what scans did", p.scanStart(), p.scanList(), p.scanShow(), p.scanUnits()))
 	return root
 }
 
@@ -140,18 +145,27 @@ func (p *program) startPlugin(ctx context.Context, key string, rules *app.Rules)
 	}.Start(ctx, key)
 }
 
-// openDatabase opens the database that --db names. The caller closes it.
-func (p *program) openDatabase(ctx context.Context) (*app.Database, error) {
-	database := string(p.globals.database)
-	if database == "" {
-		data, err := app.DataFolder()
-		if err != nil {
-			return nil, err //nolint:wrapcheck // it says what to do
-		}
-		// The folder is there, because the plugin was started from it.
-		database = filepath.Join(data, "disco.db")
+// databasePath returns the path that --db names, or that of the database in disco's data
+// folder.
+func (p *program) databasePath() (string, error) {
+	if p.globals.database != "" {
+		return string(p.globals.database), nil
 	}
-	return app.OpenDatabase(ctx, database) //nolint:wrapcheck // it names the database
+	data, err := app.DataFolder()
+	if err != nil {
+		return "", err //nolint:wrapcheck // it says what to do
+	}
+	return filepath.Join(data, "disco.db"), nil
+}
+
+// openDatabase opens the database to scan into, which is made where there is none. The
+// caller closes it. Disco's data folder is there, because the plugin was started from it.
+func (p *program) openDatabase(ctx context.Context) (*app.Database, error) {
+	path, err := p.databasePath()
+	if err != nil {
+		return nil, err
+	}
+	return app.OpenDatabase(ctx, path) //nolint:wrapcheck // it names the database
 }
 
 // newLog returns the log, which goes to stderr.
