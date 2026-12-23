@@ -551,12 +551,14 @@ func TestTheTemporaryFilesOfAScan(t *testing.T) {
 }
 
 // wantTemporaryFilesIn scans into a database in a folder, and looks where the temporary
-// files are.
+// files are. The scan's records are 4 MB, because SQLite writes such a file only once
+// they no longer fit in its memory: measured on December 23, 2026, from about 2 MB on.
+// They are few and large, because the time of a scan grows with their number.
 func wantTemporaryFilesIn(t *testing.T, i *installed, database, folder string) {
 	t.Helper()
 
-	scan := i.begin(filepath.Join(i.bin, "disco"), "scan", "start", "fake", "--regions", "2", "--things", "8000",
-		"--profile", profileSlow, "--db", filepath.Join(database, "disco.db"))
+	scan := i.begin(filepath.Join(i.bin, "disco"), "scan", "start", "fake", "--regions", "2", "--things", "80",
+		"--profile", profileLarge, "--db", filepath.Join(database, "disco.db"))
 	i.awaitRunning()
 	open := filepath.Join("/proc", strconv.Itoa(scan.command.Process.Pid), "fd")
 	entries, err := os.ReadDir(open)

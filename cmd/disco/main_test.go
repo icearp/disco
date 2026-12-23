@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"fmt"
 	"iter"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,6 +37,8 @@ const (
 	// profileSlow waits there until it is cancelled, and profileStuck for ever.
 	profileSlow  = "slow"
 	profileStuck = "stuck"
+	// profileLarge is slow, and its records there are large: 50 kB each.
+	profileLarge = "large"
 	// profileLate is slow, and its credentials have expired when the session closes.
 	profileLate = "late"
 	// profileRefused opens no session.
@@ -122,10 +126,14 @@ func (s profiledSession) Collect(ctx context.Context, unit plugin.Unit) iter.Seq
 		case profileExpired:
 			yield(nil, plugin.ErrCredentialsExpired)
 			return
-		case profileSlow, profileStuck, profileLate:
+		case profileSlow, profileStuck, profileLate, profileLarge:
 			for record, err := range s.Session.Collect(ctx, unit) {
 				if _, claim := record.(plugin.Complete); claim {
 					break
+				}
+				if resource, ok := record.(plugin.Resource); ok && s.profile == profileLarge {
+					resource.Properties = jsontext.Value(`{"Text":"` + strings.Repeat("large ", 50_000/6) + `"}`)
+					record = resource
 				}
 				if !yield(record, err) {
 					return
