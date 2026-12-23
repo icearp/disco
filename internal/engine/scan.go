@@ -79,7 +79,7 @@ type Result struct {
 // locks up, or when a heartbeat failed after the last unit.
 func (r Runner) Run(ctx context.Context, units []Unit) ([]Result, error) {
 	r.clocks = newClocks()
-	s := &scan{runner: r, results: make([]Result, len(units))}
+	s := &scan{runner: r, results: make([]Result, len(units)), settled: make([]bool, len(units))}
 	for index, unit := range units {
 		s.results[index].Unit = unit
 	}
@@ -94,6 +94,12 @@ func (r Runner) Run(ctx context.Context, units []Unit) ([]Result, error) {
 		return s.results, err
 	}
 	later, stopped := s.passes(flight)
+	// What a unit was tried again for, or left out for, is over now.
+	for index, result := range s.results {
+		if result.Attempts > 0 {
+			s.settle(index)
+		}
+	}
 	released := locks.release(ctx)
 	if stopped == nil && !locks.first && ctx.Err() != nil {
 		stopped = fmt.Errorf("the scan was cut short: %w", ctx.Err())
@@ -125,6 +131,18 @@ type scan struct {
 	// that wait for it.
 	waits      [][]int
 	dependents [][]int
+
+	// settled says which units the runner's Settled was given.
+	settled []bool
+}
+
+// settle gives a unit to the runner's Settled, unless it was given before.
+func (s *scan) settle(index int) {
+	if s.settled[index] || s.runner.Settled == nil {
+		return
+	}
+	s.settled[index] = true
+	s.runner.Settled(s.results[index])
 }
 
 // link finds which unit waits for which: a unit waits for the units of its collector's
@@ -338,6 +356,9 @@ func (p *pass) take(flight context.Context, end ending) {
 	result := &p.scan.results[end.index]
 	result.Ended = end.ended
 	result.Attempts++
+	if result.Attempts > 1 || !end.ended.Again && end.ended.Outcome != store.NotRun {
+		p.scan.settle(end.index)
+	}
 	if running && errors.Is(end.ended.Cause, plugin.ErrCredentialsExpired) {
 		p.stopped = fmt.Errorf("the unit of %s: %w", result.Unit.Collector.CollectorId, end.ended.Cause)
 		p.stop()

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/icearp/disco/internal/change"
 	"github.com/icearp/disco/internal/engine"
 	"github.com/icearp/disco/internal/store"
 	"github.com/icearp/disco/plugin"
@@ -48,6 +49,39 @@ type Scanner struct {
 
 	// Now gives the time of the scan row and of the units' runs. It must not be nil.
 	Now func() time.Time
+
+	// Wait, where it is not nil, has a scan wait for the scan locks that other scans
+	// hold. Without it such a scan ends with a *LockedError.
+	Wait *Wait
+
+	// Planned, where it is not nil, is given how many units the scan has, once the scan
+	// is recorded and before its first unit runs. A scan that waits and still loses a
+	// lock to another is recorded again, and Planned is called again.
+	Planned func(scanId int64, units int)
+
+	// Settled, where it is not nil, is given each unit that has ended and will not run
+	// again in the scan, as [engine.Runner] gives them.
+	Settled func(Result)
+}
+
+// The front ends call no other layer of the core, so these two have a name here too.
+type (
+	// Result is what became of a unit of a scan.
+	Result = engine.Result
+
+	// LockedError is the error of a scan whose Sub Account another scan has locked.
+	LockedError = store.LockedError
+)
+
+// Wait is how a scan waits for the scan locks of other scans. It waits before it is
+// recorded, and without a limit: a scan that dies loses its locks after
+// store.StaleAfter.
+type Wait struct {
+	// Every is the time from one look at the locks to the next.
+	Every time.Duration
+
+	// Tell is given the lock that the scan waits for, once for each scan that holds one.
+	Tell func(LockedError)
 }
 
 // Request is what a scan is asked to cover.
@@ -75,6 +109,14 @@ type Report struct {
 	// Results holds what became of each unit that the run had, as [engine.Runner.Run]
 	// gives them.
 	Results []engine.Result
+
+	// Changes counts the changes that the scan has logged, by type. A type with none is
+	// left out.
+	Changes map[change.Type]int
+
+	// Began and Ended are when the scan began and ended. Its row has them to the second,
+	// and has no end where that could not be recorded, which is in the error of Start.
+	Began, Ended time.Time
 }
 
 // Start runs a new scan. It gives ErrNoPluginSHA256, and does nothing, for a Scanner
@@ -82,7 +124,7 @@ type Report struct {
 // and plans the scan before it records the scan, so that a request that cannot be
 // scanned leaves no scan row. The row holds the request. Once the scan is recorded, its
 // row ends Ended when the engine's run gives no error and Interrupted when it gives
-// one, and the Report holds the ScanId also where Start gives an error.
+// one, and the Report holds what the scan did also where Start gives an error.
 func (s Scanner) Start(ctx context.Context, request Request) (report Report, err error) {
 	if s.PluginSHA256 == "" {
 		return report, ErrNoPluginSHA256
@@ -111,35 +153,91 @@ func (s Scanner) Start(ctx context.Context, request Request) (report Report, err
 	if err != nil {
 		return report, fmt.Errorf("record the scan's options: %w", err)
 	}
-	report.ScanId, err = s.Store.BeginScan(ctx, store.NewScan{
+	row := store.NewScan{
 		ServiceProviderName: descriptor.ServiceProviderName, PrincipalId: session.Identity().PrincipalId,
-		PluginVersion: s.PluginVersion, PluginSHA256: s.PluginSHA256, RulesSHA256: s.Redactor.RulesSHA256(), Options: string(options), Started: s.Now(),
-	})
+		PluginVersion: s.PluginVersion, PluginSHA256: s.PluginSHA256, RulesSHA256: s.Redactor.RulesSHA256(), Options: string(options),
+	}
+	told := map[int64]bool{}
+	for {
+		if err = s.wait(ctx, units, told); err != nil {
+			return report, err
+		}
+		tried, lost, err := s.record(ctx, session, request, row, units)
+		if tried.ScanId != 0 {
+			report = tried
+		}
+		// Another scan can take a lock between the wait and the scan's own try.
+		if s.Wait == nil || !lost {
+			return report, err
+		}
+	}
+}
+
+// wait returns once no scan holds the scan lock of a Sub Account of the units. It waits
+// before the scan is recorded, for two reasons: a scan row whose heartbeat stands still
+// is marked as dead, and a scan may not write a Sub Account after a scan that was
+// recorded later has. told holds the scans that the caller was told of.
+func (s Scanner) wait(ctx context.Context, units []engine.Unit, told map[int64]bool) error {
+	if s.Wait == nil {
+		return nil
+	}
+	subAccounts := engine.SubAccounts(units)
+	for {
+		err := s.Store.Locked(ctx, subAccounts, s.Now())
+		var locked *LockedError
+		if !errors.As(err, &locked) {
+			return err //nolint:wrapcheck // the store's error says what it did, and nil is the end of the wait
+		}
+		if !told[locked.ScanId] {
+			told[locked.ScanId] = true
+			s.Wait.Tell(*locked)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("wait for scan %d: %w", locked.ScanId, ctx.Err())
+		case <-time.After(s.Wait.Every):
+		}
+	}
+}
+
+// record records the scan, runs its units and ends its row: Ended when the engine's run
+// gives no error, and Interrupted when it gives one. lost says that the scan got no lock,
+// because another scan came first, and that nothing else went wrong. That other scan can
+// still hold the lock, or have ended.
+func (s Scanner) record(
+	ctx context.Context, session plugin.Session, request Request, row store.NewScan, units []engine.Unit,
+) (report Report, lost bool, err error) {
+	row.Started = s.Now()
+	report.Began = row.Started
+	report.ScanId, err = s.Store.BeginScan(ctx, row)
 	if err != nil {
-		return report, fmt.Errorf("record the scan: %w", err)
+		return report, false, fmt.Errorf("record the scan: %w", err)
 	}
 	for index := range units {
 		units[index].ScanId = report.ScanId
 	}
-	report.Results, err = s.run(ctx, session, request, report.ScanId, units)
-	return report, err
-}
-
-// run runs the units of a scan whose row says that it runs, and ends the row: Ended
-// when the engine's run gives no error, and Interrupted when it gives one.
-func (s Scanner) run(
-	ctx context.Context, session plugin.Session, request Request, scanId int64, units []engine.Unit,
-) ([]engine.Result, error) {
+	if s.Planned != nil {
+		s.Planned(report.ScanId, len(units))
+	}
 	runner := engine.Runner{
 		From: session, Redactor: s.Redactor, Into: s.Store, Now: s.Now, Concurrency: request.Concurrency, UnitTimeout: request.UnitTimeout,
+		Settled: s.Settled,
 	}
-	results, err := runner.Run(ctx, units)
+	report.Results, err = runner.Run(ctx, units)
 	state := store.ScanEnded
 	if err != nil {
-		err = fmt.Errorf("scan %d: %w", scanId, err)
+		err = fmt.Errorf("scan %d: %w", report.ScanId, err)
 		state = store.ScanInterrupted
 	}
-	return results, errors.Join(err, s.end(ctx, scanId, state, s.Now()))
+	report.Ended = s.Now()
+	unended := s.end(ctx, report.ScanId, state, report.Ended)
+	// The count is of a scan that was cut short too, whose context has ended.
+	changes, uncounted := s.Store.CountChanges(context.WithoutCancel(ctx), report.ScanId)
+	report.Changes = changes
+	var locked *LockedError
+	first := errors.As(err, &locked) || errors.Is(err, store.ErrSuperseded)
+	lost = first && unended == nil && uncounted == nil
+	return report, lost, errors.Join(err, unended, uncounted)
 }
 
 // end records how a scan ended. It does so also when ctx has ended: a scan that was cut

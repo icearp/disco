@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/icearp/disco/internal/change"
 	"github.com/icearp/disco/internal/store"
 )
 
@@ -115,4 +116,30 @@ WHERE r.ServiceProviderName = ? AND r.ResourceId = ? AND r.DeletedScanId IS NULL
 		return store.Record{}, false, err
 	}
 	return record, true, nil
+}
+
+// CountChanges returns how many changes of each type a scan has logged.
+func (s *Store) CountChanges(ctx context.Context, scanId int64) (map[change.Type]int, error) {
+	if err := s.open(); err != nil {
+		return nil, err
+	}
+	rows, err := s.read.QueryContext(ctx, "SELECT ChangeType, COUNT(*) FROM Change WHERE ScanId = ? GROUP BY ChangeType", scanId)
+	if err != nil {
+		return nil, fmt.Errorf("count the changes of scan %d: %w", scanId, err)
+	}
+	defer rows.Close() //nolint:errcheck // rows.Err below has the error of the read
+
+	counts := map[change.Type]int{}
+	for rows.Next() {
+		var changeType change.Type
+		var count int
+		if err := rows.Scan(&changeType, &count); err != nil {
+			return nil, fmt.Errorf("count the changes of scan %d: %w", scanId, err)
+		}
+		counts[changeType] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("count the changes of scan %d: %w", scanId, err)
+	}
+	return counts, nil
 }

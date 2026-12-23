@@ -6,13 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/icearp/disco/internal/app"
+	"github.com/icearp/disco/internal/change"
 	"github.com/icearp/disco/internal/engine"
 	"github.com/icearp/disco/internal/fakeprovider"
 	"github.com/icearp/disco/internal/redact"
@@ -380,6 +383,9 @@ func TestASessionThatFailsToClose(t *testing.T) {
 	}
 }
 
+// errStore is the fault of a store that fails.
+var errStore = errors.New("the store failed")
+
 // endless is a store whose EndScan and Unlock fail: the process dies before it records
 // the end.
 type endless struct {
@@ -387,12 +393,12 @@ type endless struct {
 }
 
 func (endless) EndScan(context.Context, int64, store.ScanState, time.Time) error {
-	return errors.New("the process died")
+	return errStore
 }
 
 // Unlock fails as EndScan does: the scan keeps its locks.
 func (endless) Unlock(context.Context, int64) error {
-	return errors.New("the process died")
+	return errStore
 }
 
 // TestAScanWhoseEndWasLost covers "What the use cases leave open" under "Operations"
@@ -500,5 +506,344 @@ func TestAScanOfALockedSubAccount(t *testing.T) {
 	}
 	if got := p.outcomes(report.ScanId); len(got) != 0 {
 		t.Errorf("the refused scan has the units %v, want none", got)
+	}
+}
+
+// TestAScanWaitsForALock covers --wait in "Scan locks", under "Storage and backends" in
+// the design: a scan of a locked Sub Account waits, says once which scan it waits for,
+// and runs when the lock is free. It has no row before that, so the store does not take
+// it for dead while it waits.
+func TestAScanWaitsForALock(t *testing.T) {
+	t.Parallel()
+
+	p := play(t)
+	locked := []store.SubAccount{{ServiceProviderName: "Fake", SubAccountId: fakeprovider.SubAccountId}}
+	holder := func() int64 {
+		scanId, err := p.store.BeginScan(t.Context(), store.NewScan{ServiceProviderName: "Fake", Options: "{}", Started: p.tick()})
+		if err != nil {
+			t.Fatalf("BeginScan gave the error %v", err)
+		}
+		if err = p.store.Lock(t.Context(), scanId, locked, p.tick()); err != nil {
+			t.Fatalf("Lock gave the error %v", err)
+		}
+		return scanId
+	}
+	first := holder()
+	var second int64
+	var told []int64
+	looks := 0
+	scanner := p.scanner(fakeprovider.New(), sha256)
+	scanner.Wait = &app.Wait{Every: time.Millisecond, Tell: func(locked app.LockedError) { told = append(told, locked.ScanId) }}
+	scanner.Store = looking{p.store, func() {
+		looks++
+		var err error
+		switch looks {
+		case 3:
+			err = p.store.Unlock(t.Context(), first)
+			second = holder()
+		case 5:
+			// The first takes its lock back, and was named before.
+			err = errors.Join(p.store.Unlock(t.Context(), second), p.store.Lock(t.Context(), first, locked, p.tick()))
+		case 7:
+			err = p.store.Unlock(t.Context(), first)
+		}
+		if err != nil {
+			t.Errorf("Unlock gave the error %v", err)
+		}
+	}}
+	report, err := scanner.Start(t.Context(), app.Request{})
+	if err != nil {
+		t.Fatalf("Start gave the error %v", err)
+	}
+	if want := []int64{first, second}; !slices.Equal(told, want) || looks != 7 {
+		t.Errorf("the scan said that it waits for the scans %v in %d looks, want %v in 7", told, looks, want)
+	}
+	if scan := p.row(report.ScanId); report.ScanId != second+1 || scan.State != store.ScanEnded {
+		t.Errorf("the scan that waited is %d and %s, want %d and Ended", report.ScanId, scan.State, second+1)
+	}
+}
+
+// looking is a store that calls look before each look at the scan locks.
+type looking struct {
+	store.Store
+
+	look func()
+}
+
+func (l looking) Locked(ctx context.Context, subAccounts []store.SubAccount, now time.Time) error {
+	l.look()
+	return l.Store.Locked(ctx, subAccounts, now)
+}
+
+// TestALockTakenAfterTheWait covers a scan that loses the race for a lock that it saw
+// free: it waits again, and the row of its first try stays, as interrupted.
+func TestALockTakenAfterTheWait(t *testing.T) {
+	t.Parallel()
+
+	p := play(t)
+	scanner := p.scanner(fakeprovider.New(), sha256)
+	var planned []int64
+	scanner.Planned = func(scanId int64, _ int) { planned = append(planned, scanId) }
+	scanner.Wait = &app.Wait{Every: time.Millisecond, Tell: func(lock app.LockedError) {
+		if err := p.store.Unlock(t.Context(), lock.ScanId); err != nil {
+			t.Errorf("Unlock gave the error %v", err)
+		}
+	}}
+	scanner.Store = &overtaken{Store: p.store, by: p.locks}
+	report, err := scanner.Start(t.Context(), app.Request{})
+	if err != nil {
+		t.Fatalf("Start gave the error %v", err)
+	}
+	if scan := p.row(report.ScanId); report.ScanId != 3 || scan.State != store.ScanEnded {
+		t.Errorf("the scan is %d and %s, want 3 and Ended", report.ScanId, scan.State)
+	}
+	if scan := p.row(1); scan.State != store.ScanInterrupted {
+		t.Errorf("the first try is %s, want Interrupted", scan.State)
+	}
+	if want := []int64{1, 3}; !slices.Equal(planned, want) {
+		t.Errorf("Planned was given the scans %v, want %v", planned, want)
+	}
+}
+
+// locks begins another scan, which takes the lock of the Sub Account and keeps it.
+func (p *played) locks() {
+	p.t.Helper()
+
+	other, err := p.store.BeginScan(p.t.Context(), store.NewScan{ServiceProviderName: "Fake", Options: "{}", Started: p.tick()})
+	if err != nil {
+		p.t.Fatalf("BeginScan gave the error %v", err)
+	}
+	locked := []store.SubAccount{{ServiceProviderName: "Fake", SubAccountId: fakeprovider.SubAccountId}}
+	if err := p.store.Lock(p.t.Context(), other, locked, p.tick()); err != nil {
+		p.t.Fatalf("Lock gave the error %v", err)
+	}
+}
+
+// overtaken is a store that has another scan do something before the first Lock.
+type overtaken struct {
+	store.Store
+
+	by func()
+}
+
+func (o *overtaken) Lock(ctx context.Context, scanId int64, subAccounts []store.SubAccount, now time.Time) error {
+	if by := o.by; by != nil {
+		o.by = nil
+		by()
+	}
+	return o.Store.Lock(ctx, scanId, subAccounts, now)
+}
+
+// The scan that takes the lock first can also have ended by the time the other asks for
+// it. What it wrote then keeps the other's row from writing, because that row is older,
+// so the scan needs a new one.
+func TestAScanThatIsOvertakenAfterTheWait(t *testing.T) {
+	t.Parallel()
+
+	p := play(t)
+	scanner := p.scanner(fakeprovider.New(), sha256)
+	scanner.Wait = &app.Wait{Every: time.Millisecond, Tell: func(app.LockedError) {}}
+	scanner.Store = &overtaken{Store: p.store, by: func() {
+		if _, err := p.scanner(fakeprovider.New(), sha256).Start(t.Context(), app.Request{}); err != nil {
+			t.Errorf("the scan that overtakes gave the error %v", err)
+		}
+	}}
+	report, err := scanner.Start(t.Context(), app.Request{})
+	if err != nil {
+		t.Fatalf("Start gave the error %v", err)
+	}
+	if scan := p.row(report.ScanId); report.ScanId != 3 || scan.State != store.ScanEnded {
+		t.Errorf("the scan is %d and %s, want 3 and Ended", report.ScanId, scan.State)
+	}
+}
+
+// A scan that lost its lock, waits again and is then interrupted has left a row, and
+// reports it.
+func TestAWaitThatIsGivenUpAfterALostLock(t *testing.T) {
+	t.Parallel()
+
+	p := play(t)
+	ctx, giveUp := context.WithCancel(t.Context())
+	defer giveUp()
+	scanner := p.scanner(fakeprovider.New(), sha256)
+	scanner.Wait = &app.Wait{Every: time.Hour, Tell: func(app.LockedError) { giveUp() }}
+	scanner.Store = &overtaken{Store: p.store, by: p.locks}
+	report, err := scanner.Start(ctx, app.Request{})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("Start gave the error %v, want context.Canceled", err)
+	}
+	if scan := p.row(1); report.ScanId != 1 || scan.State != store.ScanInterrupted {
+		t.Errorf("the report is of the scan %d, and the row of scan 1 is %s; want 1 and Interrupted", report.ScanId, scan.State)
+	}
+}
+
+// The same for an interrupt that comes after the second wait, as the scan is recorded
+// again.
+func TestAnInterruptAsAScanIsRecordedAgain(t *testing.T) {
+	t.Parallel()
+
+	p := play(t)
+	ctx, giveUp := context.WithCancel(t.Context())
+	defer giveUp()
+	scanner := p.scanner(fakeprovider.New(), sha256)
+	scanner.Wait = &app.Wait{Every: time.Millisecond, Tell: func(app.LockedError) {}}
+	overtakes := &overtaken{Store: p.store, by: func() {
+		if _, err := p.scanner(fakeprovider.New(), sha256).Start(t.Context(), app.Request{}); err != nil {
+			t.Errorf("the scan that overtakes gave the error %v", err)
+		}
+	}}
+	begun := 0
+	scanner.Store = beginning{overtakes, func() {
+		if begun++; begun == 2 {
+			giveUp()
+		}
+	}}
+	report, err := scanner.Start(ctx, app.Request{})
+	if !errors.Is(err, context.Canceled) || report.ScanId != 1 {
+		t.Errorf("Start gave the scan %d and the error %v, want 1 and context.Canceled", report.ScanId, err)
+	}
+}
+
+// beginning is a store that calls begins before each scan is recorded.
+type beginning struct {
+	store.Store
+
+	begins func()
+}
+
+func (b beginning) BeginScan(ctx context.Context, scan store.NewScan) (int64, error) {
+	b.begins()
+	return b.Store.BeginScan(ctx, scan)
+}
+
+// The changes of a scan are in the store when the count of them fails, so its row says
+// that it ended, and Start still says that the count is missing.
+func TestACountThatFails(t *testing.T) {
+	t.Parallel()
+
+	p := play(t)
+	scanner := p.scanner(fakeprovider.New(), sha256)
+	scanner.Store = uncounted{p.store}
+	report, err := scanner.Start(t.Context(), app.Request{})
+	if !errors.Is(err, errStore) {
+		t.Errorf("Start gave the error %v, want errStore", err)
+	}
+	if scan := p.row(report.ScanId); scan.State != store.ScanEnded {
+		t.Errorf("the scan is %s, want Ended", scan.State)
+	}
+	scanner.Wait = &app.Wait{Every: time.Millisecond, Tell: func(app.LockedError) {}}
+	scanner.Store = uncounted{&overtaken{Store: p.store, by: p.locks}}
+	if _, err := scanner.Start(t.Context(), app.Request{}); !errors.Is(err, errStore) {
+		t.Errorf("Start of a scan that lost its lock gave the error %v, want errStore", err)
+	}
+	// The scans so far: the one that ended, the try and the one that holds the lock.
+	if _, found, err := p.store.ReadScan(t.Context(), 4); err != nil || found {
+		t.Errorf("the scan was tried again: %t, with the error %v", found, err)
+	}
+}
+
+// uncounted is a store that cannot count changes.
+type uncounted struct{ store.Store }
+
+func (uncounted) CountChanges(context.Context, int64) (map[change.Type]int, error) {
+	return nil, errStore
+}
+
+// A try that lost its lock and whose end could not be recorded has left a row that says
+// it runs, so the scan ends with that error, and does not go on as if nothing was wrong.
+func TestALockTakenAfterTheWaitAndAnEndThatWasLost(t *testing.T) {
+	t.Parallel()
+
+	p := play(t)
+	scanner := p.scanner(fakeprovider.New(), sha256)
+	scanner.Wait = &app.Wait{Every: time.Millisecond, Tell: func(app.LockedError) {}}
+	scanner.Store = endless{&overtaken{Store: p.store, by: p.locks}}
+	if _, err := scanner.Start(t.Context(), app.Request{}); !errors.Is(err, errStore) {
+		t.Errorf("Start gave the error %v, want errStore", err)
+	}
+	if scan := p.row(1); scan.State != store.ScanRunning {
+		t.Errorf("the first try is %s, want Running", scan.State)
+	}
+	if _, found, err := p.store.ReadScan(t.Context(), 3); err != nil || found {
+		t.Errorf("the scan was tried again: %t, with the error %v", found, err)
+	}
+}
+
+// TestAWaitThatIsGivenUp covers an interrupt while a scan waits: it ends with the
+// context's error, and leaves no row.
+func TestAWaitThatIsGivenUp(t *testing.T) {
+	t.Parallel()
+
+	p := play(t)
+	other, err := p.store.BeginScan(t.Context(), store.NewScan{ServiceProviderName: "Fake", Options: "{}", Started: p.tick()})
+	if err != nil {
+		t.Fatalf("BeginScan gave the error %v", err)
+	}
+	locked := []store.SubAccount{{ServiceProviderName: "Fake", SubAccountId: fakeprovider.SubAccountId}}
+	if err = p.store.Lock(t.Context(), other, locked, p.tick()); err != nil {
+		t.Fatalf("Lock gave the error %v", err)
+	}
+	ctx, giveUp := context.WithCancel(t.Context())
+	defer giveUp()
+	scanner := p.scanner(fakeprovider.New(), sha256)
+	scanner.Wait = &app.Wait{Every: time.Hour, Tell: func(app.LockedError) { giveUp() }}
+	if _, err := scanner.Start(ctx, app.Request{}); !errors.Is(err, context.Canceled) {
+		t.Errorf("Start gave the error %v, want context.Canceled", err)
+	}
+	if _, found, err := p.store.ReadScan(t.Context(), other+1); err != nil || found {
+		t.Errorf("a scan that gave up its wait has a row: %t, with the error %v", found, err)
+	}
+}
+
+// TestWhatAScanTells covers the progress of a scan, under "TUI", and the summary at its
+// end: how many units it has, before the first ends; each unit's end; and the changes.
+func TestWhatAScanTells(t *testing.T) {
+	t.Parallel()
+
+	p := play(t)
+	scanner := p.scanner(fakeprovider.New(), sha256)
+	var told []string
+	scanner.Planned = func(scanId int64, units int) { told = append(told, fmt.Sprintf("scan %d has %d", scanId, units)) }
+	scanner.Settled = func(result app.Result) {
+		told = append(told, fmt.Sprintf("%s %d", result.Ended.Outcome, result.Ended.Records))
+	}
+	report, err := scanner.Start(t.Context(), app.Request{Options: map[string]string{fakeprovider.RegionsOption: "2", fakeprovider.ThingsOption: "3"}})
+	if err != nil {
+		t.Fatalf("Start gave the error %v", err)
+	}
+	if want := []string{"scan 1 has 2", "Complete 3", "Complete 3"}; !slices.Equal(told, want) {
+		t.Errorf("the scan told %q, want %q", told, want)
+	}
+	if want := map[change.Type]int{change.Discovered: 6}; !maps.Equal(report.Changes, want) {
+		t.Errorf("the report counts the changes %v, want %v", report.Changes, want)
+	}
+	if scan := p.row(report.ScanId); !report.Began.Equal(scan.Started) || !report.Ended.Equal(scan.Ended) {
+		t.Errorf("the report has the times %s and %s, and the row %s and %s", report.Began, report.Ended, scan.Started, scan.Ended)
+	}
+}
+
+// The summary of a scan that was cut short counts what the scan logged before: the
+// count is read after the scan's context has ended.
+func TestTheReportOfAScanThatWasCutShort(t *testing.T) {
+	t.Parallel()
+
+	p := play(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	scanner := p.scanner(fakeprovider.New(), sha256)
+	settled := 0
+	scanner.Settled = func(app.Result) {
+		settled++
+		cancel()
+	}
+	report, err := scanner.Start(ctx, app.Request{Options: map[string]string{fakeprovider.RegionsOption: "2"}})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Start gave the error %v, want one that wraps context.Canceled", err)
+	}
+	if want := map[change.Type]int{change.Discovered: fakeprovider.ThingCount}; !maps.Equal(report.Changes, want) {
+		t.Errorf("the report counts the changes %v, want %v", report.Changes, want)
+	}
+	if settled != 1 || len(report.Results) != 2 || report.Results[1].Ended.Outcome != "" {
+		t.Errorf("%d units were settled, and the results are %+v; want one settled and the other with no outcome", settled, report.Results)
 	}
 }
