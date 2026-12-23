@@ -67,6 +67,7 @@ type scenario struct {
 type schemaText struct {
 	Fields     []string `json:"Fields,omitzero"`
 	Volatile   []string `json:"Volatile,omitzero"`
+	Secret     []string `json:"Secret,omitzero"`
 	Ordered    []string `json:"Ordered,omitzero"`
 	References []string `json:"References,omitzero"`
 }
@@ -132,6 +133,7 @@ func play(t *testing.T, played scenario, ledger Ledger) {
 		schemas[name] = change.Schema{
 			Hash:   name,
 			Fields: paths(t, schema.Fields), Volatile: paths(t, schema.Volatile),
+			Secret:  paths(t, schema.Secret),
 			Ordered: paths(t, schema.Ordered), References: paths(t, schema.References),
 		}
 	}

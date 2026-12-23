@@ -223,9 +223,10 @@ func (v *view) decoded(ctx context.Context, row storedRow) (change.Stored, error
 // database has none.
 func (v *view) registerSchema(ctx context.Context) error {
 	unit := v.staging.unit
-	lists := make([]any, 0, 4)
+	lists := make([]any, 0, 5)
 	for _, paths := range [][]string{
-		pathTexts(unit.Schema.Fields), pathTexts(unit.Schema.Volatile), pathTexts(unit.Schema.Ordered), pathTexts(unit.Schema.References),
+		pathTexts(unit.Schema.Fields), pathTexts(unit.Schema.Volatile), pathTexts(unit.Schema.Secret),
+		pathTexts(unit.Schema.Ordered), pathTexts(unit.Schema.References),
 	} {
 		list, err := jsonText(paths)
 		if err != nil {
@@ -234,8 +235,8 @@ func (v *view) registerSchema(ctx context.Context) error {
 		lists = append(lists, list)
 	}
 	const insert = `
-INSERT INTO CollectorSchema (ServiceProviderName, CollectorId, SchemaHash, Fields, Volatile, Ordered, ReferencePaths)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+INSERT INTO CollectorSchema (ServiceProviderName, CollectorId, SchemaHash, Fields, Volatile, SecretPaths, Ordered, ReferencePaths)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (ServiceProviderName, CollectorId, SchemaHash) DO NOTHING`
 	key := []any{unit.ServiceProviderName, unit.CollectorId, unit.Schema.Hash}
 	if _, err := v.exec(ctx, insert, append(key, lists...)...); err != nil {
@@ -255,13 +256,13 @@ func (v *view) schema(ctx context.Context, key int64) (change.Schema, error) {
 	if schema, ok := v.schemas[key]; ok {
 		return schema, nil
 	}
-	var lists [4]string
+	var lists [5]string
 	schema := change.Schema{}
-	const find = `SELECT SchemaHash, Fields, Volatile, Ordered, ReferencePaths FROM CollectorSchema WHERE CollectorSchemaKey = ?`
-	if err := v.row(ctx, find, key).Scan(&schema.Hash, &lists[0], &lists[1], &lists[2], &lists[3]); err != nil {
+	const find = `SELECT SchemaHash, Fields, Volatile, SecretPaths, Ordered, ReferencePaths FROM CollectorSchema WHERE CollectorSchemaKey = ?`
+	if err := v.row(ctx, find, key).Scan(&schema.Hash, &lists[0], &lists[1], &lists[2], &lists[3], &lists[4]); err != nil {
 		return change.Schema{}, fmt.Errorf("read the collector schema %d: %w", key, err)
 	}
-	for i, into := range []*[]canon.Path{&schema.Fields, &schema.Volatile, &schema.Ordered, &schema.References} {
+	for i, into := range []*[]canon.Path{&schema.Fields, &schema.Volatile, &schema.Secret, &schema.Ordered, &schema.References} {
 		paths, err := readPaths(lists[i])
 		if err != nil {
 			return change.Schema{}, err

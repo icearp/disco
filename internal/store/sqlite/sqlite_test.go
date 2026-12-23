@@ -610,7 +610,11 @@ func TestStoredRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParsePath gave the error %v", err)
 	}
-	schema := change.Schema{Hash: "v1", Volatile: []canon.Path{seen}}
+	pin, err := canon.ParsePath("Pin")
+	if err != nil {
+		t.Fatalf("ParsePath gave the error %v", err)
+	}
+	schema := change.Schema{Hash: "v1", Volatile: []canon.Path{seen}, Secret: []canon.Path{pin}}
 	thing := func(resourceId, properties, uniqueId, target string) store.Record {
 		record := store.Record{}
 		record.ResourceId, record.ResourceType, record.SubAccountId = resourceId, "T::Thing", "111122223333"
@@ -701,8 +705,8 @@ func TestStoredRows(t *testing.T) {
 			},
 		},
 		{
-			`SELECT ServiceProviderName, CollectorId, SchemaHash, Fields, Volatile, Ordered, ReferencePaths FROM CollectorSchema`,
-			[]string{`Test|t.thing|v1|[]|["Seen"]|[]|[]`},
+			`SELECT ServiceProviderName, CollectorId, SchemaHash, Fields, Volatile, SecretPaths, Ordered, ReferencePaths FROM CollectorSchema`,
+			[]string{`Test|t.thing|v1|[]|["Seen"]|["Pin"]|[]|[]`},
 		},
 		{
 			`SELECT ScanId, CollectorId, RegionId, Outcome, Attempts, RecordCount, UnreadCount, Error

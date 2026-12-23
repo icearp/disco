@@ -229,7 +229,7 @@ func (s *staged) nextScan() {
 
 // run runs the scan with a limit on units at once.
 func (s *staged) run(ctx context.Context, concurrency int) ([]engine.Result, error) {
-	runner := engine.Runner{From: s.course, Into: s.into, Now: s.now, Concurrency: concurrency}
+	runner := engine.Runner{Redactor: asItIs{}, From: s.course, Into: s.into, Now: s.now, Concurrency: concurrency}
 	return runner.Run(ctx, s.units)
 }
 
@@ -955,7 +955,7 @@ func TestTheClocksOfAScanStandWhileAUnitIsStaged(t *testing.T) {
 					"a.busy": {one.busy}, "a.second": {one.second}, "a.first": {{silence: time.Second}}, "a.quiet": {{records: 1, silence: one.silence}},
 				}
 				runner := engine.Runner{
-					From: s.course, Into: slow{s.store, one.staging}, Now: s.now, Concurrency: 3, UnitTimeout: timeout,
+					Redactor: asItIs{}, From: s.course, Into: slow{s.store, one.staging}, Now: s.now, Concurrency: 3, UnitTimeout: timeout,
 				}
 
 				began := time.Now()

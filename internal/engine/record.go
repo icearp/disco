@@ -10,6 +10,7 @@ import (
 
 	"github.com/icearp/disco/internal/canon"
 	"github.com/icearp/disco/internal/change"
+	"github.com/icearp/disco/internal/redact"
 	"github.com/icearp/disco/internal/store"
 	"github.com/icearp/disco/plugin"
 )
@@ -22,8 +23,8 @@ var ErrOtherSubAccount = errors.New("the record's Sub Account is not its unit's"
 
 // schemaOf returns what a collector declares about its documents, with its paths
 // parsed and checked: it fails with canon.ErrBadPath for text that is no path, and for
-// a volatile or an ordered path that names one element of a list. The contract has no
-// member for a collector's reference paths, so the schema has none.
+// a volatile, a secret or an ordered path that names one element of a list. The
+// contract has no member for a collector's reference paths, so the schema has none.
 func schemaOf(collector plugin.Collector) (change.Schema, error) {
 	schema := change.Schema{Hash: collector.SchemaHash}
 	lists := []struct {
@@ -33,6 +34,7 @@ func schemaOf(collector plugin.Collector) (change.Schema, error) {
 	}{
 		{"Fields", collector.Fields, &schema.Fields},
 		{"Volatile", collector.Volatile, &schema.Volatile},
+		{"SecretPaths", collector.SecretPaths, &schema.Secret},
 		{"Ordered", collector.Ordered, &schema.Ordered},
 	}
 	for _, list := range lists {
@@ -44,22 +46,23 @@ func schemaOf(collector plugin.Collector) (change.Schema, error) {
 			*list.into = append(*list.into, path)
 		}
 	}
-	// The hash form refuses a volatile or an ordered path that names one element,
-	// whatever the document. An empty document shows it before a record is read, so
-	// that the fault is the catalog's and no record's.
-	if _, err := canon.HashForm(jsontext.Value("{}"), schema.Volatile, schema.Ordered); err != nil {
+	// Neither the hash form nor a redactor takes a path that names one element, whatever
+	// the document, and the hash form's check serves for both. An empty document shows
+	// it before a record is read, so that the fault is the catalog's and no record's.
+	if _, err := canon.HashForm(jsontext.Value("{}"), slices.Concat(schema.Volatile, schema.Secret), schema.Ordered); err != nil {
 		return change.Schema{}, fmt.Errorf("the collector %s: %w", collector.CollectorId, err)
 	}
 	return schema, nil
 }
 
 // storedRecord returns a resource as the store takes it: its properties and its unread
-// calls in stored form, and its content hash under the unit's schema. It fails with
+// calls in stored form, its secrets replaced by redactor, and its content hash, over what
+// is left, under the unit's schema. It fails with
 // canon.ErrNotStorable for a resource that cannot be put in stored form, an edge whose
 // path is no path among them, with
 // ErrOtherSubAccount for one of another Sub Account than the unit's, and with
 // ErrNotStoredYet for one marked KeepIfReferenced.
-func storedRecord(resource plugin.Resource, unit store.Unit) (store.Record, error) {
+func storedRecord(resource plugin.Resource, unit store.Unit, redactor Redactor) (store.Record, error) {
 	if resource.SubAccountId != unit.SubAccountId {
 		return store.Record{}, ErrOtherSubAccount
 	}
@@ -85,13 +88,19 @@ func storedRecord(resource plugin.Resource, unit store.Unit) (store.Record, erro
 	if err != nil {
 		return store.Record{}, fmt.Errorf("%w: read the stored form back: %w", canon.ErrNotStorable, err)
 	}
+	properties, err := redactor.Properties(parts["Properties"], redact.Paths{
+		Secret: unit.Schema.Secret, Volatile: unit.Schema.Volatile, Ordered: unit.Schema.Ordered,
+	})
+	if err != nil {
+		return store.Record{}, fmt.Errorf("%w: redact the properties: %w", canon.ErrNotStorable, err)
+	}
 
 	version := change.Version{
 		ResourceId: resource.ResourceId, ResourceType: resource.ResourceType,
 		SubAccountId: resource.SubAccountId, RegionId: resource.RegionId,
 		ParentResourceId: resource.ParentResourceId, UniqueId: resource.UniqueId, CreatedTime: resource.CreatedTime,
-		ResourceName: resource.ResourceName, AvailabilityZone: resource.AvailabilityZone, Tags: resource.Tags,
-		Properties: parts["Properties"], Unread: parts["Unread"],
+		ResourceName: resource.ResourceName, AvailabilityZone: resource.AvailabilityZone, Tags: redactor.Tags(resource.Tags),
+		Properties: properties, Unread: parts["Unread"],
 	}
 	for _, edge := range resource.Relationships {
 		version.Relationships = append(version.Relationships, change.Edge{

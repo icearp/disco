@@ -2,12 +2,14 @@ package engine
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/icearp/disco/internal/canon"
 	"github.com/icearp/disco/internal/change"
+	"github.com/icearp/disco/internal/redact"
 	"github.com/icearp/disco/internal/store"
 	"github.com/icearp/disco/plugin"
 )
@@ -29,10 +31,28 @@ var ErrNotStoredYet = errors.New("the core does not store quotas or resources ma
 // used with no transport.
 var ErrBrokenStream = errors.New("the provider's stream broke the contract")
 
+// ErrNoRedactor is the error of a Runner with no Redactor. Its records would be stored
+// with their secrets.
+var ErrNoRedactor = errors.New("the runner has no redactor")
+
+// Redactor replaces the secrets in a record by markers, as [redact.Scanner] does. The
+// units of a scan use it from several goroutines at once.
+type Redactor interface {
+	// Properties takes a record's properties in stored form, and returns them so.
+	Properties(stored jsontext.Value, paths redact.Paths) (jsontext.Value, error)
+
+	// Tags leaves the map it is given as it is.
+	Tags(tags map[string]string) map[string]string
+}
+
 // Runner runs the scan units of one provider's session into one store.
 type Runner struct {
 	// From is the session of the scan's provider.
 	From plugin.Session
+
+	// Redactor redacts each record before it is hashed and stored. A Runner without one
+	// runs no unit.
+	Redactor Redactor
 
 	// Into is the inventory.
 	Into store.Store
@@ -122,9 +142,9 @@ type stream struct {
 // RunUnit runs one unit to its end and ends it in the store. The outcome of a unit is
 // not an error: RunUnit gives an error only where the scan cannot go on, as for a
 // fault of the store, a scan that has lost its scan lock, which is [store.ErrNoLock],
-// a catalog entry with a path that is no path, which is [canon.ErrBadPath], or with an
-// unknown sign of a replacement, which is [change.ErrUnknownReplacement], and
-// [ErrBrokenStream].
+// a runner with no redactor, which is [ErrNoRedactor], a catalog entry with a path that
+// is no path, which is [canon.ErrBadPath], or with an unknown sign of a replacement,
+// which is [change.ErrUnknownReplacement], and [ErrBrokenStream].
 //
 // The unit is ended in the store also when ctx has ended, so that a unit that was
 // cancelled has its outcome row. A unit whose waits for records add up to the runner's
@@ -156,6 +176,9 @@ func (r Runner) runUnit(ctx context.Context, unit Unit, capped bool) (Ended, err
 
 // begin begins a unit in the store.
 func (r Runner) begin(ctx context.Context, unit Unit) (store.Staging, store.Unit, error) {
+	if r.Redactor == nil {
+		return nil, store.Unit{}, ErrNoRedactor
+	}
 	schema, err := schemaOf(unit.Collector)
 	if err != nil {
 		return nil, store.Unit{}, err
@@ -217,7 +240,7 @@ func (r Runner) read(ctx context.Context, staging store.Staging, unit Unit, stor
 			got.err = err
 			break
 		}
-		refused, err := stage(ctx, staging, record, stored, &got)
+		refused, err := stage(ctx, staging, record, stored, r.Redactor, &got)
 		if ended := givenUp(ctx, err); ended != nil {
 			// The store gave the staging up because the unit's context ended. That is
 			// how the stream ended, and the unit still gets its outcome row.
@@ -266,7 +289,7 @@ func givenUp(ctx context.Context, err error) error {
 
 // stage stages one record of a stream. It returns the core's own error for a record
 // that the core refuses, and as its second result a fault that stops the scan.
-func stage(ctx context.Context, staging store.Staging, record plugin.Record, unit store.Unit, got *stream) (refused, fault error) {
+func stage(ctx context.Context, staging store.Staging, record plugin.Record, unit store.Unit, redactor Redactor, got *stream) (refused, fault error) {
 	if got.claim {
 		return nil, fmt.Errorf("the unit of %s: %w: a record came after the complete claim", unit.CollectorId, ErrBrokenStream)
 	}
@@ -277,7 +300,7 @@ func stage(ctx context.Context, staging store.Staging, record plugin.Record, uni
 	case plugin.Quota:
 		return ErrNotStoredYet, nil
 	case plugin.Resource:
-		ready, err := storedRecord(record, unit)
+		ready, err := storedRecord(record, unit, redactor)
 		if err != nil {
 			return fmt.Errorf("the record %q: %w", record.ResourceId, err), nil
 		}

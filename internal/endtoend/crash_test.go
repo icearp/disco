@@ -6,11 +6,13 @@
 package endtoend_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -96,10 +98,9 @@ func TestAScanKilledAtRandomPoints(t *testing.T) {
 
 // chain makes the runs of one chain.
 func (c *crashing) chain(random *rand.Rand) {
-	// One whole scan, which nothing kills, measures how long a run takes.
-	began := time.Now()
-	c.mustRun()
-	whole := time.Since(began)
+	// One whole scan, which nothing kills, measures how long a run takes from its
+	// readyLine on.
+	whole := c.mustRun()
 	c.check()
 	c.allComplete()
 	c.t.Logf("a whole scan took %s", whole)
@@ -175,6 +176,9 @@ type ran struct {
 	killed bool
 	err    error
 	stderr string
+
+	// took is the time from the core's readyLine to its end.
+	took time.Duration
 }
 
 // scan gives the arguments with which each run starts a scan.
@@ -187,16 +191,19 @@ func scan() []string {
 	}
 }
 
-// mustRun runs a scan with nothing killed, and fails the test where the scan fails.
-func (c *crashing) mustRun() {
+// mustRun runs a scan with nothing killed, and fails the test where the scan fails. It
+// returns the time that the run took from its readyLine on.
+func (c *crashing) mustRun() time.Duration {
 	c.t.Helper()
-	if got := c.run(killing{}); got.err != nil {
+	got := c.run(killing{})
+	if got.err != nil {
 		c.t.Fatalf("a scan which nothing killed failed: %v\n%s", got.err, got.stderr)
 	}
+	return got.took
 }
 
-// killing is what one run kills: the core after a time, the plugin as it is about to
-// yield one record more than records, or nothing, for the victim "".
+// killing is what one run kills: the core at a time after its readyLine, the plugin as
+// it is about to yield one record more than records, or nothing, for the victim "".
 type killing struct {
 	victim  string
 	after   time.Duration
@@ -227,15 +234,28 @@ func (c *crashing) run(kill killing) ran {
 	}
 	var stderr bytes.Buffer
 	core.Stderr = &stderr
-	if err := core.Start(); err != nil {
+	stdout, err := core.StdoutPipe()
+	if err != nil {
 		c.t.Fatal(err)
 	}
+	if err = core.Start(); err != nil {
+		c.t.Fatal(err)
+	}
+	// A core that fails before it is ready closes its stdout, and its error is read below.
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		c.t.Fatal(err)
+	}
+	if err == nil && line != readyLine+"\n" {
+		c.t.Fatalf("the core wrote %q, want %q", line, readyLine)
+	}
+	ready := time.Now()
 	if kill.victim == "the core" {
 		done := make(chan struct{})
 		timer := time.AfterFunc(kill.after, func() {
 			defer close(done)
-			if err := core.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-				c.t.Errorf("kill the core: %v", err)
+			if failed := core.Process.Kill(); failed != nil && !errors.Is(failed, os.ErrProcessDone) {
+				c.t.Errorf("kill the core: %v", failed)
 			}
 		})
 		defer func() {
@@ -245,11 +265,12 @@ func (c *crashing) run(kill killing) ran {
 			}
 		}()
 	}
-	err := core.Wait()
+	err = core.Wait()
+	took := time.Since(ready)
 	if ctx.Err() != nil {
 		c.t.Fatalf("the scan did not end within %s:\n%s", runLimit, stderr.String())
 	}
-	got := ran{err: err, stderr: stderr.String()}
+	got := ran{err: err, stderr: stderr.String(), took: took}
 	if strings.Contains(got.stderr, raceReport) {
 		c.t.Fatalf("the scan reported a data race:\n%s", got.stderr)
 	}

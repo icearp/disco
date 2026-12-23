@@ -15,6 +15,7 @@ import (
 	"github.com/icearp/disco/internal/app"
 	"github.com/icearp/disco/internal/engine"
 	"github.com/icearp/disco/internal/fakeprovider"
+	"github.com/icearp/disco/internal/redact"
 	"github.com/icearp/disco/internal/store"
 	"github.com/icearp/disco/internal/store/sqlite"
 	"github.com/icearp/disco/plugin"
@@ -137,6 +138,9 @@ type played struct {
 	t     *testing.T
 	store *sqlite.Store
 
+	// redactor is the one that each Scanner gets.
+	redactor *redact.Scanner
+
 	mu  sync.Mutex
 	now time.Time
 }
@@ -150,11 +154,15 @@ func play(t *testing.T) *played {
 		t.Fatalf("Open gave the error %v", err)
 	}
 	t.Cleanup(func() {
-		if err := database.Close(); err != nil {
-			t.Errorf("Close gave the error %v", err)
+		if failed := database.Close(); failed != nil {
+			t.Errorf("Close gave the error %v", failed)
 		}
 	})
-	return &played{t: t, store: database, now: time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)}
+	redactor, err := redact.NewScanner()
+	if err != nil {
+		t.Fatalf("NewScanner gave the error %v", err)
+	}
+	return &played{t: t, store: database, redactor: redactor, now: time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)}
 }
 
 // tick returns a time one second after the last one it returned.
@@ -184,7 +192,7 @@ func (p *played) scanner(provider plugin.Provider, pluginSHA256 string) app.Scan
 		}
 	})
 	return app.Scanner{
-		Provider: inProcess, PluginVersion: version, PluginSHA256: pluginSHA256, Store: p.store, Now: p.tick,
+		Provider: inProcess, PluginVersion: version, PluginSHA256: pluginSHA256, Redactor: p.redactor, Store: p.store, Now: p.tick,
 	}
 }
 
@@ -427,6 +435,22 @@ func TestAScannerWithNoPluginSHA256(t *testing.T) {
 	blind := p.scanner(fakeprovider.New(), "")
 	if _, err := blind.Start(t.Context(), app.Request{}); !errors.Is(err, app.ErrNoPluginSHA256) {
 		t.Errorf("Start gave the error %v, want app.ErrNoPluginSHA256", err)
+	}
+	if _, found, err := p.store.ReadScan(t.Context(), 1); err != nil || found {
+		t.Errorf("ReadScan gave %v and the error %v, want no scan", found, err)
+	}
+}
+
+// TestAScannerWithNoRedactor covers change rule 6 under "Scan and change semantics" in
+// the design: a Scanner that cannot redact starts no scan, and records none.
+func TestAScannerWithNoRedactor(t *testing.T) {
+	t.Parallel()
+
+	p := play(t)
+	bare := p.scanner(fakeprovider.New(), sha256)
+	bare.Redactor = nil
+	if _, err := bare.Start(t.Context(), app.Request{}); !errors.Is(err, engine.ErrNoRedactor) {
+		t.Errorf("Start gave the error %v, want engine.ErrNoRedactor", err)
 	}
 	if _, found, err := p.store.ReadScan(t.Context(), 1); err != nil || found {
 		t.Errorf("ReadScan gave %v and the error %v, want no scan", found, err)
