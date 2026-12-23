@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"sync"
 
@@ -51,13 +52,16 @@ var (
 	// one that cannot be read.
 	ErrNoContract = errors.New("the plugin states no version of the plugin contract")
 
+	// ErrOptionName is the error for an option of a plugin that cannot be a flag.
+	ErrOptionName = errors.New("the plugin has an option that cannot be a flag")
+
 	// ErrOtherKey is the error for a plugin that describes itself with another key than
 	// the one it is installed under.
 	ErrOtherKey = errors.New("the plugin has another key")
 )
 
-// pluginKey is the form of a plugin's key. A key becomes part of a path, so it holds no
-// separator and no dot.
+// pluginKey is the form of a plugin's key, and of the names of its options. A key
+// becomes part of a path, so it holds no separator and no dot.
 var pluginKey = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 // Plugins starts the plugins that are in the plugin folder.
@@ -99,14 +103,14 @@ type Plugin struct {
 // The context bounds the start only. The caller closes the plugin.
 func (p Plugins) Start(ctx context.Context, key string) (*Plugin, error) {
 	if !pluginKey.MatchString(key) {
-		return nil, fmt.Errorf("%w: %q; a key has lower-case letters, digits and single hyphens, as in aws", ErrPluginKey, printable(key))
+		return nil, fmt.Errorf("%w: %q; a key has lower-case letters, digits and single hyphens, as in aws", ErrPluginKey, Printable(key))
 	}
 	executable := filepath.Join(p.Folder, "disco-"+key, "disco-"+key)
 	if err := canRun(key, executable); err != nil {
 		return nil, err
 	}
 	if !p.AllowUnverified {
-		return nil, fmt.Errorf("%w: %s, at %s: this version of disco cannot verify any plugin; to run it anyway, give --allow-unverified-plugins, or set plugins.allow-unverified in config.toml", ErrUnverifiedPlugin, key, executable)
+		return nil, fmt.Errorf("%w: %s, at %s: this version of disco cannot verify any plugin; to run it anyway, give --allow-unverified-plugins, or set DISCO_ALLOW_UNVERIFIED_PLUGINS=true", ErrUnverifiedPlugin, key, executable)
 	}
 	sum, err := sha256OfFile(executable)
 	if errors.Is(err, fs.ErrPermission) {
@@ -198,6 +202,23 @@ func (p *Plugin) Close(ctx context.Context) error {
 	// The host has given the log everything that it read of the plugin's stderr.
 	p.ended.Do(func() { p.stderr.end(err) })
 	return err //nolint:wrapcheck // host names the plugin's executable
+}
+
+// Kill kills the plugin's process group now, and does not wait. It is for a core that is
+// about to exit.
+func (p *Plugin) Kill() { p.running.Kill() }
+
+// Options returns the flags that the plugin adds to scan start. Their help is as it can
+// be shown.
+func (p *Plugin) Options() ([]plugin.Option, error) {
+	options := slices.Clone(p.Provider.Descriptor().Options)
+	for index := range options {
+		if !pluginKey.MatchString(options[index].Name) {
+			return nil, fmt.Errorf("%w: %q; the plugin needs a fix", ErrOptionName, Printable(options[index].Name))
+		}
+		options[index].Help = Printable(options[index].Help)
+	}
+	return options, nil
 }
 
 // sha256OfFile returns the SHA-256 of a file, in hexadecimal.

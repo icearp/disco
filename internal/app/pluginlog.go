@@ -95,5 +95,5 @@ func readable(text string, redact func(name, text string) string) string {
 	}, text)
 	spaced = escapeSequence.ReplaceAllString(spaced, parted)
 	joined := strings.ReplaceAll(redact("", spaced), parted, "")
-	return redact("", printable(joined))
+	return redact("", Printable(joined))
 }

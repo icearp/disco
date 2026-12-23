@@ -19,6 +19,7 @@ import (
 
 	"github.com/icearp/disco/internal/app"
 	"github.com/icearp/disco/internal/redact"
+	"github.com/icearp/disco/plugin"
 )
 
 // installed is a plugin folder with the test's plugin in it, as fake and as other.
@@ -417,5 +418,34 @@ func TestTheContractVersionIsTheOneInGoMod(t *testing.T) {
 	major, _, _ := strings.Cut(strings.TrimPrefix(string(out), "v"), ".")
 	if major != app.ContractMajor() {
 		t.Errorf("go.mod has the contract at %s, and the core speaks %s", strings.TrimSpace(string(out)), app.ContractMajor())
+	}
+}
+
+// optioned is a provider with the options.
+type optioned struct {
+	plugin.Provider
+
+	options []plugin.Option
+}
+
+func (o optioned) Descriptor() plugin.Descriptor { return plugin.Descriptor{Options: o.options} }
+
+// An option becomes a flag of disco and its help is printed, so neither can be any text.
+func TestTheOptionsOfAPlugin(t *testing.T) {
+	t.Parallel()
+
+	good := app.Plugin{Provider: optioned{options: []plugin.Option{{Name: "tenant-id", Help: "the \x1b[31mtenant"}}}}
+	options, err := good.Options()
+	if err != nil {
+		t.Fatalf("Options gave the error %v", err)
+	}
+	if len(options) != 1 || strings.Contains(options[0].Help, "\x1b") {
+		t.Errorf("the options are %+v", options)
+	}
+	for _, name := range []string{"", "Tenant", "a b", "-x", "a=b"} {
+		wrong := app.Plugin{Provider: optioned{options: []plugin.Option{{Name: name}}}}
+		if _, err := wrong.Options(); !errors.Is(err, app.ErrOptionName) {
+			t.Errorf("the option %q gave the error %v, want ErrOptionName", name, err)
+		}
 	}
 }

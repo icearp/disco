@@ -378,6 +378,9 @@ func TestASessionThatFailsToClose(t *testing.T) {
 	if !errors.Is(err, plugin.ErrUnavailable) {
 		t.Errorf("Start gave the error %v, want one that wraps plugin.ErrUnavailable", err)
 	}
+	if !errors.Is(report.Also, plugin.ErrUnavailable) || report.Stopped != nil {
+		t.Errorf("the report says that %v stopped the scan and %v failed also, want nothing and the session's end", report.Stopped, report.Also)
+	}
 	if scan := p.row(report.ScanId); scan.State != store.ScanEnded {
 		t.Errorf("the scan's state is %s, want Ended", scan.State)
 	}
@@ -414,6 +417,9 @@ func TestAScanWhoseEndWasLost(t *testing.T) {
 	report, err := dying.Start(t.Context(), app.Request{})
 	if err == nil {
 		t.Fatal("Start gave no error, want the one of EndScan")
+	}
+	if report.Also == nil {
+		t.Error("the report does not say that the scan's end was not recorded")
 	}
 	if scan := p.row(report.ScanId); scan.State != store.ScanRunning {
 		t.Errorf("the scan's state is %s, want Running", scan.State)
@@ -669,8 +675,8 @@ func TestAWaitThatIsGivenUpAfterALostLock(t *testing.T) {
 	scanner.Wait = &app.Wait{Every: time.Hour, Tell: func(app.LockedError) { giveUp() }}
 	scanner.Store = &overtaken{Store: p.store, by: p.locks}
 	report, err := scanner.Start(ctx, app.Request{})
-	if !errors.Is(err, context.Canceled) {
-		t.Errorf("Start gave the error %v, want context.Canceled", err)
+	if !errors.Is(err, context.Canceled) || !errors.Is(report.Stopped, context.Canceled) {
+		t.Errorf("Start gave the error %v, and the scan was stopped by %v, want context.Canceled for both", err, report.Stopped)
 	}
 	if scan := p.row(1); report.ScanId != 1 || scan.State != store.ScanInterrupted {
 		t.Errorf("the report is of the scan %d, and the row of scan 1 is %s; want 1 and Interrupted", report.ScanId, scan.State)
@@ -699,7 +705,7 @@ func TestAnInterruptAsAScanIsRecordedAgain(t *testing.T) {
 		}
 	}}
 	report, err := scanner.Start(ctx, app.Request{})
-	if !errors.Is(err, context.Canceled) || report.ScanId != 1 {
+	if !errors.Is(err, context.Canceled) || !errors.Is(report.Stopped, context.Canceled) || report.ScanId != 1 {
 		t.Errorf("Start gave the scan %d and the error %v, want 1 and context.Canceled", report.ScanId, err)
 	}
 }
@@ -727,6 +733,9 @@ func TestACountThatFails(t *testing.T) {
 	report, err := scanner.Start(t.Context(), app.Request{})
 	if !errors.Is(err, errStore) {
 		t.Errorf("Start gave the error %v, want errStore", err)
+	}
+	if !errors.Is(report.Also, errStore) || !report.Summary().Uncounted {
+		t.Errorf("the report says that %v failed also, and its summary that the changes are uncounted: %t", report.Also, report.Summary().Uncounted)
 	}
 	if scan := p.row(report.ScanId); scan.State != store.ScanEnded {
 		t.Errorf("the scan is %s, want Ended", scan.State)
