@@ -14,6 +14,7 @@ func lockTests() map[string]func(*testing.T, *played) {
 	return map[string]func(*testing.T, *played){
 		"ALockedSubAccount":      lockedSubAccount,
 		"ALockGivenUp":           lockGivenUp,
+		"ALockThatIsAskedAfter":  lockThatIsAskedAfter,
 		"AHeartbeat":             heartbeat,
 		"ALockTakenOver":         lockTakenOver,
 		"AHeartbeatWithoutALock": heartbeatWithoutALock,
@@ -58,15 +59,45 @@ func (p *played) lock(scanId int64, now time.Time, subAccounts ...store.SubAccou
 func (p *played) wantLocked(scanId int64, now time.Time, subAccounts []store.SubAccount, want store.LockedError) {
 	p.t.Helper()
 
-	err := p.store.Lock(p.t.Context(), scanId, subAccounts, now)
-	var locked *store.LockedError
-	if !errors.As(err, &locked) {
-		p.t.Fatalf("Lock gave the error %v, want a *store.LockedError", err)
+	for call, err := range map[string]error{
+		"Lock":   p.store.Lock(p.t.Context(), scanId, subAccounts, now),
+		"Locked": p.store.Locked(p.t.Context(), subAccounts, now),
+	} {
+		var locked *store.LockedError
+		if !errors.As(err, &locked) {
+			p.t.Fatalf("%s gave the error %v, want a *store.LockedError", call, err)
+		}
+		if locked.SubAccount != want.SubAccount || locked.ScanId != want.ScanId ||
+			!locked.Heartbeat.Equal(want.Heartbeat) || locked.Heartbeat.Location() != time.UTC {
+			p.t.Errorf("%s named the holder %+v, want %+v", call, *locked, want)
+		}
 	}
-	if locked.SubAccount != want.SubAccount || locked.ScanId != want.ScanId ||
-		!locked.Heartbeat.Equal(want.Heartbeat) || locked.Heartbeat.Location() != time.UTC {
-		p.t.Errorf("Lock named the holder %+v, want %+v", *locked, want)
+}
+
+// lockThatIsAskedAfter covers the wait under --wait, in "Scan locks": the store says
+// that no scan holds a lock where none does, and where the holder's heartbeat is stale,
+// and the question takes no lock and keeps none from its holder.
+func lockThatIsAskedAfter(t *testing.T, p *played) {
+	t.Helper()
+
+	first, second := p.scan(), p.scan()
+	free := func(now time.Time, subAccounts ...store.SubAccount) {
+		t.Helper()
+		if err := p.store.Locked(t.Context(), subAccounts, now.In(elsewhere())); err != nil {
+			t.Errorf("Locked gave the error %v, want none", err)
+		}
 	}
+	free(lockTime(), accountX(), accountY())
+	free(lockTime())
+	p.lock(first, lockTime(), accountX())
+	free(lockTime(), accountY())
+	free(lockTime().Add(store.StaleAfter+time.Second), accountX())
+	if err := p.store.Heartbeat(t.Context(), first, lockTime().Add(time.Minute)); err != nil {
+		t.Errorf("the holder's heartbeat after the question gave the error %v", err)
+	}
+	p.wantLocked(second, lockTime().Add(time.Minute), []store.SubAccount{accountY(), accountX()},
+		store.LockedError{SubAccount: accountX(), ScanId: first, Heartbeat: lockTime().Add(time.Minute)})
+	p.lock(second, lockTime().Add(time.Minute), accountY())
 }
 
 // lockedSubAccount covers "Scan locks" in the design's section "Data model": a second

@@ -337,6 +337,12 @@ type Store interface {
 	// Lock gives ErrBusy when another process kept the database locked.
 	Lock(ctx context.Context, scanId int64, subAccounts []SubAccount, now time.Time) error
 
+	// Locked gives a *LockedError where a scan holds the scan lock of one of the Sub
+	// Accounts, with a heartbeat that is not older than StaleAfter at now, and nil where
+	// none does. It takes no lock and changes nothing, so another scan can take one
+	// right after.
+	Locked(ctx context.Context, subAccounts []SubAccount, now time.Time) error
+
 	// Heartbeat says that a scan runs at now, for every lock it holds and in the
 	// scan's row, as Lock does. It gives ErrNoLock when the scan holds none, and ErrBusy when another process kept the
 	// database locked.
@@ -351,6 +357,10 @@ type Store interface {
 
 	// Changes returns the changes a scan has logged, in the order it logged them.
 	Changes(ctx context.Context, scanId int64) ([]Change, error)
+
+	// CountChanges returns how many changes of each type a scan has logged. A type with
+	// none is left out.
+	CountChanges(ctx context.Context, scanId int64) (map[change.Type]int, error)
 
 	// UnitRuns returns the outcome rows of a scan, in the order the units first ended.
 	UnitRuns(ctx context.Context, scanId int64) ([]UnitRun, error)

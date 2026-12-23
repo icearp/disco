@@ -229,8 +229,27 @@ func (s *staged) nextScan() {
 
 // run runs the scan with a limit on units at once.
 func (s *staged) run(ctx context.Context, concurrency int) ([]engine.Result, error) {
-	runner := engine.Runner{Redactor: asItIs{}, From: s.course, Into: s.into, Now: s.now, Concurrency: concurrency}
-	return runner.Run(ctx, s.units)
+	s.t.Helper()
+
+	var settled []engine.Result
+	runner := engine.Runner{
+		Redactor: asItIs{}, From: s.course, Into: s.into, Now: s.now, Concurrency: concurrency,
+		Settled: func(result engine.Result) { settled = append(settled, result) },
+	}
+	results, err := runner.Run(ctx, s.units)
+	// In every scan of these tests, each unit that ended is settled once, with its last
+	// end.
+	var ended []engine.Result
+	for _, result := range results {
+		if result.Attempts > 0 {
+			ended = append(ended, result)
+		}
+	}
+	got, want := ends(settled), ends(ended)
+	slices.Sort(got)
+	slices.Sort(want)
+	same(s.t, "the settled units", got, want)
+	return results, err
 }
 
 // ends returns each result as its collector, its Region, its outcome and its count of
@@ -1009,6 +1028,44 @@ func TestUnitsThatCannotBeRunInAnOrder(t *testing.T) {
 			if began := s.course.order(); len(began) != 0 {
 				t.Errorf("the units %q began, want none", began)
 			}
+		})
+	}
+}
+
+// A front end shows the units as they end, so a unit is settled as soon as its end is
+// its last: before the next unit begins for one that is not tried again, and after its
+// second end for one that is, whatever that end is. A unit that was left out is not
+// covered here: it is settled at the end.
+func TestAUnitIsSettledWhenItWillNotRunAgain(t *testing.T) {
+	t.Parallel()
+
+	throttled := part{end: plugin.ErrThrottled}
+	for name, one := range map[string]struct {
+		parts map[string][]part
+		want  []string
+	}{
+		"PassesTheSecondTime": {
+			map[string][]part{"a.one": {throttled, {records: 1}}},
+			[]string{"a.two after 2", "a.three after 3", "a.one after 4"},
+		},
+		"FailsTwice": {
+			map[string][]part{"a.one": {throttled}, "a.two": {throttled}},
+			[]string{"a.three after 3", "a.one after 4", "a.two after 5"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s := stage(t, nil, entry("a.one", plugin.PerRegion), entry("a.two", plugin.PerRegion), entry("a.three", plugin.PerRegion))
+			s.course.parts = one.parts
+			var begunBefore []string
+			runner := engine.Runner{Redactor: asItIs{}, From: s.course, Into: s.into, Now: s.now, Settled: func(result engine.Result) {
+				begunBefore = append(begunBefore, fmt.Sprintf("%s after %d", result.Unit.Collector.CollectorId, len(s.course.order())))
+			}}
+			if _, err := runner.Run(t.Context(), s.units); err != nil {
+				t.Fatalf("Run gave the error %v", err)
+			}
+			same(t, "the settled units, with how many had begun", begunBefore, one.want)
 		})
 	}
 }

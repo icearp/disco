@@ -53,12 +53,11 @@ func heard(ctx context.Context, tx *sql.Tx, scanId int64, now time.Time) (locks 
 // takeLock takes the scan lock of one Sub Account, unless a later scan has written the
 // Sub Account, or another scan holds the lock and has a heartbeat that is not stale.
 func takeLock(ctx context.Context, tx *sql.Tx, scanId int64, subAccount store.SubAccount, now time.Time) error {
-	const held = "SELECT ScanId, Heartbeat FROM ScanLock WHERE ServiceProviderName = ? AND SubAccountId = ?"
 	var (
 		holder    int64
 		heartbeat string
 	)
-	err := tx.QueryRowContext(ctx, held, subAccount.ServiceProviderName, subAccount.SubAccountId).Scan(&holder, &heartbeat)
+	err := tx.QueryRowContext(ctx, lockOf, subAccount.ServiceProviderName, subAccount.SubAccountId).Scan(&holder, &heartbeat)
 	free := errors.Is(err, sql.ErrNoRows)
 	if err != nil && !free {
 		return fmt.Errorf("read who holds %s: %w", named(subAccount), err)
@@ -107,6 +106,20 @@ func notSuperseded(ctx context.Context, tx *sql.Tx, scanId int64, subAccount sto
 // takeOver removes every lock of a scan whose heartbeat is stale. It gives a
 // *store.LockedError for a scan whose heartbeat is not.
 func takeOver(ctx context.Context, tx *sql.Tx, subAccount store.SubAccount, holder int64, text string, now time.Time) error {
+	if err := notStale(subAccount, holder, text, now); err != nil {
+		return err
+	}
+	// The scan is taken for dead, so it loses the locks of its other Sub Accounts too.
+	// A heartbeat then finds none, unless the scan has taken a lock since.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM ScanLock WHERE ScanId = ?", holder); err != nil {
+		return fmt.Errorf("take the locks of scan %d over: %w", holder, err)
+	}
+	return nil
+}
+
+// notStale gives a *store.LockedError for a lock whose heartbeat, as the database has
+// it, is not stale.
+func notStale(subAccount store.SubAccount, holder int64, text string, now time.Time) error {
 	heartbeat, err := readTime(text)
 	if err != nil {
 		return fmt.Errorf("read the heartbeat of scan %d: %w", holder, err)
@@ -116,10 +129,30 @@ func takeOver(ctx context.Context, tx *sql.Tx, subAccount store.SubAccount, hold
 	if now.Truncate(time.Second).Sub(heartbeat) <= store.StaleAfter {
 		return &store.LockedError{SubAccount: subAccount, ScanId: holder, Heartbeat: heartbeat}
 	}
-	// The scan is taken for dead, so it loses the locks of its other Sub Accounts too.
-	// A heartbeat then finds none, unless the scan has taken a lock since.
-	if _, err := tx.ExecContext(ctx, "DELETE FROM ScanLock WHERE ScanId = ?", holder); err != nil {
-		return fmt.Errorf("take the locks of scan %d over: %w", holder, err)
+	return nil
+}
+
+// lockOf finds the scan lock of a Sub Account.
+const lockOf = "SELECT ScanId, Heartbeat FROM ScanLock WHERE ServiceProviderName = ? AND SubAccountId = ?"
+
+// Locked says whether a scan holds the scan lock of one of the Sub Accounts.
+func (s *Store) Locked(ctx context.Context, subAccounts []store.SubAccount, now time.Time) error {
+	if err := s.open(); err != nil {
+		return err
+	}
+	for _, subAccount := range subAccounts {
+		var holder int64
+		var heartbeat string
+		err := s.read.QueryRowContext(ctx, lockOf, subAccount.ServiceProviderName, subAccount.SubAccountId).Scan(&holder, &heartbeat)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read who holds %s: %w", named(subAccount), err)
+		}
+		if err := notStale(subAccount, holder, heartbeat, now); err != nil {
+			return err
+		}
 	}
 	return nil
 }

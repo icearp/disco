@@ -74,6 +74,12 @@ type Runner struct {
 	// wait while another is staged.
 	UnitTimeout time.Duration
 
+	// Settled, where it is not nil, is given each unit of a scan that has ended and
+	// that the scan will not run again, once and with its last end. A scan calls it from
+	// one goroutine at a time, and waits for it. A unit that the scan did not come to is
+	// not given.
+	Settled func(Result)
+
 	// clocks is the set of the clocks of a scan's units. It is nil for a unit that
 	// runs alone.
 	clocks *clocks

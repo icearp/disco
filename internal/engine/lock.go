@@ -34,14 +34,9 @@ type held struct {
 	first bool
 }
 
-// hold takes the scan lock of each unit's Sub Account, all of them or none, and
-// starts the heartbeat. The context it returns is for the scan: it ends when ctx
-// does, and when the heartbeat fails. The heartbeat goes on until the locks are
-// released, also when ctx has ended, because the units that are cancelled then still
-// write their ends. The caller releases what it gets.
-func (r Runner) hold(ctx context.Context, units []Unit) (context.Context, *held, error) {
-	scanId := units[0].ScanId
-	// A scan has many units in each Sub Account, and Lock is asked for each once.
+// SubAccounts returns the Sub Account of each unit, each once. A scan of the units
+// takes their scan locks.
+func SubAccounts(units []Unit) []store.SubAccount {
 	var subAccounts []store.SubAccount
 	listed := make(map[store.SubAccount]bool)
 	for _, unit := range units {
@@ -51,7 +46,17 @@ func (r Runner) hold(ctx context.Context, units []Unit) (context.Context, *held,
 			subAccounts = append(subAccounts, subAccount)
 		}
 	}
-	if err := r.Into.Lock(ctx, scanId, subAccounts, r.Now()); err != nil {
+	return subAccounts
+}
+
+// hold takes the scan lock of each unit's Sub Account, all of them or none, and
+// starts the heartbeat. The context it returns is for the scan: it ends when ctx
+// does, and when the heartbeat fails. The heartbeat goes on until the locks are
+// released, also when ctx has ended, because the units that are cancelled then still
+// write their ends. The caller releases what it gets.
+func (r Runner) hold(ctx context.Context, units []Unit) (context.Context, *held, error) {
+	scanId := units[0].ScanId
+	if err := r.Into.Lock(ctx, scanId, SubAccounts(units), r.Now()); err != nil {
 		return nil, nil, fmt.Errorf("before the scan's units ran: %w", err)
 	}
 

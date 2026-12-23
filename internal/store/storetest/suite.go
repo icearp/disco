@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"testing"
@@ -256,8 +257,17 @@ func (p *played) periods(scanId int64) []period {
 		p.t.Fatalf("Changes gave the error %v", err)
 	}
 	periods := make([]period, 0, len(logged))
+	count := map[change.Type]int{}
 	for _, entry := range logged {
+		count[entry.ChangeType]++
 		periods = append(periods, period{entry.ChangeType, entry.ResourceId, entry.PreviousResourceId, entry.ChangePeriodStart, entry.ChangePeriodEnd})
+	}
+	counted, err := p.store.CountChanges(p.t.Context(), scanId)
+	if err != nil {
+		p.t.Fatalf("CountChanges gave the error %v", err)
+	}
+	if !maps.Equal(counted, count) {
+		p.t.Errorf("CountChanges counts %v in scan %d, which logged %v", counted, scanId, count)
 	}
 	return periods
 }
@@ -674,6 +684,12 @@ func afterClose(t *testing.T, p *played) {
 	}
 	if _, err := p.store.Changes(t.Context(), scanId); !errors.Is(err, store.ErrClosed) {
 		t.Errorf("Changes gave %v, want store.ErrClosed", err)
+	}
+	if _, err := p.store.CountChanges(t.Context(), scanId); !errors.Is(err, store.ErrClosed) {
+		t.Errorf("CountChanges gave %v, want store.ErrClosed", err)
+	}
+	if err := p.store.Locked(t.Context(), []store.SubAccount{accountX()}, p.clock.next()); !errors.Is(err, store.ErrClosed) {
+		t.Errorf("Locked gave %v, want store.ErrClosed", err)
 	}
 	if _, err := p.store.UnitRuns(t.Context(), scanId); !errors.Is(err, store.ErrClosed) {
 		t.Errorf("UnitRuns gave %v, want store.ErrClosed", err)
