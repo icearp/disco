@@ -83,8 +83,8 @@ INSERT INTO ScanLock (ServiceProviderName, SubAccountId, ScanId, Heartbeat) VALU
 		},
 		"AnIndexThatLacksARow": {
 			statements: []string{
-				`INSERT INTO Scan (ServiceProviderName, PrincipalId, PluginVersion, PluginSHA256, Options, State, ScanStart, Heartbeat)
-VALUES ('Test', '', '', '', '', 'Running', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')`,
+				`INSERT INTO Scan (ServiceProviderName, PrincipalId, PluginVersion, PluginSHA256, RulesSHA256, Options, State, ScanStart, Heartbeat)
+VALUES ('Test', '', '', '', '', '', 'Running', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')`,
 				strings.Replace(orphan, "(99,", "(1,", 1),
 				// The index then holds the Sub Account where its definition has the
 				// collector, which integrity_check reports as a row missing from it.

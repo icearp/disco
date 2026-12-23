@@ -7,6 +7,7 @@ CREATE TABLE Scan (
   PrincipalId         TEXT NOT NULL,      -- the identity the scan runs under
   PluginVersion       TEXT NOT NULL,
   PluginSHA256        TEXT NOT NULL,      -- of the plugin's executable, as its caller gave it
+  RulesSHA256         TEXT NOT NULL,      -- of the redaction rules in use
   Options             TEXT NOT NULL,      -- the scan's plan, as its caller wrote it
   State               TEXT NOT NULL,      -- Running, Ended or Interrupted
   ScanStart           TEXT NOT NULL,

@@ -414,8 +414,8 @@ func TestAWriteWhoseCallerGivesUpInsideIt(t *testing.T) {
 	}()
 
 	const scan = `
-INSERT INTO Scan (ServiceProviderName, PrincipalId, PluginVersion, PluginSHA256, Options, State, ScanStart, Heartbeat)
-VALUES ('Test', '', '', '', '', 'Running', '2026-12-01T06:00:00Z', '2026-12-01T06:00:00Z')`
+INSERT INTO Scan (ServiceProviderName, PrincipalId, PluginVersion, PluginSHA256, RulesSHA256, Options, State, ScanStart, Heartbeat)
+VALUES ('Test', '', '', '', '', '', 'Running', '2026-12-01T06:00:00Z', '2026-12-01T06:00:00Z')`
 	caller, giveUp := context.WithCancel(t.Context())
 	defer giveUp()
 	err = database.StatementInWrite(caller, scan, func() error {

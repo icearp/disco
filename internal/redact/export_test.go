@@ -15,3 +15,9 @@ func LoadTokenizer(load func() *tiktoken.Tiktoken) error {
 func ScannerThatFinds(find func(text string) []Finding, ids ...string) (*Scanner, error) {
 	return newScanner(ids, find)
 }
+
+// BetterleaksVersion is betterleaksVersion, for the test that compares it with go.mod.
+const BetterleaksVersion = betterleaksVersion
+
+// SHA256Of is sha256Of, for the test that other rules give another SHA-256.
+func SHA256Of(rules string) string { return sha256Of(rules) }

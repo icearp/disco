@@ -241,6 +241,7 @@ func TestAScan(t *testing.T) {
 
 	scan := p.row(report.ScanId)
 	if scan.ServiceProviderName != "Fake" || scan.PrincipalId != "fake:principal/tester" || scan.PluginVersion != version || scan.PluginSHA256 != sha256 ||
+		scan.RulesSHA256 != p.redactor.RulesSHA256() || len(scan.RulesSHA256) != 64 ||
 		scan.State != store.ScanEnded || scan.Ended.IsZero() {
 		t.Errorf("the scan's row is %+v", scan)
 	}
