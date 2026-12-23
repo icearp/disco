@@ -3,15 +3,17 @@ package app
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/icearp/disco/internal/change"
 	"github.com/icearp/disco/internal/store"
 )
 
-// ErrOutcome is the error for a text that names no outcome that a scan can fail on.
-var ErrOutcome = errors.New("not an outcome that a scan can fail on")
+// ErrOutcome is the error for a text that names no outcome, or none that counts there.
+var ErrOutcome = errors.New("not an outcome that can be given here")
 
 // notFinished counts the units that a scan which was cut short did not come to, or did
 // not bring to an end.
@@ -48,19 +50,28 @@ func (r Report) Summary() Summary {
 		}
 		units[string(result.Ended.Outcome)]++
 	}
-	changes := map[string]int{}
-	for changeType, count := range r.Changes {
-		changes[string(changeType)] = count
-	}
 	return Summary{
 		ScanId: r.ScanId, State: r.State, ScanStart: r.Began, ScanEnd: r.Ended, Uncounted: r.Changes == nil,
-		Units: counted(units,
-			string(store.Complete), string(store.Partial), string(store.Denied), string(store.NotEnabled),
-			string(store.Unsupported), string(store.Failed), string(store.NotRun), notFinished),
-		Changes: counted(changes,
-			string(change.Discovered), string(change.Created), string(change.Modified), string(change.Replaced),
-			string(change.Renamed), string(change.Moved), string(change.Rebaselined), string(change.Deleted)),
+		Units: countedUnits(units), Changes: countedChanges(r.Changes),
 	}
+}
+
+func countedUnits(counts map[string]int) []Count {
+	var order []string
+	for _, outcome := range outcomes() {
+		order = append(order, string(outcome))
+	}
+	return counted(counts, append(order, notFinished)...)
+}
+
+func countedChanges(changes map[change.Type]int) []Count {
+	counts := map[string]int{}
+	for changeType, count := range changes {
+		counts[string(changeType)] = count
+	}
+	return counted(counts,
+		string(change.Discovered), string(change.Created), string(change.Modified), string(change.Replaced),
+		string(change.Renamed), string(change.Moved), string(change.Rebaselined), string(change.Deleted))
 }
 
 // counted returns the counts that are not zero in the order of the names.
@@ -77,33 +88,61 @@ func counted(counts map[string]int, order ...string) []Count {
 // Complete says whether a unit ended with the whole of what it lists.
 func Complete(result Result) bool { return result.Ended.Outcome == store.Complete }
 
-// FailOn is a set of outcomes that a scan fails on.
-type FailOn map[store.Outcome]bool
+// Outcomes is a set of outcomes.
+type Outcomes map[store.Outcome]bool
 
-// ParseFailOn reads the names of outcomes, as in denied or not-run: the case of a
-// letter and a hyphen do not count.
-func ParseFailOn(names []string) (FailOn, error) {
-	outcomes := []store.Outcome{store.Partial, store.Denied, store.NotEnabled, store.Unsupported, store.Failed, store.NotRun}
-	failOn := FailOn{}
+// outcomes returns the outcomes, in the order that a summary has them.
+func outcomes() []store.Outcome {
+	return []store.Outcome{store.Complete, store.Partial, store.Denied, store.NotEnabled, store.Unsupported, store.Failed, store.NotRun}
+}
+
+// ParseFailOn reads the outcomes that a scan fails on. A unit that is complete is none.
+func ParseFailOn(names []string) (Outcomes, error) {
+	return parse(names, outcomes()[1:])
+}
+
+// ParseOutcomes reads outcomes.
+func ParseOutcomes(names []string) (Outcomes, error) {
+	return parse(names, outcomes())
+}
+
+// parse reads the names of outcomes, as in denied or not-run: the case of a letter and
+// a hyphen do not count.
+func parse(names []string, known []store.Outcome) (Outcomes, error) {
+	parsed := Outcomes{}
 	for _, name := range names {
-		found := false
-		for _, outcome := range outcomes {
-			if strings.EqualFold(strings.ReplaceAll(name, "-", ""), string(outcome)) {
-				failOn[outcome], found = true, true
+		at := slices.IndexFunc(known, func(outcome store.Outcome) bool {
+			return strings.EqualFold(strings.ReplaceAll(name, "-", ""), string(outcome))
+		})
+		if at < 0 {
+			var written []string
+			for _, outcome := range known {
+				written = append(written, hyphenated(string(outcome)))
 			}
+			return nil, fmt.Errorf("%w: %q; give one of %s", ErrOutcome, Printable(name), strings.Join(written, ", "))
 		}
-		if !found {
-			return nil, fmt.Errorf("%w: %q; the outcomes are partial, denied, not-enabled, unsupported, failed and not-run", ErrOutcome, Printable(name))
-		}
+		parsed[known[at]] = true
 	}
-	return failOn, nil
+	return parsed, nil
+}
+
+// hyphenated returns a name such as NotRun as a command line has it: not-run.
+func hyphenated(name string) string {
+	var written strings.Builder
+	for index, letter := range name {
+		if index > 0 && unicode.IsUpper(letter) {
+			written.WriteByte('-')
+		}
+		written.WriteRune(unicode.ToLower(letter))
+	}
+	return written.String()
 }
 
 // Count returns how many units of the report ended with an outcome of the set.
-func (f FailOn) Count(report Report) int {
+func (o Outcomes) Count(report Report) int {
 	count := 0
 	for _, result := range report.Results {
-		if f[result.Ended.Outcome] {
+		if o[result.Ended.Outcome] {
 			count++
 		}
 	}

@@ -12,6 +12,7 @@ import (
 func scanTests() map[string]func(*testing.T, *played) {
 	return map[string]func(*testing.T, *played){
 		"AScanRow":                 scanRow,
+		"EveryScan":                everyScan,
 		"AScanTheStoreDoesNotHold": noSuchScan,
 		"AScanThatEnds":            scanThatEnds,
 		"AHeartbeatInTheScanRow":   heartbeatInTheScanRow,
@@ -75,6 +76,27 @@ func scanRow(t *testing.T, p *played) {
 	scanId := p.begun(began(lockTime().Add(900 * time.Millisecond)))
 
 	p.wantRow(store.Scan{NewScan: began(lockTime()), ScanId: scanId, State: store.ScanRunning, Heartbeat: lockTime()})
+}
+
+// everyScan covers `disco scan list` under "CLI surface" in the design: the rows of all
+// scans, the latest first.
+func everyScan(t *testing.T, p *played) {
+	t.Helper()
+
+	if scans, err := p.store.Scans(t.Context()); err != nil || len(scans) != 0 {
+		t.Errorf("Scans of a store with no scan gave %v and the error %v", scans, err)
+	}
+	first, second := p.begun(began(lockTime())), p.begun(began(lockTime().Add(time.Minute)))
+	if err := p.store.EndScan(t.Context(), first, store.ScanEnded, lockTime().Add(time.Minute)); err != nil {
+		t.Fatalf("EndScan gave the error %v", err)
+	}
+	scans, err := p.store.Scans(t.Context())
+	if err != nil || len(scans) != 2 || scans[0].ScanId != second || scans[1].ScanId != first {
+		t.Fatalf("Scans gave %+v and the error %v, want scan %d and then scan %d", scans, err, second, first)
+	}
+	for _, scan := range scans {
+		p.wantRow(scan)
+	}
 }
 
 // noSuchScan covers "What the store leaves open" in the design's section "Data model":
@@ -173,12 +195,21 @@ func scanThatDied(t *testing.T, p *played) {
 	notYet := lockTime().Add(store.StaleAfter)
 	second := p.begun(began(notYet.Add(950 * time.Millisecond)))
 	p.wantRow(running)
+	if shown := running.AsOf(notYet.Add(950 * time.Millisecond)); shown != running {
+		t.Errorf("a scan that is not dead is shown as %+v", shown)
+	}
 
 	stale := lockTime().Add(store.StaleAfter + time.Second)
 	third := p.begun(began(stale))
 	dead := running
 	dead.State, dead.Ended = store.ScanInterrupted, lockTime()
 	p.wantRow(dead)
+	if shown := running.AsOf(stale); shown != dead {
+		t.Errorf("a scan that is dead is shown as %+v, want it as the next scan marks it: %+v", shown, dead)
+	}
+	if shown := dead.AsOf(stale.Add(time.Hour)); shown != dead {
+		t.Errorf("a scan that has ended is shown as %+v", shown)
+	}
 	p.wantRow(store.Scan{NewScan: began(notYet), ScanId: second, State: store.ScanRunning, Heartbeat: notYet})
 
 	// The second and the third scan are dead by now.

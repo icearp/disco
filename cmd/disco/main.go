@@ -80,7 +80,7 @@ func (p *program) execute(ctx context.Context, args []string) int {
 	root.SetArgs(args)
 	err := root.ExecuteContext(ctx)
 	if p.code == 0 && ctx.Err() != nil && errors.Is(err, context.Canceled) {
-		p.say("Interrupted. Nothing was scanned.")
+		p.say("Interrupted.")
 		return exitInterrupted
 	}
 	if err != nil {

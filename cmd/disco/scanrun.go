@@ -30,7 +30,7 @@ type oneScan struct {
 }
 
 // scan runs one scan, says how it went and returns its exit code.
-func (p *program) scan(ctx context.Context, scanner app.Scanner, one oneScan, failOn app.FailOn, wait bool) int {
+func (p *program) scan(ctx context.Context, scanner app.Scanner, one oneScan, failOn app.Outcomes, wait bool) int {
 	shown := &progress{say: p.say, every: countEvery}
 	if !p.globals.quiet {
 		scanner.Planned, scanner.Settled = shown.planned, shown.settled
@@ -146,25 +146,23 @@ func (p *program) summariseAsJSON(summary app.Summary) error {
 	printed := scanSummary{
 		ScanId: summary.ScanId, State: string(summary.State),
 		ScanStart: summary.ScanStart.UTC().Truncate(time.Second), ScanEnd: summary.ScanEnd.UTC().Truncate(time.Second),
-		Units: map[string]int{}, Changes: map[string]int{},
-	}
-	for _, count := range summary.Units {
-		printed.Units[count.Name] = count.Count
-	}
-	for _, count := range summary.Changes {
-		printed.Changes[count.Name] = count.Count
+		Units: byName(summary.Units), Changes: byName(summary.Changes),
 	}
 	if summary.Uncounted {
 		printed.Changes = nil
 	}
-	text, err := json.Marshal(printed, json.Deterministic(true), json.FormatNilMapAsNull(true))
-	if err != nil {
-		return fmt.Errorf("print the summary: %w", err)
-	}
-	if _, err := p.stdout.Write(append(text, '\n')); err != nil {
+	if err := printJSON(p.stdout, printed, json.FormatNilMapAsNull(true)); err != nil {
 		return fmt.Errorf("print the summary: %w", err)
 	}
 	return nil
+}
+
+func byName(counts []app.Count) map[string]int {
+	named := map[string]int{}
+	for _, count := range counts {
+		named[count.Name] = count.Count
+	}
+	return named
 }
 
 // listed returns counts as in "1,902 complete, 8 not run", or none.
