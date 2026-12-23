@@ -43,8 +43,8 @@ func (d Document) Stored() (jsontext.Value, error) {
 	// would keep one of two equal member names, and round a large integer, with no error.
 	// Nothing here decodes a part, and the encoder below refuses the same faults, so
 	// what the call on each part adds today is an error that names the part, and for
-	// Unread the form in which an empty list is told. Redaction, which the design
-	// builds later, works on what these calls return.
+	// Unread the form in which an empty list is told. The engine redacts the
+	// properties in the form that this makes.
 	properties, err := storedPart(d.Properties, '{', "{}")
 	if err != nil {
 		return nil, fmt.Errorf("%w: Properties: %w", ErrNotStorable, err)

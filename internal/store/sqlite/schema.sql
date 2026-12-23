@@ -60,6 +60,7 @@ CREATE TABLE CollectorSchema (
   SchemaHash          TEXT NOT NULL,
   Fields              TEXT NOT NULL,
   Volatile            TEXT NOT NULL,
+  SecretPaths         TEXT NOT NULL,
   Ordered             TEXT NOT NULL,
   ReferencePaths      TEXT NOT NULL,
   UNIQUE (ServiceProviderName, CollectorId, SchemaHash)

@@ -31,6 +31,9 @@ type Scanner struct {
 	// has no executable: its caller gives a value of its own.
 	PluginSHA256 string
 
+	// Redactor replaces the secrets of each record before it is hashed and stored.
+	Redactor engine.Redactor
+
 	// Store is the inventory.
 	Store store.Store
 
@@ -66,14 +69,17 @@ type Report struct {
 }
 
 // Start runs a new scan. It gives ErrNoPluginSHA256, and does nothing, for a Scanner
-// with no PluginSHA256. It discovers and plans the scan before it records the scan,
-// so that a request that cannot be scanned leaves no scan row. The row holds the
-// request. Once the scan is recorded, its row ends Ended when the engine's run gives no
-// error and Interrupted when it gives one, and the Report holds the ScanId also where
-// Start gives an error.
+// with no PluginSHA256, and engine.ErrNoRedactor for one with no Redactor. It discovers
+// and plans the scan before it records the scan, so that a request that cannot be
+// scanned leaves no scan row. The row holds the request. Once the scan is recorded, its
+// row ends Ended when the engine's run gives no error and Interrupted when it gives
+// one, and the Report holds the ScanId also where Start gives an error.
 func (s Scanner) Start(ctx context.Context, request Request) (report Report, err error) {
 	if s.PluginSHA256 == "" {
 		return report, ErrNoPluginSHA256
+	}
+	if s.Redactor == nil {
+		return report, engine.ErrNoRedactor
 	}
 	descriptor := s.Provider.Descriptor()
 	session, err := s.Provider.Open(ctx, request.Options)
@@ -116,7 +122,7 @@ func (s Scanner) run(
 	ctx context.Context, session plugin.Session, request Request, scanId int64, units []engine.Unit,
 ) ([]engine.Result, error) {
 	runner := engine.Runner{
-		From: session, Into: s.Store, Now: s.Now, Concurrency: request.Concurrency, UnitTimeout: request.UnitTimeout,
+		From: session, Redactor: s.Redactor, Into: s.Store, Now: s.Now, Concurrency: request.Concurrency, UnitTimeout: request.UnitTimeout,
 	}
 	results, err := runner.Run(ctx, units)
 	state := store.ScanEnded

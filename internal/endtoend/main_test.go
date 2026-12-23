@@ -24,6 +24,7 @@ import (
 	"github.com/icearp/disco/internal/app"
 	"github.com/icearp/disco/internal/fakeprovider"
 	"github.com/icearp/disco/internal/host"
+	"github.com/icearp/disco/internal/redact"
 	"github.com/icearp/disco/internal/store/sqlite"
 	"github.com/icearp/disco/plugin"
 )
@@ -68,6 +69,12 @@ const (
 // kills itself.
 const dyingLine = "the test plugin kills itself"
 
+// readyLine is what the core writes to stdout once it has loaded the rules of its
+// redactor, and before it opens the database file. The crash test counts the time to a
+// kill from there: loading the rules takes about as long as the scan, and a kill in
+// that time would test nothing.
+const readyLine = "ready"
+
 // concurrency is how many units the core runs at once.
 const concurrency = 2
 
@@ -105,6 +112,13 @@ func runCore(ctx context.Context, args []string) (err error) {
 	if err != nil {
 		return err
 	}
+	redactor, err := redact.NewScanner()
+	if err != nil {
+		return err
+	}
+	if _, err = fmt.Fprintln(os.Stdout, readyLine); err != nil {
+		return err
+	}
 	inventory, err := sqlite.Open(ctx, args[0])
 	if err != nil {
 		return err
@@ -117,7 +131,7 @@ func runCore(ctx context.Context, args []string) (err error) {
 	defer func() { err = errors.Join(err, running.Close(ctx)) }()
 
 	scanner := app.Scanner{
-		Provider: running.Provider(), PluginVersion: "test", PluginSHA256: sum, Store: inventory,
+		Provider: running.Provider(), PluginVersion: "test", PluginSHA256: sum, Redactor: redactor, Store: inventory,
 		Now: func() time.Time { return time.Now().Add(ahead) },
 	}
 	switch verb, rest := args[1], args[2:]; verb {

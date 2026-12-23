@@ -14,19 +14,19 @@ import (
 // hash form of its document, which leaves out the schema's volatile paths and sorts
 // every list but the ones the schema declares ordered.
 func (s Schema) ContentHash(v Version) ([sha256.Size]byte, error) {
-	form, err := view{volatile: s.Volatile, ordered: s.Ordered}.hashForm(v)
+	form, err := view{ignored: s.Volatile, ordered: s.Ordered}.hashForm(v)
 	if err != nil {
 		return [sha256.Size]byte{}, err
 	}
 	return canon.ContentHash(form), nil
 }
 
-// view is how two versions are looked at when they are compared: without the volatile
+// view is how two versions are looked at when they are compared: without the ignored
 // paths, with only the ordered lists compared as sequences, and, where two schemas
 // differ, without what only one of them emits. The paths start inside Properties.
 type view struct {
-	volatile []canon.Path
-	ordered  []canon.Path
+	ignored []canon.Path
+	ordered []canon.Path
 
 	// oneSchemas holds the paths to remove so that no field is left that only one of
 	// two schemas emits. An edge at such a path is left out too.
@@ -51,7 +51,7 @@ func (w view) hashForm(v Version) (jsontext.Value, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the document of %s: %w", v.ResourceId, err)
 	}
-	form, err := canon.HashForm(stored, inProperties(slices.Concat(w.volatile, w.oneSchemas)), inProperties(w.ordered))
+	form, err := canon.HashForm(stored, inProperties(slices.Concat(w.ignored, w.oneSchemas)), inProperties(w.ordered))
 	if err != nil {
 		return nil, fmt.Errorf("the hash form of %s: %w", v.ResourceId, err)
 	}
@@ -104,7 +104,7 @@ func compare(old Stored, record Version, schema Schema) (Type, []canon.Entry, er
 	if old.Schema.Hash == schema.Hash && old.ContentHash == record.ContentHash {
 		return "", nil, nil
 	}
-	shared := view{volatile: schema.Volatile, ordered: schema.Ordered}
+	shared := view{ignored: schema.Volatile, ordered: schema.Ordered}
 	if old.Schema.Hash != schema.Hash {
 		shared = sharedBy(old.Schema, schema)
 	}
@@ -128,11 +128,13 @@ func compare(old Stored, record Version, schema Schema) (Type, []canon.Entry, er
 
 // sharedBy returns the view under which change rule 8 compares two versions that were
 // made with different schemas: only on the fields both schemas emit, without a path
-// that either declares volatile, with a list as a sequence only where both declare it
-// ordered, and without the edges of a reference path that only one of them has.
+// that either declares volatile or secret, with a list as a sequence only where both
+// declare it ordered, and without the edges of a reference path that only one of them
+// has. The marker at a secret path depends on the lists of the schema, and the value it
+// stands for is gone, so the two markers of one unchanged secret may differ.
 func sharedBy(a, b Schema) view {
 	return view{
-		volatile:             slices.Concat(a.Volatile, b.Volatile),
+		ignored:              slices.Concat(a.Volatile, b.Volatile, a.Secret, b.Secret),
 		ordered:              slices.DeleteFunc(slices.Clone(a.Ordered), func(path canon.Path) bool { return !has(b.Ordered, path) }),
 		oneSchemas:           slices.Concat(onlyIn(a.Fields, b.Fields), onlyIn(b.Fields, a.Fields)),
 		oneSchemasReferences: slices.Concat(without(a.References, b.References), without(b.References, a.References)),

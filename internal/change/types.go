@@ -95,6 +95,7 @@ type Schema struct {
 
 	Fields     []canon.Path
 	Volatile   []canon.Path
+	Secret     []canon.Path
 	Ordered    []canon.Path
 	References []canon.Path
 }
