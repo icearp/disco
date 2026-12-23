@@ -15,8 +15,8 @@ import (
 // is ready to run, and "A scan that was cut short is not continued" under "CLI surface"
 // in the design: a POSIX shell reads the `disco scan start` line of a scan's request
 // back as the plugin's key, the flags of the request and the provider's options, word
-// for word, with control characters left out. The command is not built, so the test
-// runs the line with printf in its place.
+// for word, with control characters left out. The test runs the line with printf in the
+// place of disco; the tests of cmd/disco run what it prints.
 func TestThePrintedStartCommand(t *testing.T) {
 	t.Parallel()
 
@@ -27,6 +27,7 @@ func TestThePrintedStartCommand(t *testing.T) {
 	options := map[string]string{"profile": "it's a $(test)", "=ls": "`x`;y", "empty": ""}
 	for name, test := range map[string]struct {
 		request app.Request
+		more    []string
 		want    []string
 	}{
 		"EveryFlag": {
@@ -39,12 +40,16 @@ func TestThePrintedStartCommand(t *testing.T) {
 				"--=ls", "`x`;y", "--empty", "", "--profile", "it's a $(test)",
 			},
 		},
+		"MoreFlags": {
+			request: app.Request{Concurrency: 2}, more: []string{"--wait", "--db", "a b.db"},
+			want: []string{"disco", "scan", "start", "fake", "--concurrency", "2", "--wait", "--db", "a b.db"},
+		},
 		"NoFlag": {want: []string{"disco", "scan", "start", "fake"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			command := app.StartCommand("fake", test.request)
+			command := app.StartCommand("fake", test.request, test.more...)
 			if got := shellWords(t, command); !slices.Equal(got, test.want) {
 				t.Errorf("sh reads %q as\n%q, want\n%q", command, got, test.want)
 			}

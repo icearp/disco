@@ -10,8 +10,9 @@ import (
 
 // StartCommand returns the command that starts a new scan of the plugin with the
 // request, ready to run in a shell. It is the line for the message of a scan that was
-// cut short. It has the flags that the request holds, and no other.
-func StartCommand(key string, request Request) string {
+// cut short. It has the flags that the request holds, and then the flags given as more,
+// each a word of the command line.
+func StartCommand(key string, request Request, more ...string) string {
 	words := []string{"disco", "scan", "start", shellWord(key)}
 	for _, flag := range []struct {
 		name   string
@@ -35,6 +36,9 @@ func StartCommand(key string, request Request) string {
 	for _, name := range slices.Sorted(maps.Keys(request.Options)) {
 		words = append(words, "--"+shellWord(name), shellWord(request.Options[name]))
 	}
+	for _, word := range more {
+		words = append(words, shellWord(word))
+	}
 	return strings.Join(words, " ")
 }
 
@@ -42,7 +46,7 @@ func StartCommand(key string, request Request) string {
 // character is safe there, and in single quotes otherwise. Control characters are left
 // out.
 func shellWord(word string) string {
-	word = printable(word)
+	word = Printable(word)
 	if word != "" && !strings.ContainsFunc(word, unsafeInShell) {
 		return word
 	}
@@ -59,9 +63,9 @@ func unsafeInShell(r rune) bool {
 	return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_-./:@", r)
 }
 
-// printable returns text with its control characters left out, so that text from an
+// Printable returns text with its control characters left out, so that text from an
 // account cannot move the cursor or change colours where it is printed.
-func printable(text string) string {
+func Printable(text string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return -1

@@ -1,0 +1,123 @@
+// Command disco inventories the resources of cloud accounts into a local database.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"sync"
+	"sync/atomic"
+
+	"github.com/icearp/disco/internal/app"
+)
+
+// The exit codes, as docs/architecture.md gives them under CLI surface.
+const (
+	exitError       = 1
+	exitFailOn      = 3
+	exitLocked      = 4
+	exitExpired     = 5
+	exitInterrupted = 130
+)
+
+func main() {
+	// Room for both interrupts that mean something.
+	interrupts := make(chan os.Signal, 2)
+	signal.Notify(interrupts, os.Interrupt)
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, interrupts))
+}
+
+// run runs one command line and returns its exit code. The first interrupt cancels the
+// command, which then ends in order. The second does not wait for that: it kills the
+// plugin and what the plugin started, and returns. It says nothing, because a write to a
+// stderr that nobody reads can wait for ever.
+func run(args []string, stdout, stderr io.Writer, interrupts <-chan os.Signal) int {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p := &program{stdout: stdout, stderr: &wholeWrites{to: stderr}}
+	ended := make(chan int, 1)
+	go func() { ended <- p.execute(ctx, args) }()
+	select {
+	case code := <-ended:
+		return code
+	case <-interrupts:
+		cancel()
+	}
+	select {
+	case code := <-ended:
+		return code
+	case <-interrupts:
+	}
+	if running := p.running.Load(); running != nil {
+		running.Kill()
+	}
+	return exitInterrupted
+}
+
+// program is one run of disco.
+type program struct {
+	stdout, stderr io.Writer
+	globals        globals
+
+	// log is the log, once a command has made it.
+	log *slog.Logger
+
+	// code is the exit code of a command that has said what went wrong. It is zero for
+	// any other.
+	code int
+
+	// running is the plugin that runs, for the second interrupt.
+	running atomic.Pointer[app.Plugin]
+}
+
+// execute runs the command line and says what went wrong, where something did.
+func (p *program) execute(ctx context.Context, args []string) int {
+	root := p.root() //nolint:contextcheck // the commands get it from ExecuteContext
+	root.SetArgs(args)
+	err := root.ExecuteContext(ctx)
+	if p.code == 0 && ctx.Err() != nil && errors.Is(err, context.Canceled) {
+		p.say("Interrupted. Nothing was scanned.")
+		return exitInterrupted
+	}
+	if err != nil {
+		p.sayError("", err, "")
+	}
+	if err != nil && p.code == 0 {
+		return exitError
+	}
+	return p.code
+}
+
+// sayError says what went wrong with the scan that is named, and then what follows. The
+// database's own text goes to the log alone.
+func (p *program) sayError(named string, err error, then string) {
+	text := app.Plain(err)
+	if text != err.Error() && p.log != nil {
+		p.log.Info("an error that disco printed in plain words", "error", err)
+	}
+	if then != "" {
+		text += "\n" + then
+	}
+	p.say("error: %s%s", named, text)
+}
+
+// say writes a line for a person.
+func (p *program) say(format string, args ...any) {
+	fmt.Fprintf(p.stderr, format+"\n", args...) //nolint:errcheck // there is no other place to say that stderr failed
+}
+
+// wholeWrites keeps the writes of several goroutines apart.
+type wholeWrites struct {
+	mu sync.Mutex
+	to io.Writer
+}
+
+func (w *wholeWrites) Write(text []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.to.Write(text) //nolint:wrapcheck // a writer passes on what its writer says
+}
