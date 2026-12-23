@@ -125,7 +125,7 @@ func (p *program) noteUnfinished(scan app.ScanRow) {
 }
 
 func (p *program) showScan(scan app.ScanRow, counts app.ScanCounts) error {
-	if p.globals.output == asJSON {
+	if p.globals.output.value == asJSON {
 		if err := printJSON(p.stdout, shownScan{scan, byName(counts.Units), byName(counts.Changes)}); err != nil {
 			return fmt.Errorf("print the scan: %w", err)
 		}
@@ -145,7 +145,7 @@ func (p *program) showScan(scan app.ScanRow, counts app.ScanCounts) error {
 // reads returns the run of a command that reads the database, and can print the forms.
 func (p *program) reads(forms []string, read func(context.Context, *app.Database, []string) error) func(*cobra.Command, []string) error {
 	return func(command *cobra.Command, args []string) (err error) {
-		if err = fromEnvironment(command.InheritedFlags()); err != nil {
+		if err = p.globals.settle(command.InheritedFlags()); err != nil {
 			return err
 		}
 		if err = p.globals.checkOutput(forms...); err != nil {

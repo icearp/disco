@@ -107,6 +107,9 @@ func (p *program) start(command *cobra.Command, ask *asked, args []string) error
 	// end disco on the spot, and leave the scan as one that runs.
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 	key, help, err := p.firstLook(args)
+	if err != nil && help {
+		return errors.Join(command.Help(), err)
+	}
 	if err != nil {
 		return err
 	}
@@ -189,7 +192,8 @@ func (a *asked) parse(flags *pflag.FlagSet, key string, args []string, options [
 }
 
 // firstLook reads the global flags, the key and whether help is asked for, and passes
-// over every flag that it does not know.
+// over every flag that it does not know. It says that also where it gives the error of a
+// config file.
 func (p *program) firstLook(args []string) (key string, help bool, err error) {
 	global := pflag.NewFlagSet("global", pflag.ContinueOnError)
 	p.globals.add(global)
@@ -201,10 +205,7 @@ func (p *program) firstLook(args []string) (key string, help bool, err error) {
 	if err := first.Parse(args); err != nil {
 		return "", false, err //nolint:wrapcheck // it names the flag
 	}
-	if err := fromEnvironment(global); err != nil {
-		return "", false, err
-	}
-	return first.Arg(0), help, nil
+	return first.Arg(0), help, p.globals.settle(global)
 }
 
 // scans returns the scans of the requests.

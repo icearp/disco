@@ -110,7 +110,7 @@ func (p Plugins) Start(ctx context.Context, key string) (*Plugin, error) {
 		return nil, err
 	}
 	if !p.AllowUnverified {
-		return nil, fmt.Errorf("%w: %s, at %s: this version of disco cannot verify any plugin; to run it anyway, give --allow-unverified-plugins, or set DISCO_ALLOW_UNVERIFIED_PLUGINS=true", ErrUnverifiedPlugin, key, executable)
+		return nil, fmt.Errorf("%w: %s, at %s: this version of disco cannot verify any plugin; to run it anyway, give --allow-unverified-plugins, or set DISCO_ALLOW_UNVERIFIED_PLUGINS=true, or allow-unverified = true in the section [plugins] of config.toml; the first of the three that is given counts", ErrUnverifiedPlugin, key, executable)
 	}
 	sum, err := sha256OfFile(executable)
 	if errors.Is(err, fs.ErrPermission) {
