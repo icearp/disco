@@ -1,12 +1,15 @@
 package redact
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"sync"
 
+	"github.com/betterleaks/betterleaks/config"
 	"github.com/betterleaks/betterleaks/detect"
 	"github.com/betterleaks/betterleaks/report"
 	"github.com/pkoukk/tiktoken-go"
@@ -19,7 +22,18 @@ type Scanner struct {
 	find func(text string) []Finding
 	// rules holds the ID of every rule that find can name.
 	rules map[string]bool
+	// rulesSHA256 is what RulesSHA256 returns.
+	rulesSHA256 string
 }
+
+// logicVersion is the number of the way in which the core uses the rules. Raise it with
+// each change, here or in canon.Rewrite, that has the redactor replace something else,
+// or by another marker. No test can tell that it was forgotten.
+const logicVersion = 1
+
+// betterleaksVersion is the version of Betterleaks in go.mod, whose code runs the
+// rules. A test holds the two together.
+const betterleaksVersion = "v1.10.1"
 
 // ErrRuleID says that a rule of the scanner has an ID that cannot stand in a redaction
 // marker, or the ID that marks a path a plugin declares secret.
@@ -49,13 +63,31 @@ func NewScanner() (*Scanner, error) {
 	// "betterleaks:allow". That is for source code, where a person marks a known match.
 	// Here the text is a provider's answer, and nothing in it may hide a secret.
 	detector.IgnoreGitleaksAllow = true
-	if err := loadTokenizer(detector.Tokenizer); err != nil {
+	if err = loadTokenizer(detector.Tokenizer); err != nil {
 		return nil, err
 	}
-	return newScanner(slices.Collect(maps.Keys(detector.Config.Rules)), func(text string) []Finding {
+	scanner, err := newScanner(slices.Collect(maps.Keys(detector.Config.Rules)), func(text string) []Finding {
 		return findings(detector.DetectString(text))
 	})
+	if err != nil {
+		return nil, err
+	}
+	scanner.rulesSHA256 = sha256Of(config.DefaultConfig)
+	return scanner, nil
 }
+
+// sha256Of returns the SHA-256 that tells rules, given as their text, and the code that
+// applies them from any other.
+func sha256Of(rules string) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "disco redaction rules %d\n%s\n%s", logicVersion, betterleaksVersion, rules))
+	return hex.EncodeToString(sum[:])
+}
+
+// RulesSHA256 returns a SHA-256, in hexadecimal, over the text of the scanner's rules,
+// the version of Betterleaks and the number of the core's own logic. It does not cover
+// the modules that Betterleaks uses, such as its tokenizer, nor the paths that a plugin
+// declares secret.
+func (s *Scanner) RulesSHA256() string { return s.rulesSHA256 }
 
 // newScanner returns a scanner whose rules have the IDs given and match what find
 // returns. It fails with ErrRuleID for an ID that a marker cannot hold or that a marker

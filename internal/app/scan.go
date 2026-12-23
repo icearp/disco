@@ -16,6 +16,15 @@ import (
 // executable: a scan's row records which build of the plugin ran the scan.
 var ErrNoPluginSHA256 = errors.New("the scanner has no SHA-256 of the plugin's executable")
 
+// Redactor is the engine's redactor, and tells its rules from any other for the scan
+// row, as [redact.Scanner] does.
+type Redactor interface {
+	engine.Redactor
+
+	// RulesSHA256 is a SHA-256 in hexadecimal.
+	RulesSHA256() string
+}
+
 // Scanner runs the scans of one provider's plugin into one store.
 type Scanner struct {
 	// Provider is the plugin, through its transport.
@@ -32,7 +41,7 @@ type Scanner struct {
 	PluginSHA256 string
 
 	// Redactor replaces the secrets of each record before it is hashed and stored.
-	Redactor engine.Redactor
+	Redactor Redactor
 
 	// Store is the inventory.
 	Store store.Store
@@ -104,7 +113,7 @@ func (s Scanner) Start(ctx context.Context, request Request) (report Report, err
 	}
 	report.ScanId, err = s.Store.BeginScan(ctx, store.NewScan{
 		ServiceProviderName: descriptor.ServiceProviderName, PrincipalId: session.Identity().PrincipalId,
-		PluginVersion: s.PluginVersion, PluginSHA256: s.PluginSHA256, Options: string(options), Started: s.Now(),
+		PluginVersion: s.PluginVersion, PluginSHA256: s.PluginSHA256, RulesSHA256: s.Redactor.RulesSHA256(), Options: string(options), Started: s.Now(),
 	})
 	if err != nil {
 		return report, fmt.Errorf("record the scan: %w", err)

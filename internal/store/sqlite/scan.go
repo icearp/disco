@@ -13,15 +13,15 @@ import (
 // BeginScan records a new scan, which runs, and returns its ScanId.
 func (s *Store) BeginScan(ctx context.Context, scan store.NewScan) (int64, error) {
 	const record = `
-INSERT INTO Scan (ServiceProviderName, PrincipalId, PluginVersion, PluginSHA256, Options, State, ScanStart, Heartbeat)
-VALUES (?1, ?2, ?3, ?4, ?5, 'Running', ?6, ?6)`
+INSERT INTO Scan (ServiceProviderName, PrincipalId, PluginVersion, PluginSHA256, RulesSHA256, Options, State, ScanStart, Heartbeat)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'Running', ?7, ?7)`
 	var scanId int64
 	err := s.inWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if err := markDead(ctx, tx, scan.Started); err != nil {
 			return err
 		}
 		inserted, err := tx.ExecContext(ctx, record,
-			scan.ServiceProviderName, scan.PrincipalId, scan.PluginVersion, scan.PluginSHA256, scan.Options,
+			scan.ServiceProviderName, scan.PrincipalId, scan.PluginVersion, scan.PluginSHA256, scan.RulesSHA256, scan.Options,
 			timeText(scan.Started))
 		if err != nil {
 			return fmt.Errorf("record the scan: %w", err)
@@ -64,13 +64,13 @@ type rowReader interface {
 // readScan returns a scan's row, and whether the store holds it.
 func readScan(ctx context.Context, from rowReader, scanId int64) (store.Scan, bool, error) {
 	const find = `
-SELECT ServiceProviderName, PrincipalId, PluginVersion, PluginSHA256, Options, State, ScanStart, Heartbeat,
+SELECT ServiceProviderName, PrincipalId, PluginVersion, PluginSHA256, RulesSHA256, Options, State, ScanStart, Heartbeat,
   COALESCE(ScanEnd, '')
 FROM Scan WHERE ScanId = ?`
 	scan := store.Scan{ScanId: scanId}
 	var started, heartbeat, ended string
 	err := from.QueryRowContext(ctx, find, scanId).Scan(&scan.ServiceProviderName, &scan.PrincipalId,
-		&scan.PluginVersion, &scan.PluginSHA256, &scan.Options, &scan.State, &started, &heartbeat, &ended)
+		&scan.PluginVersion, &scan.PluginSHA256, &scan.RulesSHA256, &scan.Options, &scan.State, &started, &heartbeat, &ended)
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.Scan{}, false, nil
 	}

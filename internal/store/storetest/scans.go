@@ -25,6 +25,7 @@ func began(started time.Time) store.NewScan {
 	return store.NewScan{
 		ServiceProviderName: provider, PrincipalId: "role/audit", PluginVersion: "1.2.3",
 		PluginSHA256: "4f1c9a0e7d2b6c8a3e5f9b1d0c7a2e4f6b8d1c3a5e7f9b0d2c4a6e8f1b3d5c7a",
+		RulesSHA256:  "9b1d0c7a2e4f6b8d1c3a5e7f9b0d2c4a6e8f1b3d5c7a4f1c9a0e7d2b6c8a3e5f",
 		Options:      `{"Regions":["r-1"]}`, Started: started,
 	}
 }
