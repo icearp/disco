@@ -70,6 +70,7 @@ func (provider) Descriptor() plugin.Descriptor {
 	return plugin.Descriptor{
 		Key:                 "fake",
 		ServiceProviderName: "Fake",
+		ContractVersion:     "0.1",
 		Collectors: []plugin.Collector{{
 			CollectorId:   Things,
 			ApiService:    "fake",
