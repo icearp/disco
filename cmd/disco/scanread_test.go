@@ -153,7 +153,7 @@ func TestAListThatCannotBePrinted(t *testing.T) {
 	items := []string{"a", "b"}
 	columns := []column[string]{{"Name", func(item string) string { return item }, true}}
 	for _, form := range []string{asTable, asJSON, asJSONLines, asCSV} {
-		p := &program{stdout: brokenPipe{}, globals: globals{output: form}}
+		p := &program{stdout: brokenPipe{}, globals: globals{output: oneOf{value: form}}}
 		if err := printList(p, items, columns); !errors.Is(err, io.ErrClosedPipe) {
 			t.Errorf("%s: printList gave the error %v, want that of stdout", form, err)
 		}
@@ -175,7 +175,7 @@ func TestTextThatIsNotTrusted(t *testing.T) {
 		asJSONLines: `{"Name":"=1+1\u001b[31m"}` + "\n" + `{"Name":"+1"}` + "\n" + `{"Name":"-1"}` + "\n" + `{"Name":"@1"}` + "\n" + `{"Name":"1=1"}` + "\n",
 	} {
 		var stdout bytes.Buffer
-		p := &program{stdout: &stdout, globals: globals{output: form}}
+		p := &program{stdout: &stdout, globals: globals{output: oneOf{value: form}}}
 		if err := printList(p, items, columns); err != nil || stdout.String() != want {
 			t.Errorf("%s is %q with the error %v, want %q", form, stdout.String(), err, want)
 		}

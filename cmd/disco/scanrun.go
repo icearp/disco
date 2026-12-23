@@ -111,7 +111,7 @@ func (p *program) sayAlso(one oneScan, also error) {
 
 // summarise prints what a scan did, on stdout.
 func (p *program) summarise(summary app.Summary) error {
-	if p.globals.output == asJSON {
+	if p.globals.output.value == asJSON {
 		return p.summariseAsJSON(summary)
 	}
 	ended := "ended"

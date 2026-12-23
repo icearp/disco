@@ -383,7 +383,7 @@ func TestWhatElseWentWrong(t *testing.T) {
 
 	for output, want := range map[string]string{asTable: `\nChanges: not counted\n$`, asJSON: `"Changes":null`} {
 		var stdout bytes.Buffer
-		p := &program{stdout: &stdout, globals: globals{output: output}}
+		p := &program{stdout: &stdout, globals: globals{output: oneOf{value: output}}}
 		if err := p.summarise(app.Summary{ScanId: 7, Uncounted: true}); err != nil {
 			t.Fatal(err)
 		}
@@ -630,6 +630,7 @@ func TestACommandLineThatIsWrong(t *testing.T) {
 		{"scan", "start", "fake", "--fail-on", ""},
 		{"scan", "start", "fake", "--db", i.data},
 		{"scan", "start", "fake", "--db", ""},
+		{"scan", "start", "fake", "--config", ""},
 		{"scan", "start", "fake", "--concurrency", "0"},
 		{"scan", "start", "fake", "--unit-timeout", "-1s"},
 		{"scan", "start", "fake", "--output", "csv"},

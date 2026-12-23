@@ -27,7 +27,7 @@ type column[T any] struct {
 // printList prints a list on stdout, in the form that --output names.
 func printList[T any](p *program, items []T, columns []column[T]) error {
 	var err error
-	switch p.globals.output {
+	switch p.globals.output.value {
 	case asJSON:
 		err = printJSON(p.stdout, items, jsontext.WithIndent("  "))
 	case asJSONLines:
