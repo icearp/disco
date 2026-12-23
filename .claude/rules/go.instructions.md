@@ -111,10 +111,10 @@ paths:
 - `Resource.Properties` arrives as raw JSON. Measured the same day: `encoding/json`,
   decoding it into `any` and encoding it again, kept one of two equal member names,
   replaced invalid UTF-8 and rounded that integer, each with no error.
-- Not designed: where that call runs, how redaction and the removal of volatile paths
-  change `Properties` without decoding its numbers, and what happens to a duplicate
-  name or invalid text in a record's other fields. The design holds candidates that
-  the project owner has not confirmed. Ask before you write that code.
+- Not confirmed: where that call runs, and what happens to a duplicate name or invalid
+  text in a record's other fields. The design holds candidates that the project owner
+  has not confirmed. Ask before you change that code. Redaction and the removal of
+  volatile paths copy the bytes of every value they keep, numbers included.
 - Before a change adds a module to `go.mod`, read the module's licence yourself. Do the
   same for each indirect module the change adds. The allowed licences are MIT, 0BSD,
   BSD-2-Clause, BSD-3-Clause, ISC, Apache-2.0 and MPL-2.0. `make check` has a licence
