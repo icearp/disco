@@ -116,11 +116,13 @@ vuln:
 
 # Fails when a package that disco's code or tests import, directly or through another
 # package, has a licence outside the list, or none that the tool can name.
-# Three gaps. It reads the build for this machine, so it does not see an import in a
+# Four gaps. It reads the build for this machine, so it does not see an import in a
 # file that this build leaves out: another operating system or architecture, a build
 # tag, cgo switched the other way. It reads one file for a package, the nearest in which
 # it recognises a licence, so another licence file beside or above that one is not read.
 # And with --include_tests it skips every package whose import path ends in `.test`.
+# The fourth: it names a text by the licence that the text resembles, so a restriction
+# that somebody added to a licence passes.
 # --ignore leaves out every package whose path starts with the text given, and still
 # checks what those packages import. The text ends in a slash so that it matches the
 # packages below the root of disco's module path and no other module. The tool stops
