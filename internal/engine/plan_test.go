@@ -12,14 +12,15 @@ import (
 	"github.com/icearp/disco/plugin"
 )
 
-// entry returns a catalog entry of a level that runs after the named entries. Its API
+// entry returns a catalog entry of a level that runs after the named entries, which are
+// all its parents. Its API
 // namespace is the part of its name before the dot, its service is that after "The
 // service ", and its one resource type is its name after "T::".
 func entry(id string, level plugin.Level, runsAfter ...string) plugin.Collector {
 	namespace, _, _ := strings.Cut(id, ".")
 	return plugin.Collector{
 		CollectorId: id, ApiService: namespace, ServiceName: "The service " + namespace,
-		ResourceTypes: []string{"T::" + id}, Level: level, RunsAfter: runsAfter,
+		ResourceTypes: []string{"T::" + id}, Level: level, RunsAfter: runsAfter, Parents: runsAfter,
 	}
 }
 
@@ -100,16 +101,19 @@ func TestAUnitComesAfterTheUnitsItWaitsFor(t *testing.T) {
 func TestACatalogThatCannotBePlanned(t *testing.T) {
 	t.Parallel()
 
+	orphan := entry("a.b", plugin.PerRegion)
+	orphan.Parents = []string{"a.a"}
 	catalogs := map[string][]plugin.Collector{
-		"NoEntry":                    {},
-		"ACycle":                     {entry("a.a", plugin.PerRegion, "a.c"), entry("a.b", plugin.PerRegion, "a.a"), entry("a.c", plugin.PerRegion, "a.b")},
-		"AnEntryThatRunsAfterItself": {entry("a.a", plugin.PerRegion, "a.a")},
-		"NoCollectorId":              {entry("", plugin.PerRegion)},
-		"OneCollectorIdTwice":        {entry("a.a", plugin.PerRegion), entry("a.a", plugin.PerRegion)},
-		"AnUnknownLevel":             {entry("a.a", "PerPlanet")},
-		"NoLevel":                    {entry("a.a", "")},
-		"RunsAfterNoEntry":           {entry("a.a", plugin.PerRegion, "a.b")},
-		"RunsAfterAnotherLevel":      {entry("a.a", plugin.PerRegion, "a.b"), entry("a.b", plugin.PerSubAccount)},
+		"AParentThatIsNotInRunsAfter": {entry("a.a", plugin.PerRegion), orphan},
+		"NoEntry":                     {},
+		"ACycle":                      {entry("a.a", plugin.PerRegion, "a.c"), entry("a.b", plugin.PerRegion, "a.a"), entry("a.c", plugin.PerRegion, "a.b")},
+		"AnEntryThatRunsAfterItself":  {entry("a.a", plugin.PerRegion, "a.a")},
+		"NoCollectorId":               {entry("", plugin.PerRegion)},
+		"OneCollectorIdTwice":         {entry("a.a", plugin.PerRegion), entry("a.a", plugin.PerRegion)},
+		"AnUnknownLevel":              {entry("a.a", "PerPlanet")},
+		"NoLevel":                     {entry("a.a", "")},
+		"RunsAfterNoEntry":            {entry("a.a", plugin.PerRegion, "a.b")},
+		"RunsAfterAnotherLevel":       {entry("a.a", plugin.PerRegion, "a.b"), entry("a.b", plugin.PerSubAccount)},
 	}
 	for name, catalog := range catalogs {
 		t.Run(name, func(t *testing.T) {

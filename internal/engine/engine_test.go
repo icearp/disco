@@ -513,8 +513,8 @@ func TestARunnerWithoutARedactorRunsNoUnit(t *testing.T) {
 // TestWhatACollectorDeclaresReachesTheRules covers change rules 2, 4 and 8 and the
 // hash form, under "Scan and change semantics" in the design, as far as the engine
 // carries them: the content hash of a record, and the volatile paths, the ordered
-// lists, the fields, the schema hash and the sign of a replacement that its collector
-// declares. A first scan stores one resource, and a second sends it again.
+// lists, the fields, the reference paths, the schema hash and the sign of a replacement
+// that its collector declares. A first scan stores one resource, and a second sends it again.
 func TestWhatACollectorDeclaresReachesTheRules(t *testing.T) {
 	t.Parallel()
 
@@ -523,6 +523,8 @@ func TestWhatACollectorDeclaresReachesTheRules(t *testing.T) {
 		resource.UniqueId = uniqueId
 		return resource
 	}
+	referring := thing("a", `{"Target":"thing/b"}`)
+	referring.Relationships = []plugin.Relationship{{PropertyPath: "Target", RelationshipType: "References", TargetResourceId: "thing/b"}}
 	cases := []struct {
 		name string
 
@@ -559,6 +561,12 @@ func TestWhatACollectorDeclaresReachesTheRules(t *testing.T) {
 			declare: func(c *plugin.Collector) { c.SchemaHash, c.Fields = "one", []string{"Size", "Old"} },
 			later:   func(c *plugin.Collector) { c.SchemaHash, c.Fields = "two", []string{"Size", "New"} },
 			first:   thing("a", `{"Size":1,"Old":"x"}`), second: thing("a", `{"Size":1,"New":"y"}`), want: change.Rebaselined,
+		},
+		{
+			name:    "AReferencePathThatOnlyOneSchemaHas",
+			declare: func(c *plugin.Collector) { c.SchemaHash, c.Fields = "one", []string{"Target"} },
+			later:   func(c *plugin.Collector) { c.SchemaHash, c.References = "two", []string{"Target"} },
+			first:   thing("a", `{"Target":"thing/b"}`), second: referring, want: change.Rebaselined,
 		},
 		{
 			name:    "AnotherUniqueId",
@@ -1036,12 +1044,13 @@ func TestAFaultThatStopsTheScan(t *testing.T) {
 		}
 	})
 	paths := map[string]func(*plugin.Collector){
-		"AVolatilePathThatIsNoPath":   func(c *plugin.Collector) { c.Volatile = []string{"a..b"} },
-		"AFieldThatIsNoPath":          func(c *plugin.Collector) { c.Fields = []string{"a..b"} },
-		"AVolatilePathThatHasAnIndex": func(c *plugin.Collector) { c.Volatile = []string{"List[0]"} },
-		"AnOrderedPathThatHasAnIndex": func(c *plugin.Collector) { c.Ordered = []string{"List[0]"} },
-		"ASecretPathThatIsNoPath":     func(c *plugin.Collector) { c.SecretPaths = []string{"a..b"} },
-		"ASecretPathThatHasAnIndex":   func(c *plugin.Collector) { c.SecretPaths = []string{"List[0]"} },
+		"AVolatilePathThatIsNoPath":    func(c *plugin.Collector) { c.Volatile = []string{"a..b"} },
+		"AFieldThatIsNoPath":           func(c *plugin.Collector) { c.Fields = []string{"a..b"} },
+		"AVolatilePathThatHasAnIndex":  func(c *plugin.Collector) { c.Volatile = []string{"List[0]"} },
+		"AnOrderedPathThatHasAnIndex":  func(c *plugin.Collector) { c.Ordered = []string{"List[0]"} },
+		"ASecretPathThatIsNoPath":      func(c *plugin.Collector) { c.SecretPaths = []string{"a..b"} },
+		"ASecretPathThatHasAnIndex":    func(c *plugin.Collector) { c.SecretPaths = []string{"List[0]"} },
+		"AReferencePathThatHasAnIndex": func(c *plugin.Collector) { c.References = []string{"List[0]"} },
 	}
 	for name, declare := range paths {
 		t.Run(name, func(t *testing.T) {
