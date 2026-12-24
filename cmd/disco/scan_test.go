@@ -147,6 +147,26 @@ func wantMatch(t *testing.T, what, text, pattern string) {
 	}
 }
 
+// docs/architecture.md, "Secret redaction": until disco redacts, scan start warns that
+// secrets are stored as they are, once however many scans it runs and also with --quiet,
+// before the first of them, and names the file. The scan's row has no rules.
+func TestAScanWarnsThatNothingIsRedacted(t *testing.T) {
+	t.Parallel()
+
+	i := install(t)
+	database := filepath.Join(t.TempDir(), "mine.db")
+	run := i.want(0, "scan", "start", "fake", "--db", database, "--profile", "one", "--profile", "two", "--quiet")
+	if strings.Count(run.stderr, "does not redact secrets") != 1 || !strings.Contains(run.stderr, ": "+database+"\n") {
+		t.Errorf("the command does not warn once, with the file %s:\n%s", database, run.stderr)
+	}
+	run = i.want(0, "scan", "show", "1", "--db", database, "--output", "json")
+	if !strings.Contains(run.stdout, `"RulesSHA256":null`) {
+		t.Errorf("the scan has redaction rules:\n%s", run.stdout)
+	}
+	run = i.want(0, "scan", "start", "fake", "--regions", "2", "--profile", profileDenied, "--db", filepath.Join(t.TempDir(), "a\x1b[31mb.db"))
+	wantMatch(t, "stderr", run.stderr, `(?m)^warning: disco does not redact secrets .*/a\[31mb\.db\n(.|\n)*^Denied `)
+}
+
 // docs/architecture.md, "Operations", at What the use cases leave open: the summary at
 // the end of a scan is on stdout, and nothing else is.
 func TestTheSummaryOfAScan(t *testing.T) {
@@ -155,7 +175,7 @@ func TestTheSummaryOfAScan(t *testing.T) {
 	i := install(t)
 	run := i.want(0, "scan", "start", "fake", "--regions", "2")
 	wantMatch(t, "stdout", run.stdout, `^Scan 1 ended after \d+s\nUnits: 2 complete\nChanges: 6 discovered\n$`)
-	wantMatch(t, "stderr", run.stderr, `^warning: the plugin fake is not verified as first-party: \S+.*/disco-fake\n$`)
+	wantMatch(t, "stderr", run.stderr, `^warning: the plugin fake is not verified as first-party: \S+.*/disco-fake\nwarning: disco does not redact .*\n$`)
 	run = i.want(0, "scan", "start", "fake", "--regions", "2")
 	wantMatch(t, "stdout", run.stdout, `^Scan 2 ended after \d+s\nUnits: 2 complete\nChanges: none\n$`)
 

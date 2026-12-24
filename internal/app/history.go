@@ -39,7 +39,7 @@ type ScanRow struct {
 	PrincipalId         string
 	PluginVersion       *string
 	PluginSHA256        string
-	RulesSHA256         string
+	RulesSHA256         *string
 	Options             jsontext.Value
 	State               store.ScanState
 	ScanStart           time.Time
@@ -83,7 +83,7 @@ func (d *Database) Scans(ctx context.Context) ([]ScanRow, error) {
 func scanRow(scan store.Scan) ScanRow {
 	row := ScanRow{
 		ScanId: scan.ScanId, ServiceProviderName: scan.ServiceProviderName, PrincipalId: scan.PrincipalId,
-		PluginVersion: orNil(scan.PluginVersion), PluginSHA256: scan.PluginSHA256, RulesSHA256: scan.RulesSHA256,
+		PluginVersion: orNil(scan.PluginVersion), PluginSHA256: scan.PluginSHA256, RulesSHA256: orNil(scan.RulesSHA256),
 		Options: jsontext.Value(scan.Options), State: scan.State, ScanStart: scan.Started, Heartbeat: scan.Heartbeat,
 	}
 	if !scan.Ended.IsZero() {

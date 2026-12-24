@@ -119,7 +119,7 @@ func (p *program) start(command *cobra.Command, ask *asked, args []string) error
 		return command.Help() //nolint:wrapcheck // the error of stdout
 	case help:
 		// The help comes also where the plugin does not run, and without its flags.
-		err := p.withPlugin(command.Context(), key, func(_ *app.Plugin, _ *app.Rules, options []plugin.Option) error {
+		err := p.withPlugin(command.Context(), key, func(_ *app.Plugin, _ app.Redactor, options []plugin.Option) error {
 			return ask.addOptions(flags, key, options)
 		})
 		return errors.Join(command.Help(), err)
@@ -127,7 +127,7 @@ func (p *program) start(command *cobra.Command, ask *asked, args []string) error
 		// A flag that is misspelt can have taken the key as its value.
 		return errors.Join(errors.New("scan start needs the key of a plugin before the plugin's own flags, as in disco scan start aws"), flags.Parse(args))
 	}
-	return p.withPlugin(command.Context(), key, func(running *app.Plugin, rules *app.Rules, options []plugin.Option) (err error) {
+	return p.withPlugin(command.Context(), key, func(running *app.Plugin, redactor app.Redactor, options []plugin.Option) (err error) {
 		requests, failOn, err := ask.parse(flags, key, args, options)
 		if err != nil {
 			return err
@@ -137,21 +137,20 @@ func (p *program) start(command *cobra.Command, ask *asked, args []string) error
 			return err
 		}
 		defer func() { err = errors.Join(err, database.Close()) }()
-		p.scans(command.Context(), database.Scanner(running, rules), ask.scans(requests, key, flags), failOn, ask.wait)
+		p.say("warning: disco does not redact secrets yet, so passwords, keys and tokens are stored and logged as the plugin sends them. "+
+			"Keep this file private, because it is not encrypted: %s", app.Printable(database.Path()))
+		p.scans(command.Context(), database.Scanner(running, redactor), ask.scans(requests, key, flags), failOn, ask.wait)
 		return nil
 	})
 }
 
 // withPlugin starts the plugin with the key, calls use with it, and closes it.
-func (p *program) withPlugin(ctx context.Context, key string, use func(*app.Plugin, *app.Rules, []plugin.Option) error) (err error) {
+func (p *program) withPlugin(ctx context.Context, key string, use func(*app.Plugin, app.Redactor, []plugin.Option) error) (err error) {
 	if err = p.globals.checkOutput(asTable, asJSON); err != nil {
 		return err
 	}
-	rules, err := app.LoadRules()
-	if err != nil {
-		return err //nolint:wrapcheck // it says what failed
-	}
-	running, err := p.startPlugin(ctx, key, rules)
+	redactor := app.NewRedactor()
+	running, err := p.startPlugin(ctx, key, redactor)
 	if err != nil {
 		return err
 	}
@@ -162,7 +161,7 @@ func (p *program) withPlugin(ctx context.Context, key string, use func(*app.Plug
 	if err != nil {
 		return err //nolint:wrapcheck // it says what is wrong with the plugin
 	}
-	return use(running, rules, options)
+	return use(running, redactor, options)
 }
 
 // parse reads the whole command line, with the plugin's own flags, and returns the scans

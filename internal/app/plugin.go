@@ -76,7 +76,7 @@ type Plugins struct {
 	// nil.
 	Warn func(key, executable string)
 
-	// Redact replaces the secrets in what a plugin says: a line that it writes to
+	// Redact is the redactor that what a plugin says passes: a line that it writes to
 	// stderr, and what an error shows of its description.
 	Redact func(name, text string) string
 

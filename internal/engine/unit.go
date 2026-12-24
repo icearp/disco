@@ -31,11 +31,11 @@ var ErrNotStoredYet = errors.New("the core does not store quotas or resources ma
 // used with no transport.
 var ErrBrokenStream = errors.New("the provider's stream broke the contract")
 
-// ErrNoRedactor is the error of a Runner with no Redactor. Its records would be stored
-// with their secrets.
+// ErrNoRedactor is the error of a Runner with no Redactor. A caller that wants nothing
+// replaced says so with [redact.None].
 var ErrNoRedactor = errors.New("the runner has no redactor")
 
-// Redactor replaces the secrets in a record by markers, as [redact.Scanner] does. The
+// Redactor replaces the secrets in a record, or none of them, as [redact.None] does. The
 // units of a scan use it from several goroutines at once.
 type Redactor interface {
 	// Properties takes a record's properties in stored form, and returns them so.

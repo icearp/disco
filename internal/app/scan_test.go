@@ -142,7 +142,7 @@ type played struct {
 	store *sqlite.Store
 
 	// redactor is the one that each Scanner gets.
-	redactor *redact.Scanner
+	redactor app.Redactor
 
 	mu  sync.Mutex
 	now time.Time
@@ -161,11 +161,7 @@ func play(t *testing.T) *played {
 			t.Errorf("Close gave the error %v", failed)
 		}
 	})
-	redactor, err := redact.NewScanner()
-	if err != nil {
-		t.Fatalf("NewScanner gave the error %v", err)
-	}
-	return &played{t: t, store: database, redactor: redactor, now: time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)}
+	return &played{t: t, store: database, redactor: redact.None{}, now: time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)}
 }
 
 // tick returns a time one second after the last one it returned.
@@ -225,6 +221,15 @@ func (p *played) outcomes(scanId int64) []string {
 	return lines
 }
 
+// ruled is a redactor with rules, whose SHA-256 it is.
+type ruled struct {
+	redact.None
+
+	sha256 string
+}
+
+func (r ruled) RulesSHA256() string { return r.sha256 }
+
 // TestAScan covers "Identity is stored with the scan" in the plugin contract and the
 // scan row of "What the use cases leave open" under "Operations" in the design: a scan
 // records the provider, the principal, the plugin's version and SHA-256 and, as JSON,
@@ -233,6 +238,7 @@ func TestAScan(t *testing.T) {
 	t.Parallel()
 
 	p := play(t)
+	p.redactor = ruled{sha256: "b2"}
 	request := app.Request{
 		Options: map[string]string{"profile": "test"}, Only: engine.Only{Regions: []string{fakeprovider.RegionId}},
 		Concurrency: 3, UnitTimeout: 90 * time.Second,
@@ -244,7 +250,7 @@ func TestAScan(t *testing.T) {
 
 	scan := p.row(report.ScanId)
 	if scan.ServiceProviderName != "Fake" || scan.PrincipalId != "fake:principal/tester" || scan.PluginVersion != version || scan.PluginSHA256 != sha256 ||
-		scan.RulesSHA256 != p.redactor.RulesSHA256() || len(scan.RulesSHA256) != 64 ||
+		scan.RulesSHA256 != "b2" ||
 		scan.State != store.ScanEnded || scan.Ended.IsZero() {
 		t.Errorf("the scan's row is %+v", scan)
 	}

@@ -105,7 +105,7 @@ type NewScan struct {
 	PluginSHA256 string
 
 	// RulesSHA256 is the SHA-256, in hexadecimal, over the redaction rules of the scan, as
-	// its caller gave it.
+	// its caller gave it. It is empty for a scan that redacted nothing.
 	RulesSHA256 string
 
 	// Options is what the caller keeps of the scan's request: what the scan was asked

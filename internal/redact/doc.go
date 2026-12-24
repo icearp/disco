@@ -1,6 +1,8 @@
-// Package redact finds the secrets in what a provider returned, so that the core can
-// replace them before anything is hashed or written.
+// Package redact holds the place for the redaction of secrets, which is not built. The
+// core passes each record through a redactor before anything of it is hashed or written,
+// and each line of a plugin through it before it is logged. None is the redactor that it
+// uses until then, and None replaces nothing.
 //
-// The scanner is Betterleaks, linked as a library and run with the rules it ships.
-// docs/architecture.md, under "Change detection rules", says why, and what was measured.
+// docs/architecture.md, under "Secret redaction", has the design of the redactor that is
+// to take its place.
 package redact

@@ -12,17 +12,9 @@ import (
 	"github.com/icearp/disco/internal/store/sqlite"
 )
 
-// Rules are the redaction rules in use.
-type Rules = redact.Scanner
-
-// LoadRules returns the redaction rules.
-func LoadRules() (*Rules, error) {
-	rules, err := redact.NewScanner()
-	if err != nil {
-		return nil, fmt.Errorf("load the redaction rules: %w", err)
-	}
-	return rules, nil
-}
+// NewRedactor returns the redactor of the disco command. It replaces nothing, because
+// redaction is not built: a redactor that does is to be made here.
+func NewRedactor() Redactor { return redact.None{} }
 
 // Database is an open database file.
 type Database struct {
@@ -64,6 +56,9 @@ func openDatabase(ctx context.Context, path string, open func(context.Context, s
 // files.
 const temporaryFolder = "SQLITE_TMPDIR"
 
+// Path returns the absolute path of the database file.
+func (d *Database) Path() string { return d.path }
+
 // Close closes the database.
 func (d *Database) Close() error {
 	if err := d.store.Close(); err != nil {
@@ -75,8 +70,8 @@ func (d *Database) Close() error {
 // Scanner returns a scanner of a running plugin into the database. A plugin that cannot
 // be verified has no manifest, which is what would state its version, so the scanner has
 // none.
-func (d *Database) Scanner(running *Plugin, rules *Rules) Scanner {
-	return Scanner{Provider: running.Provider, PluginSHA256: running.SHA256, Redactor: rules, Store: d.store, Now: time.Now}
+func (d *Database) Scanner(running *Plugin, redactor Redactor) Scanner {
+	return Scanner{Provider: running.Provider, PluginSHA256: running.SHA256, Redactor: redactor, Store: d.store, Now: time.Now}
 }
 
 // Plain returns the text of an error for a person, with nothing of the database's own
