@@ -90,10 +90,8 @@ paths:
 - Accept the narrowest interface that the function uses. Define an interface where it is
   used, and only when there is more than one implementation, a test needs one, or the
   design names it, as it does for `Store`.
-- No package-level mutable state. Pass dependencies in. Two exceptions, and no other:
-  the one registry the design names, for transports, and the lock `tokenizerLoading`
-  in `internal/redact`, which guards a package-level variable inside a library that
-  disco links.
+- No package-level mutable state. Pass dependencies in. One exception, and no other: the
+  one registry the design names, for transports.
 - No option, flag or parameter that nothing uses.
 
 ## Dependencies
@@ -113,8 +111,9 @@ paths:
   replaced invalid UTF-8 and rounded that integer, each with no error.
 - Not confirmed: where that call runs, and what happens to a duplicate name or invalid
   text in a record's other fields. The design holds candidates that the project owner
-  has not confirmed. Ask before you change that code. Redaction and the removal of
-  volatile paths copy the bytes of every value they keep, numbers included.
+  has not confirmed. Ask before you change that code. The removal of volatile
+  paths copies the bytes of every value it keeps, numbers included, and a redactor has to
+  as well.
 - Before a change adds a module to `go.mod`, read the module's licence yourself. Do the
   same for each indirect module the change adds. The allowed licences are MIT, 0BSD,
   BSD-2-Clause, BSD-3-Clause, ISC, Apache-2.0 and MPL-2.0. `make check` has a licence

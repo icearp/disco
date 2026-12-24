@@ -17,12 +17,16 @@ import (
 // executable: a scan's row records which build of the plugin ran the scan.
 var ErrNoPluginSHA256 = errors.New("the scanner has no SHA-256 of the plugin's executable")
 
-// Redactor is the engine's redactor, and tells its rules from any other for the scan
-// row, as [redact.Scanner] does.
+// Redactor is the engine's redactor, which also redacts a text of a plugin and tells its
+// rules from any other for the scan row.
 type Redactor interface {
 	engine.Redactor
 
-	// RulesSHA256 is a SHA-256 in hexadecimal.
+	// Text redacts a text, which stands under the name where that is not empty.
+	Text(name, text string) string
+
+	// RulesSHA256 is a SHA-256 in hexadecimal, or empty for a redactor that has no
+	// rules and replaces nothing.
 	RulesSHA256() string
 }
 

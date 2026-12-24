@@ -7,7 +7,7 @@ CREATE TABLE Scan (
   PrincipalId         TEXT NOT NULL,      -- the identity the scan runs under
   PluginVersion       TEXT NOT NULL,
   PluginSHA256        TEXT NOT NULL,      -- of the plugin's executable, as its caller gave it
-  RulesSHA256         TEXT NOT NULL,      -- of the redaction rules in use
+  RulesSHA256         TEXT NOT NULL,      -- of the redaction rules in use; empty when nothing was redacted
   Options             TEXT NOT NULL,      -- the scan's plan, as its caller wrote it
   State               TEXT NOT NULL,      -- Running, Ended or Interrupted
   ScanStart           TEXT NOT NULL,
@@ -114,9 +114,9 @@ CREATE TABLE ResourceVersion (
   ResourceName       TEXT,
   AvailabilityZone   TEXT,
   Tags               TEXT,               -- JSON object; null when there is none
-  Properties         TEXT NOT NULL,      -- canonical JSON, secret values redacted
+  Properties         TEXT NOT NULL,      -- canonical JSON, as the scan's redactor left it
   Unread             TEXT,               -- JSON list of the calls that could not read it; null when none
-  ContentHash        BLOB NOT NULL,      -- over the redacted document and its edges
+  ContentHash        BLOB NOT NULL,      -- over the document as stored, and its edges
   CollectorSchemaKey INTEGER NOT NULL REFERENCES CollectorSchema,
   ValidFromScanId    INTEGER NOT NULL REFERENCES Scan,
   ValidToScanId      INTEGER REFERENCES Scan,      -- null = current

@@ -14,6 +14,7 @@ import (
 
 	"github.com/icearp/disco/internal/change"
 	"github.com/icearp/disco/internal/engine"
+	"github.com/icearp/disco/internal/redact"
 	"github.com/icearp/disco/internal/store"
 	"github.com/icearp/disco/plugin"
 )
@@ -233,7 +234,7 @@ func (s *staged) run(ctx context.Context, concurrency int) ([]engine.Result, err
 
 	var settled []engine.Result
 	runner := engine.Runner{
-		Redactor: asItIs{}, From: s.course, Into: s.into, Now: s.now, Concurrency: concurrency,
+		Redactor: redact.None{}, From: s.course, Into: s.into, Now: s.now, Concurrency: concurrency,
 		Settled: func(result engine.Result) { settled = append(settled, result) },
 	}
 	results, err := runner.Run(ctx, s.units)
@@ -974,7 +975,7 @@ func TestTheClocksOfAScanStandWhileAUnitIsStaged(t *testing.T) {
 					"a.busy": {one.busy}, "a.second": {one.second}, "a.first": {{silence: time.Second}}, "a.quiet": {{records: 1, silence: one.silence}},
 				}
 				runner := engine.Runner{
-					Redactor: asItIs{}, From: s.course, Into: slow{s.store, one.staging}, Now: s.now, Concurrency: 3, UnitTimeout: timeout,
+					Redactor: redact.None{}, From: s.course, Into: slow{s.store, one.staging}, Now: s.now, Concurrency: 3, UnitTimeout: timeout,
 				}
 
 				began := time.Now()
@@ -1059,7 +1060,7 @@ func TestAUnitIsSettledWhenItWillNotRunAgain(t *testing.T) {
 			s := stage(t, nil, entry("a.one", plugin.PerRegion), entry("a.two", plugin.PerRegion), entry("a.three", plugin.PerRegion))
 			s.course.parts = one.parts
 			var begunBefore []string
-			runner := engine.Runner{Redactor: asItIs{}, From: s.course, Into: s.into, Now: s.now, Settled: func(result engine.Result) {
+			runner := engine.Runner{Redactor: redact.None{}, From: s.course, Into: s.into, Now: s.now, Settled: func(result engine.Result) {
 				begunBefore = append(begunBefore, fmt.Sprintf("%s after %d", result.Unit.Collector.CollectorId, len(s.course.order())))
 			}}
 			if _, err := runner.Run(t.Context(), s.units); err != nil {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,7 +19,6 @@ import (
 	"time"
 
 	"github.com/icearp/disco/internal/app"
-	"github.com/icearp/disco/internal/redact"
 	"github.com/icearp/disco/plugin"
 )
 
@@ -348,19 +348,23 @@ func TestALineThatAPluginDidNotFinish(t *testing.T) {
 	}
 }
 
-// The rules find a secret by the words around it and by its own form, and a colour can
+// The rules of a scanner find a secret by the words around it and by its own form, and a colour can
 // break either: before it, in it or after it, with a word joined to it. The keys are made
 // up.
 func TestAColouredSecretStaysOutOfTheLog(t *testing.T) {
 	t.Parallel()
 
-	scanner, err := redact.NewScanner()
-	if err != nil {
-		t.Fatalf("NewScanner gave the error %v", err)
+	forms := regexp.MustCompile(`ghp_[A-Za-z0-9]{36}|\bnpm_[A-Za-z0-9]{36}\b`)
+	besideSecret := regexp.MustCompile(`\bAKIA[A-Z0-9]{16}\b`)
+	rules := func(_, text string) string {
+		if strings.Contains(text, " secret=") {
+			text = besideSecret.ReplaceAllString(text, "[gone]")
+		}
+		return forms.ReplaceAllString(text, "[gone]")
 	}
 	hidden := func(line, secret string) {
 		t.Helper()
-		if shown := app.Readable(line, scanner.Redact); strings.Contains(shown, secret) || !strings.Contains(shown, "[redacted:") {
+		if shown := app.Readable(line, rules); strings.Contains(shown, secret) || !strings.Contains(shown, "[gone]") {
 			t.Errorf("%q is logged as %q", line, shown)
 		}
 	}

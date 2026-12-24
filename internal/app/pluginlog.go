@@ -11,9 +11,9 @@ import (
 // maxLogLine is how long a line of a plugin's stderr may be to reach the log.
 const maxLogLine = 64 << 10
 
-// pluginLog writes what a plugin writes to stderr to the log, a line at a time, with the
-// secrets in each line replaced. Each line is scanned alone, so a secret that runs over
-// several lines, or that a rule knows only by a line near it, is not found.
+// pluginLog writes what a plugin writes to stderr to the log, a line at a time, each
+// once it has passed the redactor. A redactor sees each line alone, so it cannot find a
+// secret that runs over several lines, or that a rule knows only by a line near it.
 //
 // One goroutine writes to it. end is called once, after that has ended.
 type pluginLog struct {

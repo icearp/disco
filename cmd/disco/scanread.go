@@ -28,7 +28,7 @@ func scanColumns() []column[app.ScanRow] {
 		{"Heartbeat", func(s app.ScanRow) string { return timeText(s.Heartbeat) }, false},
 		{"PluginVersion", func(s app.ScanRow) string { return orEmpty(s.PluginVersion) }, false},
 		{"PluginSHA256", func(s app.ScanRow) string { return s.PluginSHA256 }, false},
-		{"RulesSHA256", func(s app.ScanRow) string { return s.RulesSHA256 }, false},
+		{"RulesSHA256", func(s app.ScanRow) string { return orEmpty(s.RulesSHA256) }, false},
 		{"Options", func(s app.ScanRow) string { return string(s.Options) }, false},
 	}
 }

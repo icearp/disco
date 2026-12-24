@@ -1,9 +1,8 @@
 package engine_test
 
 import (
+	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -134,15 +133,27 @@ func (s scripted) Collect(ctx context.Context, unit plugin.Unit) iter.Seq2[plugi
 	}
 }
 
-// asItIs is a redactor that finds no secret. The tests of redaction in the engine use
-// the real one.
-type asItIs struct{}
+// hiding is a redactor that replaces one text wherever it stands, and keeps the paths
+// that it was given.
+type hiding struct {
+	redact.None
 
-func (asItIs) Properties(stored jsontext.Value, _ redact.Paths) (jsontext.Value, error) {
-	return stored, nil
+	secret string
+	paths  *redact.Paths
 }
 
-func (asItIs) Tags(tags map[string]string) map[string]string { return tags }
+func (h hiding) Properties(stored jsontext.Value, paths redact.Paths) (jsontext.Value, error) {
+	*h.paths = paths
+	return bytes.ReplaceAll(stored, []byte(h.secret), []byte("[gone]")), nil
+}
+
+func (h hiding) Tags(tags map[string]string) map[string]string {
+	hidden := map[string]string{}
+	for key, value := range tags {
+		hidden[key] = strings.ReplaceAll(value, h.secret, "[gone]")
+	}
+	return hidden
+}
 
 // played is one store and the scans a test plays into it.
 type played struct {
@@ -213,7 +224,7 @@ func (p *played) unit() engine.Unit {
 
 // run runs the tests' unit against a script.
 func (p *played) run(ctx context.Context, script scripted) (engine.Ended, error) {
-	return engine.Runner{Redactor: asItIs{}, From: script, Into: p.store, Now: p.now}.RunUnit(ctx, p.unit())
+	return engine.Runner{Redactor: redact.None{}, From: script, Into: p.store, Now: p.now}.RunUnit(ctx, p.unit())
 }
 
 // complete runs the tests' unit in a new scan with these resources and the complete
@@ -283,7 +294,7 @@ func TestACompleteUnitIsStored(t *testing.T) {
 		SubAccountId: fakeprovider.SubAccountId, RegionId: fakeprovider.RegionId,
 	}
 
-	ended, err := engine.Runner{Redactor: asItIs{}, From: session, Into: p.store, Now: p.now}.RunUnit(t.Context(), unit)
+	ended, err := engine.Runner{Redactor: redact.None{}, From: session, Into: p.store, Now: p.now}.RunUnit(t.Context(), unit)
 	if want := (engine.Ended{Outcome: store.Complete, Records: fakeprovider.ThingCount, Stored: true}); err != nil || ended != want {
 		t.Fatalf("RunUnit gave %+v and the error %v, want %+v", ended, err, want)
 	}
@@ -343,7 +354,7 @@ func TestTheStoreIsGivenTheUnit(t *testing.T) {
 	p := play(t)
 	p.scan()
 	var began store.Unit
-	if _, err := (engine.Runner{Redactor: asItIs{}, From: scripted{claim: true}, Into: watching{p.store, &began}, Now: p.now}).RunUnit(t.Context(), p.unit()); err != nil {
+	if _, err := (engine.Runner{Redactor: redact.None{}, From: scripted{claim: true}, Into: watching{p.store, &began}, Now: p.now}).RunUnit(t.Context(), p.unit()); err != nil {
 		t.Fatalf("RunUnit gave the error %v", err)
 	}
 	if began.ServiceName != "Things" || began.CollectorId != "t.thing" {
@@ -362,7 +373,7 @@ func TestTheProviderIsAskedForTheUnit(t *testing.T) {
 	unit := p.unit()
 	unit.PartitionId, unit.RegionId = "partition-1", "region-1"
 	var asked plugin.Unit
-	if _, err := (engine.Runner{Redactor: asItIs{}, From: scripted{claim: true, asked: &asked}, Into: p.store, Now: p.now}).RunUnit(t.Context(), unit); err != nil {
+	if _, err := (engine.Runner{Redactor: redact.None{}, From: scripted{claim: true, asked: &asked}, Into: p.store, Now: p.now}).RunUnit(t.Context(), unit); err != nil {
 		t.Fatalf("RunUnit gave the error %v", err)
 	}
 	want := plugin.Unit{CollectorId: "t.thing", PartitionId: "partition-1", SubAccountId: account, RegionId: "region-1"}
@@ -441,24 +452,21 @@ func TestAResourceIsStoredWhole(t *testing.T) {
 }
 
 // TestARecordIsRedactedBeforeItIsHashedAndStored covers change rule 6 under "Scan and
-// change semantics" in the design: the core redacts a record's properties and tags
-// "before anything is written", and "the content hash then covers the redacted" document.
+// change semantics" in the design: each record passes the redactor "before
+// anything of it is hashed or written", its properties and its tags.
 func TestARecordIsRedactedBeforeItIsHashedAndStored(t *testing.T) {
 	t.Parallel()
 
-	scanner, err := redact.NewScanner()
-	if err != nil {
-		t.Fatalf("NewScanner gave the error %v", err)
-	}
 	p := play(t)
-	p.collector.SecretPaths = []string{"Pin", "Steps", "Parts"}
-	p.collector.Volatile = []string{"Parts.Seen"}
-	p.collector.Ordered = []string{"Steps"}
+	p.collector.SecretPaths, p.collector.Volatile, p.collector.Ordered = []string{"Pin"}, []string{"Seen"}, []string{"Steps"}
 	const password = "Summer-2026-rain!"
-	sent := thing("a", `{"Env":{"DB_PASSWORD":"`+password+`"},"Parts":{"Seen":1,"X":[1,2]},"Pin":1234,"Size":1,"Steps":[1,2]}`)
+	sent := thing("a", `{"Env":{"DB_PASSWORD":"`+password+`"},"Size":1}`)
 	sent.Tags = map[string]string{"db_password": password, "team": "a"}
 	p.scan()
-	runner := engine.Runner{Redactor: scanner, From: scripted{records: []plugin.Record{sent}, claim: true}, Into: p.store, Now: p.now}
+	var paths redact.Paths
+	runner := engine.Runner{
+		Redactor: hiding{secret: password, paths: &paths}, From: scripted{records: []plugin.Record{sent}, claim: true}, Into: p.store, Now: p.now,
+	}
 	ended, err := runner.RunUnit(t.Context(), p.unit())
 	if err != nil || ended.Outcome != store.Complete {
 		t.Fatalf("the unit ended as %+v with the error %v", ended, err)
@@ -468,25 +476,14 @@ func TestARecordIsRedactedBeforeItIsHashedAndStored(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("Current found the resource: %t, with the error %v", found, err)
 	}
-	mark := scanner.Redact("DB_PASSWORD", password)
-	// The checksums are the first byte of SHA-256 over the design's prefix and the text
-	// behind it: 1234, and for the object and the list their hash form with each number
-	// replaced by its own marker, without the volatile member. The marker of 2 sorts
-	// before that of 1, so X is told from the ordered Steps, which keeps its order.
-	declared := func(hashed string) string {
-		sum := sha256.Sum256([]byte("disco redaction checksum 1\n" + hashed))
-		return "[redacted:declared:" + hex.EncodeToString(sum[:1]) + "]"
-	}
-	want := `{"Env":{"DB_PASSWORD":"` + mark + `"},"Parts":"` + declared(`{"X":["`+declared("2")+`","`+declared("1")+`"]}`) + `","Pin":"` + declared("1234") +
-		`","Size":1,"Steps":"` + declared(`["`+declared("1")+`","`+declared("2")+`"]`) + `"}`
-	if string(got.Properties) != want {
+	if want := `{"Env":{"DB_PASSWORD":"[gone]"},"Size":1}`; string(got.Properties) != want {
 		t.Errorf("the store holds the properties\n%s\nwant\n%s", got.Properties, want)
 	}
-	if wantTags := map[string]string{"db_password": mark, "team": "a"}; !maps.Equal(got.Tags, wantTags) {
-		t.Errorf("the store holds the tags %v, want %v", got.Tags, wantTags)
+	if want := map[string]string{"db_password": "[gone]", "team": "a"}; !maps.Equal(got.Tags, want) {
+		t.Errorf("the store holds the tags %v, want %v", got.Tags, want)
 	}
-	if strings.Contains(mark, password) {
-		t.Errorf("the redactor gave %q for the password: the test rests on a rule that finds it", mark)
+	if given := fmt.Sprint(paths.Secret, paths.Volatile, paths.Ordered); given != "[Pin] [Seen] [Steps]" {
+		t.Errorf("the redactor was given the secret, volatile and ordered paths %s", given)
 	}
 	hash, err := change.Schema{}.ContentHash(got.Version)
 	if err != nil {
@@ -498,7 +495,7 @@ func TestARecordIsRedactedBeforeItIsHashedAndStored(t *testing.T) {
 }
 
 // TestARunnerWithoutARedactorRunsNoUnit covers change rule 6 under "Scan and change
-// semantics" in the design: nothing is written that was not redacted.
+// semantics" in the design: a caller cannot leave the redactor out by mistake.
 func TestARunnerWithoutARedactorRunsNoUnit(t *testing.T) {
 	t.Parallel()
 
@@ -818,7 +815,7 @@ func TestAUnitWhoseWriteCouldNotStart(t *testing.T) {
 			p := play(t)
 			p.scan()
 			script := scripted{records: []plugin.Record{thing("a", `{}`)}, end: row.end, claim: true}
-			ended, err := engine.Runner{Redactor: asItIs{}, From: script, Into: busy{p.store}, Now: p.now}.RunUnit(t.Context(), p.unit())
+			ended, err := engine.Runner{Redactor: redact.None{}, From: script, Into: busy{p.store}, Now: p.now}.RunUnit(t.Context(), p.unit())
 			if err != nil {
 				t.Fatalf("RunUnit gave the error %v", err)
 			}
@@ -961,7 +958,7 @@ func TestAFaultThatStopsTheScan(t *testing.T) {
 		p.scan()
 		var discarded bool
 		script := scripted{records: []plugin.Record{thing("bad", `{}`)}, claim: true}
-		_, err := engine.Runner{Redactor: asItIs{}, From: script, Into: faulty{p.store, &discarded}, Now: p.now}.RunUnit(t.Context(), p.unit())
+		_, err := engine.Runner{Redactor: redact.None{}, From: script, Into: faulty{p.store, &discarded}, Now: p.now}.RunUnit(t.Context(), p.unit())
 		if !errors.Is(err, errDisk) {
 			t.Errorf("RunUnit gave the error %v, want the store's", err)
 		}
@@ -978,7 +975,7 @@ func TestAFaultThatStopsTheScan(t *testing.T) {
 		defer cancel()
 		var discarded bool
 		script := scripted{records: []plugin.Record{thing("a", `{}`), thing("bad", `{}`)}, claim: true, after: func(int) { cancel() }}
-		_, err := engine.Runner{Redactor: asItIs{}, From: script, Into: faulty{p.store, &discarded}, Now: p.now}.RunUnit(ctx, p.unit())
+		_, err := engine.Runner{Redactor: redact.None{}, From: script, Into: faulty{p.store, &discarded}, Now: p.now}.RunUnit(ctx, p.unit())
 		if !errors.Is(err, errDisk) || errors.Is(err, context.Canceled) {
 			t.Errorf("RunUnit gave the error %v, want the store's fault alone: the cancellation did not cause it, and the staging is discarded after it", err)
 		}
@@ -1120,7 +1117,7 @@ func TestAUnitThatOutlivesItsTimeOut(t *testing.T) {
 				}
 				began := time.Now()
 
-				runner := engine.Runner{Redactor: asItIs{}, From: scripted{records: one.records, stalls: true}, Into: into, Now: p.now, UnitTimeout: timeout}
+				runner := engine.Runner{Redactor: redact.None{}, From: scripted{records: one.records, stalls: true}, Into: into, Now: p.now, UnitTimeout: timeout}
 				ended, err := runner.RunUnit(t.Context(), p.unit())
 				if err != nil {
 					t.Fatalf("RunUnit gave the error %v", err)
@@ -1179,7 +1176,7 @@ func TestTheTimeOutCountsOnlyTheProvidersSilence(t *testing.T) {
 				p := play(t)
 				p.scan()
 				runner := engine.Runner{
-					Redactor: asItIs{}, From: scripted{records: two, claim: true, silence: one.silence},
+					Redactor: redact.None{}, From: scripted{records: two, claim: true, silence: one.silence},
 					Into: slow{p.store, one.staging}, Now: p.now, UnitTimeout: one.timeout,
 				}
 				ended, err := runner.RunUnit(t.Context(), p.unit())
@@ -1237,7 +1234,7 @@ func TestARecordThatComesAfterTheTimeOut(t *testing.T) {
 		p := play(t)
 		p.scan()
 		runner := engine.Runner{
-			Redactor: asItIs{}, From: scripted{records: []plugin.Record{thing("late", `{}`)}, claim: true, silence: 2 * time.Minute, deaf: true},
+			Redactor: redact.None{}, From: scripted{records: []plugin.Record{thing("late", `{}`)}, claim: true, silence: 2 * time.Minute, deaf: true},
 			Into: causing{p.store, context.Cause}, Now: p.now, UnitTimeout: time.Minute,
 		}
 		ended, err := runner.RunUnit(t.Context(), p.unit())
@@ -1281,7 +1278,7 @@ func TestACancellationWithACauseOfItsOwn(t *testing.T) {
 			defer cancel(nil)
 			script := scripted{records: []plugin.Record{thing("a", `{}`), thing("late", `{}`)}, claim: true, after: func(int) { cancel(errBoom) }}
 
-			ended, err := engine.Runner{Redactor: asItIs{}, From: script, Into: causing{p.store, way.with}, Now: p.now}.RunUnit(ctx, p.unit())
+			ended, err := engine.Runner{Redactor: redact.None{}, From: script, Into: causing{p.store, way.with}, Now: p.now}.RunUnit(ctx, p.unit())
 			if err != nil {
 				t.Fatalf("RunUnit gave the error %v", err)
 			}

@@ -4,9 +4,10 @@
 records what changed between scans. It only reads: it never writes to a cloud.
 
 This repository is the core. It will build the `disco` executable: the command line, the
-terminal interface (TUI), the scan engine, secret redaction and the store. It also holds
-`plugin/`, a Go module of its own that every provider plugin imports. Each service
-provider (AWS, Azure, Google Cloud) is a separate executable built in its own repository.
+terminal interface (TUI), the scan engine and the store. It also holds `plugin/`, a Go
+module of its own that every provider plugin imports. Each service provider (AWS, Azure,
+Google Cloud) is a separate executable built in its own repository. Secret redaction is
+not built, and release 0.1 waits for it.
 
 ## The design decides
 
@@ -68,15 +69,16 @@ Each rule comes from the doc. The section named in brackets has the reason.
   to the contract is two steps: tag the module, then raise the version each plugin
   requires. No `go.work` file is committed. [System shape]
 - **No `text/template` or `html/template` in any binary**, and nothing else that makes
-  the linker keep unused methods. The design accepts one exception: Betterleaks, the
-  secret scanner, is linked into the core even if it costs size or pruning there.
-  [Binary size]
+  the linker keep unused methods. [Binary size]
 - **SQL is written by hand.** No ORM. Everything one scan unit produces is written in
   one transaction. [Data model, Operations]
 - **Names follow FOCUS** where FOCUS defines a term: `SubAccountId`, never `AccountId`.
   A test rejects the synonyms; do not weaken it to get a name through. [FOCUS mapping]
-- **Redact before anything is hashed, stored or logged.** Plugin output on stderr goes
-  through the redactor too. [Scan and change semantics, Operations]
+- **Every record passes the redactor before anything of it is hashed, stored or logged.**
+  Plugin output on stderr does too. The redactor of today replaces nothing, so secrets are
+  stored as they are. Keep the call, and put no value of a record in a log line, an error
+  message or a line of progress. The commands that show resources do print them.
+  [Secret redaction, Operations]
 - **Never store a credential.** Not in the database, the config file or a log. The core
   stores the resolved identity only. [Decisions, Operations]
 - **Text from an account is untrusted.** Names, tags and property values are written by

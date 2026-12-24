@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/icearp/disco/internal/engine"
+	"github.com/icearp/disco/internal/redact"
 	"github.com/icearp/disco/internal/store"
 	"github.com/icearp/disco/plugin"
 )
@@ -73,7 +74,7 @@ func TestAScanHoldsTheLocksOfItsSubAccounts(t *testing.T) {
 		during = append(during, s.asks(account, noon), s.asks(other, noon))
 	}}}}
 	var wanted []string
-	runner := engine.Runner{Redactor: asItIs{}, From: s.course, Into: asked{s.store, &wanted}, Now: func() time.Time { return noon }}
+	runner := engine.Runner{Redactor: redact.None{}, From: s.course, Into: asked{s.store, &wanted}, Now: func() time.Time { return noon }}
 
 	if _, err := runner.Run(t.Context(), units); err != nil {
 		t.Fatalf("Run gave the error %v", err)
@@ -239,7 +240,7 @@ func TestTheHeartbeatOfAScan(t *testing.T) {
 					}}},
 					"a.two": {{atStart: func() { holder = s.asks(account, time.Now()) }}},
 				}
-				runner := engine.Runner{Redactor: asItIs{}, From: s.course, Into: beats{s.store, one.fails, new(int)}, Now: time.Now}
+				runner := engine.Runner{Redactor: redact.None{}, From: s.course, Into: beats{s.store, one.fails, new(int)}, Now: time.Now}
 
 				began := time.Now()
 				_, err := runner.Run(t.Context(), s.units)
@@ -282,7 +283,7 @@ func TestAHeartbeatThatTheEndOfAScanCutsShort(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := stage(t, nil, entry("a.one", plugin.PerRegion))
 		s.course.parts = map[string][]part{"a.one": {{records: 1, silence: 90 * time.Second}}}
-		runner := engine.Runner{Redactor: asItIs{}, From: s.course, Into: waiting{s.store}, Now: time.Now}
+		runner := engine.Runner{Redactor: redact.None{}, From: s.course, Into: waiting{s.store}, Now: time.Now}
 
 		results, err := runner.Run(t.Context(), s.units)
 		if err != nil {
@@ -319,7 +320,7 @@ func TestAHeartbeatThatFailsAndAnInterrupt(t *testing.T) {
 			s.course.gate = make(chan struct{})
 			s.course.parts = map[string][]part{"a.one": {{then: interrupt}}}
 			fails := func(int) error { return errDisk }
-			runner := engine.Runner{Redactor: asItIs{}, From: s.course, Into: beats{s.store, fails, new(int)}, Now: time.Now}
+			runner := engine.Runner{Redactor: redact.None{}, From: s.course, Into: beats{s.store, fails, new(int)}, Now: time.Now}
 
 			_, err := runner.Run(ctx, s.units)
 
@@ -340,7 +341,7 @@ func TestAHeartbeatThatFailsAndAnInterrupt(t *testing.T) {
 			// interrupts, and fails after that.
 			s.course.parts = map[string][]part{"a.one": {{silence: 5 * time.Minute}}}
 			time.AfterFunc(90*time.Second, interrupt)
-			runner := engine.Runner{Redactor: asItIs{}, From: s.course, Into: failing{s.store}, Now: time.Now}
+			runner := engine.Runner{Redactor: redact.None{}, From: s.course, Into: failing{s.store}, Now: time.Now}
 
 			_, err := runner.Run(ctx, s.units)
 
@@ -369,7 +370,7 @@ func TestTheHeartbeatOfAScanThatWasCutShort(t *testing.T) {
 			<-time.After(7 * time.Minute)
 			holder = s.asks(account, time.Now())
 		}}}}
-		runner := engine.Runner{Redactor: asItIs{}, From: s.course, Into: s.store, Now: time.Now}
+		runner := engine.Runner{Redactor: redact.None{}, From: s.course, Into: s.store, Now: time.Now}
 
 		if _, err := runner.Run(ctx, s.units); !errors.Is(err, context.Canceled) {
 			t.Errorf("Run gave the error %v, want context.Canceled", err)
@@ -401,7 +402,7 @@ func TestAScanGivesItsLocksUp(t *testing.T) {
 		defer interrupt()
 		s := stage(t, nil, entry("a.one", plugin.PerRegion))
 		s.course.parts = map[string][]part{"a.one": {{atStart: interrupt}}}
-		runner := engine.Runner{Redactor: asItIs{}, From: s.course, Into: s.store, Now: fixed}
+		runner := engine.Runner{Redactor: redact.None{}, From: s.course, Into: s.store, Now: fixed}
 
 		if _, err := runner.Run(ctx, s.units); !errors.Is(err, context.Canceled) {
 			t.Errorf("Run gave the error %v, want context.Canceled", err)
@@ -416,7 +417,7 @@ func TestAScanGivesItsLocksUp(t *testing.T) {
 
 		s := stage(t, nil, entry("a.one", plugin.PerRegion))
 		s.course.parts = map[string][]part{"a.one": {{breaks: true}}}
-		runner := engine.Runner{Redactor: asItIs{}, From: s.course, Into: s.store, Now: fixed}
+		runner := engine.Runner{Redactor: redact.None{}, From: s.course, Into: s.store, Now: fixed}
 
 		if _, err := runner.Run(t.Context(), s.units); !errors.Is(err, engine.ErrBrokenStream) {
 			t.Errorf("Run gave the error %v, want engine.ErrBrokenStream", err)
@@ -430,7 +431,7 @@ func TestAScanGivesItsLocksUp(t *testing.T) {
 		t.Parallel()
 
 		s := stage(t, nil, entry("a.one", plugin.PerRegion))
-		runner := engine.Runner{Redactor: asItIs{}, From: s.course, Into: stuck{s.store}, Now: fixed}
+		runner := engine.Runner{Redactor: redact.None{}, From: s.course, Into: stuck{s.store}, Now: fixed}
 
 		results, err := runner.Run(t.Context(), s.units)
 

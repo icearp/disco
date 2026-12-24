@@ -69,10 +69,9 @@ const (
 // kills itself.
 const dyingLine = "the test plugin kills itself"
 
-// readyLine is what the core writes to stdout once it has loaded the rules of its
-// redactor, and before it opens the database file. The crash test counts the time to a
-// kill from there: loading the rules takes about as long as the scan, and a kill in
-// that time would test nothing.
+// readyLine is what the core writes to stdout once it has started, and before it opens
+// the database file. The crash test counts the time to a kill from there: a kill while
+// the process starts would test nothing.
 const readyLine = "ready"
 
 // concurrency is how many units the core runs at once.
@@ -112,10 +111,6 @@ func runCore(ctx context.Context, args []string) (err error) {
 	if err != nil {
 		return err
 	}
-	redactor, err := redact.NewScanner()
-	if err != nil {
-		return err
-	}
 	if _, err = fmt.Fprintln(os.Stdout, readyLine); err != nil {
 		return err
 	}
@@ -131,7 +126,7 @@ func runCore(ctx context.Context, args []string) (err error) {
 	defer func() { err = errors.Join(err, running.Close(ctx)) }()
 
 	scanner := app.Scanner{
-		Provider: running.Provider(), PluginVersion: "test", PluginSHA256: sum, Redactor: redactor, Store: inventory,
+		Provider: running.Provider(), PluginVersion: "test", PluginSHA256: sum, Redactor: redact.None{}, Store: inventory,
 		Now: func() time.Time { return time.Now().Add(ahead) },
 	}
 	switch verb, rest := args[1], args[2:]; verb {

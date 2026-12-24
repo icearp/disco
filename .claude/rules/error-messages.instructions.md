@@ -38,7 +38,8 @@ Examples of the shape, from rules the design sets:
 - Never show a stack trace, SQL, or a provider's raw error text as the message. Put the
   cause in the log, where `--log-level` reaches it.
 - Never print a secret or a credential, in a message or in a log. Text that came from a
-  plugin passes through the redactor first.
+  plugin passes through the redactor first, which replaces nothing until redaction is
+  built: do not take text that has passed it for safe.
 - Text from an account is untrusted. Strip control characters before printing it.
 - Say only what the code knows. "Not found" and "could not read" are different facts: do
   not print one for the other. Do not guess at a cause.

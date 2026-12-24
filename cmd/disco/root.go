@@ -200,7 +200,7 @@ func group(name, short string, commands ...*cobra.Command) *cobra.Command {
 }
 
 // startPlugin starts the plugin with the key. The caller closes it.
-func (p *program) startPlugin(ctx context.Context, key string, rules *app.Rules) (*app.Plugin, error) {
+func (p *program) startPlugin(ctx context.Context, key string, redactor app.Redactor) (*app.Plugin, error) {
 	log, err := p.newLog()
 	if err != nil {
 		return nil, err
@@ -211,7 +211,7 @@ func (p *program) startPlugin(ctx context.Context, key string, rules *app.Rules)
 		return nil, err //nolint:wrapcheck // it says what to do
 	}
 	return app.Plugins{ //nolint:wrapcheck // it names the plugin
-		Folder: filepath.Join(data, "plugins"), AllowUnverified: p.globals.allowUnverified, Redact: rules.Redact, Log: log,
+		Folder: filepath.Join(data, "plugins"), AllowUnverified: p.globals.allowUnverified, Redact: redactor.Text, Log: log,
 		Warn: func(key, executable string) {
 			p.say("warning: the plugin %s is not verified as first-party: %s", key, executable)
 		},
