@@ -156,14 +156,15 @@ type stream struct {
 // cancelled has its outcome row. A unit whose waits for records add up to the runner's
 // UnitTimeout is cancelled, and its cause is [ErrUnitTimedOut] or wraps it.
 func (r Runner) RunUnit(ctx context.Context, unit Unit) (Ended, error) {
-	return r.runUnit(ctx, unit, false)
+	return r.runUnit(ctx, unit, nil)
 }
 
-// runUnit runs one unit as RunUnit does. A unit that is capped cannot be complete: a
-// unit it runs after was not, so a complete claim of its own is not taken, and nothing
-// of it is read as deleted. It ends as a unit with no claim does, with the cause
-// ErrParentNotComplete.
-func (r Runner) runUnit(ctx context.Context, unit Unit, capped bool) (Ended, error) {
+// runUnit runs one unit as RunUnit does. Where incomplete is a unit, it is one that the
+// unit ran after and that was not complete, so the unit cannot be complete either: a
+// complete claim of its own is not taken, and nothing of it is read as deleted. It ends
+// as a unit with no claim does, with the cause ErrEarlierNotComplete. Its outcome row
+// names incomplete, and so does that of a unit that made no claim.
+func (r Runner) runUnit(ctx context.Context, unit Unit, incomplete *Unit) (Ended, error) {
 	staging, stored, err := r.begin(ctx, unit)
 	if err != nil {
 		return Ended{}, err
@@ -173,11 +174,16 @@ func (r Runner) runUnit(ctx context.Context, unit Unit, capped bool) (Ended, err
 		return Ended{}, errors.Join(err, staging.Discard(context.WithoutCancel(ctx)))
 	}
 	ended := classify(got)
-	if capped && ended.Outcome == store.Complete {
-		ended = Ended{Outcome: store.Failed, Cause: ErrParentNotComplete, Again: true}
+	text := reason(ended.Cause)
+	if incomplete != nil && (ended.Outcome == store.Complete || errors.Is(ended.Cause, ErrNoClaim)) {
+		cause := fmt.Errorf("%w: the unit of %s", ErrEarlierNotComplete, incomplete.Collector.CollectorId)
+		if ended.Outcome != store.Complete {
+			cause = fmt.Errorf("%w, and %w", ErrNoClaim, cause)
+		}
+		ended, text = Ended{Outcome: store.Failed, Cause: cause, Again: true}, cause.Error()
 	}
 	ended.Records = got.arrived
-	return r.end(ctx, staging, unit, ended, reason(ended.Cause))
+	return r.end(ctx, staging, unit, ended, text)
 }
 
 // begin begins a unit in the store.
@@ -382,7 +388,7 @@ func whenBusy(read Ended, busy error) Ended {
 // that could not be stored quotes parts of the record, so it is left out.
 func reason(cause error) string {
 	own := []error{
-		ErrUnitTimedOut, ErrNoClaim, ErrParentNotComplete, plugin.ErrRecordCount, canon.ErrNotStorable, store.ErrNoResourceId, ErrOtherSubAccount, ErrNotStoredYet,
+		ErrUnitTimedOut, ErrNoClaim, plugin.ErrRecordCount, canon.ErrNotStorable, store.ErrNoResourceId, ErrOtherSubAccount, ErrNotStoredYet,
 	}
 	for _, sentinel := range own {
 		if errors.Is(cause, sentinel) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -12,14 +13,14 @@ import (
 )
 
 // ErrNoParent is the cause of a unit that the engine did not start, whose outcome is
-// [store.NotRun]: none of the units it runs after gave a record, and at least one of
+// [store.NotRun]: none of the units of its parents gave a record, and at least one of
 // them was not complete.
-var ErrNoParent = errors.New("no unit that the unit runs after gave it a parent")
+var ErrNoParent = errors.New("no unit of a parent collector gave the unit a parent")
 
-// ErrParentNotComplete is the cause of a unit that made the complete claim while a
+// ErrEarlierNotComplete is the cause of a unit that made the complete claim while a
 // unit it runs after was not complete. The claim is not taken: the unit is
 // [store.Failed], as a unit with no claim is, and nothing of it is read as deleted.
-var ErrParentNotComplete = errors.New("a unit that the unit runs after was not complete")
+var ErrEarlierNotComplete = errors.New("a unit that the unit runs after was not complete")
 
 // ErrBadPlan is the error of units that cannot be run as one scan: they are of more
 // than one scan, two of them are one collector in one scope, one of them runs after a
@@ -55,8 +56,9 @@ type Result struct {
 //
 // A unit starts when the units it waits for have ended, and at most Concurrency units
 // run at once. A unit is not started, and ends [store.NotRun], when none of the units
-// it waits for gave a record and one of them was not complete. A unit that runs while
-// one of them was not complete cannot be complete: see [ErrParentNotComplete]. When
+// of its collector's Parents gave a record and one of them was not complete. A unit
+// that runs while one of the units it waited for, parent or not, was not complete
+// cannot be complete: see [ErrEarlierNotComplete]. When
 // every unit has ended, each unit that the design's table of unit outcomes has tried
 // again runs once more, in the same order, and so does a unit that was not run and now
 // has a parent.
@@ -222,19 +224,39 @@ func (s *scan) again() []int {
 	return units
 }
 
-// parents says what the units that a unit waits for mean for it: whether one of them
-// gave a record, and which is the first that was not complete, if one was not.
-func (s *scan) parents(index int) (gave bool, incomplete *Unit) {
+// waited says what the ends of the units that a unit waited for mean for it.
+type waited struct {
+	// incomplete is the first of them that was not complete, so that the unit cannot be
+	// either, and nil where all were.
+	incomplete *Unit
+
+	// noParent is the first of the unit's parents that was not complete, where none of
+	// its parents gave a record, and nil otherwise. The unit is not run then.
+	noParent *Unit
+}
+
+// waitedFor looks at the units that a unit waits for, parents and others.
+func (s *scan) waitedFor(index int) waited {
+	var found waited
+	gave := false
 	for _, before := range s.waits[index] {
-		parent := &s.results[before]
-		if parent.Ended.Records > 0 {
-			gave = true
+		first := &s.results[before]
+		incomplete := first.Ended.Outcome != store.Complete
+		if incomplete && found.incomplete == nil {
+			found.incomplete = &first.Unit
 		}
-		if parent.Ended.Outcome != store.Complete && incomplete == nil {
-			incomplete = &parent.Unit
+		if !slices.Contains(s.results[index].Unit.Collector.Parents, first.Unit.Collector.CollectorId) {
+			continue
+		}
+		gave = gave || first.Ended.Records > 0
+		if incomplete && found.noParent == nil {
+			found.noParent = &first.Unit
 		}
 	}
-	return gave, incomplete
+	if gave {
+		found.noParent = nil
+	}
+	return found
 }
 
 // ending is the end of a unit that a pass started.
@@ -313,15 +335,14 @@ func (p *pass) start(flight context.Context) {
 		index := p.ready[0]
 		p.ready = p.ready[1:]
 		unit := p.scan.results[index].Unit
-		gave, incomplete := p.scan.parents(index)
-		if incomplete != nil && !gave {
-			p.leaveOut(flight, index, *incomplete)
+		first := p.scan.waitedFor(index)
+		if first.noParent != nil {
+			p.leaveOut(flight, index, *first.noParent)
 			continue
 		}
 		p.flying++
-		capped := incomplete != nil
 		p.units.Go(func() {
-			ended, err := p.scan.runner.runUnit(flight, unit, capped)
+			ended, err := p.scan.runner.runUnit(flight, unit, first.incomplete)
 			p.endings <- ending{index, ended, err}
 		})
 	}

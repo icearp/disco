@@ -420,6 +420,63 @@ func TestAUnitWithNoParentIsNotRun(t *testing.T) {
 	}
 }
 
+// TestAUnitThatOnlyReadsWhatOthersNameIsRun covers "What `RunsAfter` holds" in part 6 of
+// "Provider plugin code structure" in the design: the rule for a unit that is not run
+// asks the parents only, and a unit is complete only if every unit it runs after was,
+// parent or not.
+func TestAUnitThatOnlyReadsWhatOthersNameIsRun(t *testing.T) {
+	t.Parallel()
+
+	denied := []part{{end: plugin.ErrAccessDenied}}
+	cases := []struct {
+		name    string
+		parents []string
+		parts   map[string][]part
+		want    []string
+
+		// named is the collector that the outcome row names as the reason.
+		named string
+	}{
+		{"NoneIsAParentAndNoneGaveARecord", nil, map[string][]part{"a.names": denied, "a.parent": {{}}}, []string{
+			"a.parent r-1 Complete 1", "a.names r-1 Denied 1", "a.reads r-1 Failed 2",
+		}, "a.names"},
+		{"TheOneThatNamesFailedBesideAParent", []string{"a.parent"}, map[string][]part{"a.names": denied}, []string{
+			"a.parent r-1 Complete 1", "a.names r-1 Denied 1", "a.reads r-1 Failed 2",
+		}, "a.names"},
+		{"TheOneThatNamesFailedAndTheParentIsEmpty", []string{"a.parent"}, map[string][]part{"a.names": denied, "a.parent": {{}}}, []string{
+			"a.parent r-1 Complete 1", "a.names r-1 Denied 1", "a.reads r-1 Failed 2",
+		}, "a.names"},
+		{"TheOneThatNamesFailedAndNoClaimWasMade", []string{"a.parent"}, map[string][]part{"a.names": denied, "a.reads": {{noClaim: true}}}, []string{
+			"a.parent r-1 Complete 1", "a.names r-1 Denied 1", "a.reads r-1 Failed 2",
+		}, "a.names"},
+		{"BothFailed", []string{"a.parent"}, map[string][]part{"a.names": denied, "a.parent": denied}, []string{
+			"a.parent r-1 Denied 1", "a.names r-1 Denied 1", "a.reads r-1 NotRun 1",
+		}, "a.parent"},
+		{"TheParentFailed", []string{"a.parent"}, map[string][]part{"a.parent": denied}, []string{
+			"a.parent r-1 Denied 1", "a.names r-1 Complete 1", "a.reads r-1 NotRun 1",
+		}, "a.parent"},
+	}
+	for _, one := range cases {
+		t.Run(one.name, func(t *testing.T) {
+			t.Parallel()
+
+			reads := entry("a.reads", plugin.PerRegion, "a.names", "a.parent")
+			reads.Parents = one.parents
+			s := stage(t, nil, entry("a.parent", plugin.PerRegion), entry("a.names", plugin.PerRegion), reads)
+			s.course.parts = one.parts
+
+			results, err := s.run(t.Context(), 2)
+			if err != nil {
+				t.Fatalf("Run gave the error %v", err)
+			}
+			same(t, "the results", ends(results), one.want)
+			if text := s.rowError("a.reads"); !strings.Contains(text, one.named) {
+				t.Errorf("the outcome row has the error %q, want it to name the unit of %s", text, one.named)
+			}
+		})
+	}
+}
+
 // TestAUnitWaitsForTheUnitsOfItsOwnScope covers "Which unit waits for which" in part 6
 // of "Provider plugin code structure" in the design: a unit waits for the units of its
 // RunsAfter collectors in the same scope, so a parent that failed in one Region leaves
@@ -540,11 +597,11 @@ func TestAChildIsCompleteOnlyIfEachParentWas(t *testing.T) {
 			if got := ends(results); got[2] != "a.child r-1 Failed 2" || got[3] != "a.grandchild r-1 Failed 2" {
 				t.Errorf("the results are %q, want the child and its child Failed, each after two attempts", got)
 			}
-			if child := results[2].Ended; !errors.Is(child.Cause, engine.ErrParentNotComplete) {
-				t.Errorf("the child ended as %+v, want the cause engine.ErrParentNotComplete", child)
+			if child := results[2].Ended; !errors.Is(child.Cause, engine.ErrEarlierNotComplete) {
+				t.Errorf("the child ended as %+v, want the cause engine.ErrEarlierNotComplete", child)
 			}
-			if text := s.rowError("a.child"); text != engine.ErrParentNotComplete.Error() {
-				t.Errorf("the child's outcome row has the error %q, want the text of engine.ErrParentNotComplete", text)
+			if text := s.rowError("a.child"); !strings.Contains(text, "a.one") || strings.Contains(text, "a.two") {
+				t.Errorf("the child's outcome row has the error %q, want it to name the unit of a.one", text)
 			}
 			changes, err := s.store.Changes(t.Context(), s.scanId)
 			if err != nil {

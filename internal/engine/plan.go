@@ -12,8 +12,9 @@ import (
 
 // ErrBadCatalog is the error of a plugin's catalog that the engine cannot plan a scan
 // from: a catalog with no entry, or an entry with no CollectorId, with the CollectorId
-// of another, with a Level that the contract does not have, or with a RunsAfter that
-// names no entry, names an entry of another Level, or closes a cycle.
+// of another, with a Level that the contract does not have, with a RunsAfter that names
+// no entry, names an entry of another Level, or closes a cycle, or with a parent that is
+// not in its RunsAfter.
 var ErrBadCatalog = errors.New("the plugin's catalog cannot be planned")
 
 // ErrNotInScope is the error of a narrowing with a value that selects nothing: a Sub
@@ -266,7 +267,8 @@ func checked(catalog []plugin.Collector) error {
 
 // checkedRunsAfter returns ErrBadCatalog for an entry that runs after no entry, or
 // after an entry of another Level: the design has no rule yet for which unit of the
-// one waits for which unit of the other.
+// one waits for which unit of the other. It returns it too for a parent that the entry
+// does not run after: the child's unit could start before the parent's.
 func checkedRunsAfter(collector plugin.Collector, byId map[string]plugin.Collector) error {
 	for _, first := range collector.RunsAfter {
 		before, known := byId[first]
@@ -275,6 +277,11 @@ func checkedRunsAfter(collector plugin.Collector, byId map[string]plugin.Collect
 		}
 		if before.Level != collector.Level {
 			return fmt.Errorf("%w: %s is %s and runs after %s, which is %s", ErrBadCatalog, collector.CollectorId, collector.Level, first, before.Level)
+		}
+	}
+	for _, parent := range collector.Parents {
+		if !slices.Contains(collector.RunsAfter, parent) {
+			return fmt.Errorf("%w: %s has the parent %s, which is not in its RunsAfter", ErrBadCatalog, collector.CollectorId, parent)
 		}
 	}
 	return nil

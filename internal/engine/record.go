@@ -23,8 +23,7 @@ var ErrOtherSubAccount = errors.New("the record's Sub Account is not its unit's"
 
 // schemaOf returns what a collector declares about its documents, with its paths
 // parsed and checked: it fails with canon.ErrBadPath for text that is no path, and for
-// a volatile, a secret or an ordered path that names one element of a list. The
-// contract has no member for a collector's reference paths, so the schema has none.
+// a volatile, a secret, an ordered or a reference path that names one element of a list.
 func schemaOf(collector plugin.Collector) (change.Schema, error) {
 	schema := change.Schema{Hash: collector.SchemaHash}
 	lists := []struct {
@@ -36,6 +35,7 @@ func schemaOf(collector plugin.Collector) (change.Schema, error) {
 		{"Volatile", collector.Volatile, &schema.Volatile},
 		{"SecretPaths", collector.SecretPaths, &schema.Secret},
 		{"Ordered", collector.Ordered, &schema.Ordered},
+		{"References", collector.References, &schema.References},
 	}
 	for _, list := range lists {
 		for _, text := range list.texts {
@@ -47,9 +47,11 @@ func schemaOf(collector plugin.Collector) (change.Schema, error) {
 		}
 	}
 	// Neither the hash form nor a redactor takes a path that names one element, whatever
-	// the document, and the hash form's check serves for both. An empty document shows
+	// the document. A reference path that names one never equals the path that an edge is
+	// compared under, which names every element. The hash form's check serves for all
+	// three. An empty document shows
 	// it before a record is read, so that the fault is the catalog's and no record's.
-	if _, err := canon.HashForm(jsontext.Value("{}"), slices.Concat(schema.Volatile, schema.Secret), schema.Ordered); err != nil {
+	if _, err := canon.HashForm(jsontext.Value("{}"), slices.Concat(schema.Volatile, schema.Secret, schema.References), schema.Ordered); err != nil {
 		return change.Schema{}, fmt.Errorf("the collector %s: %w", collector.CollectorId, err)
 	}
 	return schema, nil
