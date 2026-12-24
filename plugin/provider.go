@@ -38,6 +38,11 @@ type Descriptor struct {
 	// Transports names the wire transports this build speaks. "jsonl" is always among
 	// them.
 	Transports []string `json:"Transports,omitempty"`
+
+	// Policies is the read-only policy that a scan of the whole catalog needs. Each
+	// element is a finished document in the provider's own form, within the provider's
+	// limit on its size. A scan needs all of them.
+	Policies []string `json:"Policies,omitempty"`
 }
 
 // Option is one provider flag of a scan.
@@ -79,12 +84,18 @@ type Collector struct {
 	Permissions []string `json:"Permissions,omitempty"`
 
 	// RunsAfter holds the CollectorIds whose units must finish before this collector's.
-	// The core orders the units.
+	// The core orders the units. A unit is complete only when each unit it runs after
+	// was.
 	RunsAfter []string `json:"RunsAfter,omitempty"`
 
-	// Fields, Volatile, SecretPaths and Ordered are lists of paths in the grammar of
-	// the design's section "Canonical form, paths and diffs". Each path starts inside
-	// Properties.
+	// Parents holds the entries of RunsAfter that this collector lists its resources
+	// under. The others only name what it reads by ID. A unit whose parents gave it
+	// nothing to list under is not run when one of them was not complete.
+	Parents []string `json:"Parents,omitempty"`
+
+	// Fields, Volatile, SecretPaths, Ordered and References are lists of paths in the
+	// grammar of the design's section "Canonical form, paths and diffs". Each path
+	// starts inside Properties.
 
 	// Fields holds every path this collector can emit.
 	Fields []string `json:"Fields,omitempty"`
@@ -99,7 +110,11 @@ type Collector struct {
 	// for the hash.
 	Ordered []string `json:"Ordered,omitempty"`
 
-	// SchemaHash is a fingerprint of the four lists of paths and the reference rules.
+	// References holds the paths whose value names another resource. A resource's edges
+	// come from them, and from every value that is a full ResourceId.
+	References []string `json:"References,omitempty"`
+
+	// SchemaHash is a fingerprint of the five lists of paths.
 	SchemaHash string `json:"SchemaHash,omitempty"`
 }
 

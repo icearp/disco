@@ -362,6 +362,7 @@ type Descriptor struct {
 	FocusImport         bool        // the provider publishes a FOCUS export this plugin can read
 	Transports          []string    // wire transports this build speaks; "jsonl" is always among them
 	Theme               Theme       // colors, shapes, group styles and an optional icon set
+	Policies            []string    // the read-only policy a scan needs, as finished documents in the provider's own form
 }
 
 // Option is one provider flag on scan start.
@@ -380,14 +381,16 @@ type Collector struct {
 	Level         Level    // the scope it runs once in
 	Permissions   []string // read-only actions it calls
 	RunsAfter     []string // CollectorIds whose units must finish before this one's; the core orders the units
+	Parents       []string // the entries of RunsAfter that this collector lists its resources under
 
-	// Four lists of paths, in the grammar under Canonical form, each starting inside Properties.
+	// Five lists of paths, in the grammar under Canonical form, each starting inside Properties.
 	Fields      []string // every path this collector can emit
 	Volatile    []string // paths left out of the content hash
 	SecretPaths []string // paths that always hold a secret
 	Ordered     []string // lists whose order is content; the core sorts every other list for the hash
+	References  []string // paths whose value names another resource
 
-	SchemaHash string // fingerprint of the four lists and the reference rules
+	SchemaHash string // fingerprint of the five lists
 }
 
 type Level string
@@ -1069,6 +1072,8 @@ A binding says where an input's value comes from. The spike's plans use eleven k
 | --- | --- |
 | `CollectorId` | `aws`, the API service and the type's own name in lower case, as in `aws.ec2.flowlog` |
 | `Permissions` | The IAM actions of the plan's calls |
+| `RunsAfter` and `Parents` | The collectors of the plan's parent types, in both. The collectors whose records can name what the plan reads by ID, in `RunsAfter` alone. Part 6 has the rule |
+| `References` | The plan's reference paths |
 | `Level` | The plan's scope |
 | `Replacement` | Whether the plan has a unique ID, a creation time or neither |
 | `Volatile` and `SecretPaths` | The plan's paths |
@@ -1264,6 +1269,7 @@ The rules of this part:
 - **What `RunsAfter` holds.** `RunsAfter` is the field of a catalog entry that lists the collectors whose units must finish first.
   - For a child plan: the collectors of its parent types. The generator derives them from the plans.
   - For a plan that reads by ID what other records name: the collectors of the types whose records can name it. That is every type whose listed item, or the answer of one of its reads, can hold a text member with the ID field's own name. It needs no hint.
+  - `Parents` holds those of them that are parents, so an entry that only names what the plan reads by ID is in `RunsAfter` alone.
   - Not chosen: running a read by ID after every other unit in its scope, because `RunsAfter` cannot say that.
   - Accepted risk: an ID that sits where the model does not describe it, as inside a free-form document, is not followed.
   - Measured from the API models on December 12, 2026 with `measure_can_name.py` in the handoff folder under poc/generator-spike/: of the 167 plans with a scope, 3 can hold a snapshot's ID, those of the volume, the EC2 fleet and the Spot fleet, and none can hold an FPGA image's ID.
@@ -1819,7 +1825,7 @@ In the stored form, rules 2, 5 and 6, and the doubles in rule 4, follow RFC 8785
 - **Not chosen.** Sorting every list with no exception, because it would miss a reorder of CORS rules. Order marks taken from CloudFormation's `insertionOrder` ([AWS](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html)): among the lists it marks across its 1,830 schemas, 93% of top-level ones and 72% of nested ones are order-free. Also not chosen: sorting only the top level, for the reason the Go check above gives, and a hidden change type for reorders, for which no reason is recorded.
 - **Versioned.** These rules carry a version number in the database's metadata. A core that changes one bumps the number, and `db migrate` rewrites stored documents and hashes without logging a change, as `db redact` does for a new ruleset.
 
-**Paths.** One grammar serves every path in the tool: a collector's `Fields`, `Volatile`, `SecretPaths` and `Ordered`, an edge's `PropertyPath`, a diff entry and `--show`. It is a subset of JMESPath ([JMESPath](https://jmespath.org/specification.html)), the syntax `aws --query` and `az --query` already use ([AWS](https://docs.aws.amazon.com/cli/latest/userguide/cli-usage-filter.html), [Microsoft](https://learn.microsoft.com/cli/azure/query-az-cli2)). Every disco path is therefore a valid JMESPath expression. disco parses only this subset and links no JMESPath library.
+**Paths.** One grammar serves every path in the tool: a collector's `Fields`, `Volatile`, `SecretPaths`, `Ordered` and `References`, an edge's `PropertyPath`, a diff entry and `--show`. It is a subset of JMESPath ([JMESPath](https://jmespath.org/specification.html)), the syntax `aws --query` and `az --query` already use ([AWS](https://docs.aws.amazon.com/cli/latest/userguide/cli-usage-filter.html), [Microsoft](https://learn.microsoft.com/cli/azure/query-az-cli2)). Every disco path is therefore a valid JMESPath expression. disco parses only this subset and links no JMESPath library.
 
 | Step | Written | Example |
 | --- | --- | --- |
@@ -1945,7 +1951,7 @@ Built so far: `disco scan start`, `scan list`, `scan show` and `scan units`, wit
 - **`--fail-on` names unit outcomes.** It also accepts the outcome `NotRun` as a name, as part 6 of Provider plugin code structure says.
 - **A scan that was cut short is not continued.** There is no `scan resume`. Unit outcomes are stored as they finish, so what a stopped scan finished is kept, and a new scan follows it: the whole scan again, or one narrowed with `--sub-account`, `--region` or `--service` to what is still wanted. The message of a scan that was cut short says that the finished units are kept, and prints the `scan start` line of that scan, with the flags of `scan start` that it was given, ready to run again. Why no resume: it complicates the tool. Inferred, where: a resume is a new session of the plugin, which lists a child under the parents that it has listed itself, so complete parents would run again; a later scan may have written a Sub Account that the first then may not write; and two processes could continue one scan. Each needs rules. The outcome rows of units are kept, so a resume can be added later. Not measured: what a resume would save, which is the calls of the units that had finished, less those of the parents that it runs again.
 - **`--region` keeps the global resources.** `--region` narrows the collectors that run in each Region. A collector that runs once in a Sub Account still runs, so a scan of one Region also reads the Sub Account's global resources. A regional resource refers to global ones, as a function does to its role, and `--service` narrows a scan to the services named. Candidate (not confirmed): a Sub Account of the scan that has none of the Regions named keeps its global resources too.
-- **Permissions are inspectable.** `service-provider policy` prints the read-only permission set computed from the collectors. `doctor` probes it before a long scan.
+- **Permissions are inspectable.** `service-provider policy` prints the read-only policy that a scan needs, as the finished documents of the plugin's `Descriptor.Policies`. The plugin writes them, because each provider has its own form and its own limit on size, and the core knows neither. They cover the whole catalog, not a chosen service. Candidate (not confirmed): they also cover what a session calls to sign in and to find Sub Accounts and Regions. Measured on December 24, 2026: the 260 actions of the generator spike's plans make one IAM policy of 8,339 characters without white space, and a customer managed policy holds at most 6,144 ([AWS](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html), read on December 23, 2026). `doctor` probes the permissions before a long scan. Not designed: how, because the core cannot read the documents.
 - **cobra 1.9 or later** carries the command tree, shell completions and generated reference docs. It completes in bash, zsh, fish and PowerShell with values found at run time, such as provider keys and scan IDs, and its own module writes Markdown and man reference pages. Measured on December 16, 2026, in a stripped binary that also links SQLite and Bubble Tea, cobra v1.10.2 with pflag v1.1.0 adds 462,848 bytes (`docs/research/cli-library.md`). Its reference-page generator, `cobra/doc`, adds 356,352 bytes more when linked. Inferred, not tested: the pages can be made by a separate program, so the core need not link it. The others weighed were the standard `flag` package, google/subcommands, ff, fang, and the parsers on [awesome-go's list](https://awesome-go.com/standard-cli/) with at least 1,000 GitHub stars and a commit in the year before that date.
   - The standard `flag` package (53,248 bytes), pflag, go-arg and go-flags are smaller, but complete in no shell or in bash alone, so completions would be written by hand.
   - urfave/cli v3 also completes in four shells, and reads environment variables itself. It adds 1,232,896 bytes, keeps the linker's pruning only in a build with the tag `urfave_cli_no_template`, and writes reference docs only through a second module.

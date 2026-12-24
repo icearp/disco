@@ -276,14 +276,17 @@ func checkDescriptorAndOpen(t *testing.T, connect Connect) {
 			Replacement:   map[string]string{"Fake::Compute::Instance": "UniqueId"},
 			Level:         plugin.PerRegion,
 			Permissions:   []string{"compute:ListInstances"},
-			RunsAfter:     []string{"fake.compute.network"},
+			RunsAfter:     []string{"fake.compute.network", "fake.compute.disk"},
+			Parents:       []string{"fake.compute.network"},
 			Fields:        []string{"InstanceType", "Tags[*]"},
 			Volatile:      []string{"LastSeen"},
 			SecretPaths:   []string{"UserData"},
 			Ordered:       []string{"Commands"},
+			References:    []string{"NetworkId"},
 			SchemaHash:    "0123abcd",
 		}},
 		Transports: []string{"jsonl"},
+		Policies:   []string{`{"Allow":["compute:ListInstances"]}`, `{"Allow":["compute:ListRegions"]}`},
 	}
 	identity := plugin.Identity{
 		PrincipalId:  "arn:aws:iam::123456789012:role/audit",
