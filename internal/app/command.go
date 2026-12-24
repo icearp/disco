@@ -13,7 +13,7 @@ import (
 // cut short. It has the flags that the request holds, and then the flags given as more,
 // each a word of the command line.
 func StartCommand(key string, request Request, more ...string) string {
-	words := []string{"disco", "scan", "start", shellWord(key)}
+	words := []string{"disco", "scan", "start", key}
 	for _, flag := range []struct {
 		name   string
 		values []string
@@ -24,7 +24,7 @@ func StartCommand(key string, request Request, more ...string) string {
 		{"resource-type", request.Only.ResourceTypes},
 	} {
 		for _, value := range flag.values {
-			words = append(words, "--"+flag.name, shellWord(value))
+			words = append(words, "--"+flag.name, value)
 		}
 	}
 	if request.Concurrency > 0 {
@@ -34,12 +34,18 @@ func StartCommand(key string, request Request, more ...string) string {
 		words = append(words, "--unit-timeout", request.UnitTimeout.String())
 	}
 	for _, name := range slices.Sorted(maps.Keys(request.Options)) {
-		words = append(words, "--"+shellWord(name), shellWord(request.Options[name]))
+		words = append(words, "--"+name, request.Options[name])
 	}
-	for _, word := range more {
-		words = append(words, shellWord(word))
+	return ShellCommand(append(words, more...))
+}
+
+// ShellCommand returns the words of a command as a line that is ready to run in a shell.
+func ShellCommand(words []string) string {
+	quoted := make([]string, 0, len(words))
+	for _, word := range words {
+		quoted = append(quoted, shellWord(word))
 	}
-	return strings.Join(words, " ")
+	return strings.Join(quoted, " ")
 }
 
 // shellWord returns a word as a POSIX shell reads it back: as it is when every

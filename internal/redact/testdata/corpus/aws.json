@@ -1,0 +1,201 @@
+[
+  {
+    "Of": "Lambda function",
+    "Properties": {
+      "Architectures": ["arm64"],
+      "CodeSha256": "h3Yx0pQm2Lk8vZr1tJw5nBc7dFg9sEa4uXi6oPq0RyM=",
+      "CodeSize": 5823911,
+      "Environment": {"Variables": {
+        "API_BASE": "https://api.internal/v2",
+        "DATABASE_URL": "postgres://app:{{password}}@orders.abc123def456.us-east-1.rds.amazonaws.com:5432/orders",
+        "DB_PASSWORD": "{{password}}",
+        "GITHUB_TOKEN": "{{github}}",
+        "LOG_LEVEL": "info",
+        "QUEUE_URL": "https://sqs.us-east-1.amazonaws.com/123456789012/orders",
+        "SECRET_ARN": "arn:aws:secretsmanager:us-east-1:123456789012:secret:prod/orders-a1B2c3",
+        "STRIPE_KEY": "{{stripe}}",
+        "TABLE_NAME": "orders"
+      }},
+      "EphemeralStorage": {"Size": 512},
+      "FunctionArn": "arn:aws:lambda:us-east-1:123456789012:function:orders",
+      "FunctionName": "orders",
+      "Handler": "bootstrap",
+      "KMSKeyArn": "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+      "LastModified": "2026-12-01T10:20:30.000+0000",
+      "MemorySize": 256,
+      "RevisionId": "9f1c2d3e-4b5a-6978-8f9e-0a1b2c3d4e5f",
+      "Role": "arn:aws:iam::123456789012:role/service-role/orders-role-x7k2m9q4",
+      "Runtime": "provided.al2023",
+      "TracingConfig": {"Mode": "PassThrough"},
+      "Version": "$LATEST",
+      "VpcConfig": {"SecurityGroupIds": ["sg-0a1b2c3d4e5f67890"], "SubnetIds": ["subnet-0f9e8d7c6b5a43210"], "VpcId": "vpc-0123456789abcdef0"}
+    },
+    "Tags": {"CostCenter": "4711", "Deploy-Token": "{{gitlab}}", "Owner": "payments"}
+  },
+  {
+    "Of": "EC2 instance",
+    "Properties": {
+      "AmiLaunchIndex": 0,
+      "Architecture": "x86_64",
+      "BlockDeviceMappings": [{"DeviceName": "/dev/xvda", "Ebs": {"AttachTime": "2026-11-02T08:00:01+00:00", "DeleteOnTermination": true, "VolumeId": "vol-049df61146c4d7901"}}],
+      "ClientToken": "{{mistaken-uuid}}",
+      "IamInstanceProfile": {"Arn": "arn:aws:iam::123456789012:instance-profile/web", "Id": "AIPAJQABLZS4A3QDU576Q"},
+      "ImageId": "ami-0c55b159cbfafe1f0",
+      "InstanceId": "i-1234567890abcdef0",
+      "InstanceType": "m5.large",
+      "KeyName": "ops-2026",
+      "NetworkInterfaces": [{"Association": {"PublicDnsName": "ec2-203-0-113-25.compute-1.amazonaws.com", "PublicIp": "203.0.113.25"}, "Attachment": {"AttachmentId": "eni-attach-0a1b2c3d4e5f67890"}, "MacAddress": "0e:12:34:56:78:9a", "NetworkInterfaceId": "eni-0a9b8c7d6e5f43210"}],
+      "PrivateDnsName": "ip-10-0-1-25.ec2.internal",
+      "ReservationId": "r-0123456789abcdef0",
+      "UserData": "#!/bin/bash\nset -eu\nexport AWS_ACCESS_KEY_ID={{awskeyid}}\nexport AWS_SECRET_ACCESS_KEY={{awssecret}}\naws s3 cp s3://orders-artifacts/app.tar.gz /opt/app.tar.gz\n"
+    },
+    "Tags": {"Name": "web-1", "aws:autoscaling:groupName": "web", "aws:cloudformation:stack-id": "arn:aws:cloudformation:us-east-1:123456789012:stack/web/50f3a1c0-1b2c-11ef-9a3b-0a1b2c3d4e5f"}
+  },
+  {
+    "Of": "ECS task definition",
+    "Properties": {
+      "ContainerDefinitions": [{
+        "Command": ["serve", "--listen", ":8080"],
+        "Environment": [{"Name": "STAGE", "Value": "prod"}, {"Name": "SLACK_BOT_TOKEN", "Value": "{{slack}}"}, {"Name": "NPM_TOKEN", "Value": "{{npm}}"}],
+        "Image": "123456789012.dkr.ecr.us-east-1.amazonaws.com/orders@sha256:4f1c9a0e7d2b6c8a3e5f9b1d0c7a2e4f6b8d1c3a5e7f9b0d2c4a6e8f1b3d5c7a",
+        "LogConfiguration": {"LogDriver": "awslogs", "Options": {"awslogs-group": "/ecs/orders", "awslogs-region": "us-east-1", "awslogs-stream-prefix": "ecs"}},
+        "Name": "orders",
+        "RepositoryCredentials": {"CredentialsParameter": "arn:aws:secretsmanager:us-east-1:123456789012:secret:registry-Zx9Yw8"},
+        "Secrets": [{"Name": "DB_PASSWORD", "ValueFrom": "arn:aws:ssm:us-east-1:123456789012:parameter/orders/db-password"}]
+      }],
+      "ExecutionRoleArn": "arn:aws:iam::123456789012:role/ecsTaskExecutionRole",
+      "Family": "orders",
+      "Revision": 42,
+      "TaskDefinitionArn": "arn:aws:ecs:us-east-1:123456789012:task-definition/orders:42"
+    }
+  },
+  {
+    "Of": "EMR cluster",
+    "Properties": {
+      "ClusterArn": "arn:aws:elasticmapreduce:us-east-1:123456789012:cluster/j-3KVTXXXXXX7UG",
+      "Ec2InstanceAttributes": {"Ec2KeyName": "ops-2026", "Ec2SubnetId": "subnet-0f9e8d7c6b5a43210", "EmrManagedMasterSecurityGroup": "sg-0123456789abcdef0", "ServiceAccessSecurityGroup": "{{mistaken-group}}"},
+      "Id": "j-3KVTXXXXXX7UG",
+      "SecurityConfiguration": "at-rest"
+    }
+  },
+  {
+    "Of": "RDS instance",
+    "Properties": {
+      "CACertificateIdentifier": "rds-ca-rsa2048-g1",
+      "DBInstanceArn": "arn:aws:rds:us-east-1:123456789012:db:orders",
+      "DBInstanceIdentifier": "orders",
+      "DbiResourceId": "db-ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+      "Endpoint": {"Address": "orders.abc123def456.us-east-1.rds.amazonaws.com", "HostedZoneId": "Z2R2ITUGPM61AM", "Port": 5432},
+      "IAMDatabaseAuthenticationEnabled": true,
+      "KmsKeyId": "arn:aws:kms:us-east-1:123456789012:key/mrk-1234abcd12ab34cd56ef1234567890ab",
+      "MasterUserSecret": {"KmsKeyId": "arn:aws:kms:us-east-1:123456789012:key/0987dcba-09fe-87dc-65ba-ab0987654321", "SecretArn": "arn:aws:secretsmanager:us-east-1:123456789012:secret:rds!db-7b2e1c4d-Ab1Cd2", "SecretStatus": "active"},
+      "MasterUsername": "postgres",
+      "PasswordLastSet": "2026-10-01T00:00:00Z"
+    }
+  },
+  {
+    "Of": "RDS instance whose plugin declares the password's path",
+    "Secret": ["MasterUserPassword"],
+    "Properties": {"DBInstanceIdentifier": "billing", "MasterUserPassword": "{{declared}}", "MasterUsername": "admin"}
+  },
+  {
+    "Of": "IAM role",
+    "Properties": {
+      "Arn": "arn:aws:iam::123456789012:role/github-deploy",
+      "AssumeRolePolicyDocument": {"Statement": [{"Action": "sts:AssumeRoleWithWebIdentity", "Condition": {"StringEquals": {"token.actions.githubusercontent.com:aud": "sts.amazonaws.com", "token.actions.githubusercontent.com:sub": "repo:example/orders:ref:refs/heads/main"}}, "Effect": "Allow", "Principal": {"Federated": "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"}}], "Version": "2012-10-17"},
+      "MaxSessionDuration": 3600,
+      "PermissionsBoundary": {"PermissionsBoundaryArn": "arn:aws:iam::123456789012:policy/boundary", "PermissionsBoundaryType": "Policy"},
+      "RoleId": "AROAJQABLZS4A3QDU576Q",
+      "RoleLastUsed": {"LastUsedDate": "2026-12-20T11:12:13+00:00", "Region": "us-east-1"},
+      "RoleName": "github-deploy"
+    }
+  },
+  {
+    "Of": "IAM OIDC provider",
+    "Properties": {"ClientIDList": ["sts.amazonaws.com"], "ThumbprintList": ["6938fd4d98bab03faadb97b34396831e3780aea1"], "Url": "token.actions.githubusercontent.com"}
+  },
+  {
+    "Of": "KMS key",
+    "Properties": {
+      "CurrentKeyMaterialId": "3c9f1e7a5b2d8046c1e3f5a7092b4d6e8f0a1c3b5d7e9f1a2b4c6d8e0f2a4b6c",
+      "CustomerMasterKeySpec": "SYMMETRIC_DEFAULT",
+      "KeyId": "1234abcd-12ab-34cd-56ef-1234567890ab",
+      "KeyManager": "CUSTOMER",
+      "KeySpec": "SYMMETRIC_DEFAULT",
+      "KeyState": "Enabled",
+      "KeyUsage": "ENCRYPT_DECRYPT",
+      "MultiRegionConfiguration": {"MultiRegionKeyType": "PRIMARY", "PrimaryKey": {"Arn": "arn:aws:kms:us-east-1:123456789012:key/mrk-1234abcd12ab34cd56ef1234567890ab", "Region": "us-east-1"}}
+    }
+  },
+  {
+    "Of": "EC2 key pair",
+    "Properties": {"KeyFingerprint": "1f:51:ae:28:bf:89:e9:d8:1f:25:5d:37:2d:7d:b8:ca:9f:f5:f1:6f", "KeyName": "ops-2026", "KeyPairId": "key-0123456789abcdef0", "KeyType": "rsa", "PublicKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ8q0zB1n5Xv7mYt2RkGdWc4HfPs6LuQeNoVaIiTb3xD ops-2026"}
+  },
+  {
+    "Of": "Secrets Manager secret, its description only",
+    "Properties": {
+      "ARN": "arn:aws:secretsmanager:us-east-1:123456789012:secret:prod/orders-a1B2c3",
+      "Description": "Password of the orders database",
+      "LastRotatedDate": "2026-12-01T00:00:00+00:00",
+      "Name": "prod/orders",
+      "RotationLambdaARN": "arn:aws:lambda:us-east-1:123456789012:function:rotate-orders",
+      "SecretVersionsToStages": {"5ad1c2e3-f405-4617-8293-a4b5c6d7e8f9": ["AWSCURRENT"], "e8f7a6b5-c4d3-42e1-90f8-a7b6c5d4e3f2": ["AWSPREVIOUS"]}
+    }
+  },
+  {
+    "Of": "S3 bucket and an object of its",
+    "Properties": {
+      "BucketArn": "arn:aws:s3:::orders-artifacts",
+      "CreationDate": "2024-02-03T04:05:06+00:00",
+      "ETag": "\"9b2cf535f27731c974343645a3985328\"",
+      "Owner": {"ID": "79a59df900b949e55d96a1e698fbacedfd6e09d98eacf8f8d5218e7cd47ef2be"},
+      "ServerSideEncryptionConfiguration": {"Rules": [{"ApplyServerSideEncryptionByDefault": {"KMSMasterKeyID": "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab", "SSEAlgorithm": "aws:kms"}, "BucketKeyEnabled": true}]},
+      "VersionId": "3sL4kqtJlcpXroDTDmJ-rmSpXd3dIbrHY-MTRCxf3vjVBH40Nr8X8gdRQBpUMLUo"
+    }
+  },
+  {
+    "Of": "CloudFormation stack",
+    "Properties": {
+      "ChangeSetId": "arn:aws:cloudformation:us-east-1:123456789012:changeSet/awscli-cloudformation-package-deploy-1701234567/1a2b3c4d-5e6f-7081-92a3-b4c5d6e7f809",
+      "Outputs": [{"Description": "The endpoint", "OutputKey": "ApiUrl", "OutputValue": "https://a1b2c3d4e5.execute-api.us-east-1.amazonaws.com/prod/"}],
+      "Parameters": [{"ParameterKey": "BootstrapVersion", "ParameterValue": "/cdk-bootstrap/hnb659fds/version"}, {"ParameterKey": "GitHubToken", "ParameterValue": "{{github}}"}, {"ParameterKey": "MasterPassword", "ParameterValue": "****"}],
+      "StackId": "arn:aws:cloudformation:us-east-1:123456789012:stack/orders/50f3a1c0-1b2c-11ef-9a3b-0a1b2c3d4e5f",
+      "StackName": "orders"
+    }
+  },
+  {
+    "Of": "CloudFront distribution",
+    "Properties": {
+      "ARN": "arn:aws:cloudfront::123456789012:distribution/E2QWRUHAPOMQZL",
+      "DomainName": "d111111abcdef8.cloudfront.net",
+      "ETag": "E2QWRUHEXAMPLE",
+      "Id": "E2QWRUHAPOMQZL",
+      "Origins": [{"CustomHeaders": [{"HeaderName": "X-Origin-Verify", "HeaderValue": "{{jwt}}"}], "DomainName": "origin.internal", "Id": "origin", "OriginAccessControlId": "E3RTVW9XYZAB12"}],
+      "TrustedKeyGroups": {"Enabled": true, "Items": ["36f0a9c1-7d3e-4b52-8a14-0c9d8e7f6a5b"]},
+      "ViewerCertificate": {"ACMCertificateArn": "arn:aws:acm:us-east-1:123456789012:certificate/12345678-1234-1234-1234-123456789012", "MinimumProtocolVersion": "TLSv1.2_2021"}
+    }
+  },
+  {
+    "Of": "API Gateway API and its key",
+    "Properties": {"ApiId": "a1b2c3d4e5", "ApiKeySelectionExpression": "$request.header.x-api-key", "ApiKeySource": "HEADER", "AuthorizationType": "AWS_IAM", "CreatedDate": "2026-01-02T03:04:05Z", "RootResourceId": "k9l8m7n6o5", "StageKeys": ["{{mistaken-stage}}"], "Value": "{{declared}}"},
+    "Secret": ["Value"]
+  },
+  {
+    "Of": "EKS cluster",
+    "Properties": {
+      "CertificateAuthority": {"Data": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSURCVENDQWUyZ0F3SUJBZ0lJ"},
+      "Endpoint": "https://0A1B2C3D4E5F60718293A4B5C6D7E8F9.gr7.us-east-1.eks.amazonaws.com",
+      "Identity": {"Oidc": {"Issuer": "https://oidc.eks.us-east-1.amazonaws.com/id/0A1B2C3D4E5F60718293A4B5C6D7E8F9"}},
+      "PlatformVersion": "eks.12",
+      "ServiceIpv4Cidr": "172.20.0.0/16"
+    }
+  },
+  {
+    "Of": "SSM document with a private key in it",
+    "Properties": {"Content": "write_files:\n  - path: /etc/ssl/app.pem\n    content: |\n{{privatekey}}\n  - path: /etc/motd\n    content: welcome\n", "DocumentVersion": "1", "Hash": "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4", "HashType": "Sha256", "Name": "orders-setup"}
+  },
+  {
+    "Of": "SQS queue",
+    "Properties": {"KmsMasterKeyId": "alias/aws/sqs", "QueueArn": "arn:aws:sqs:us-east-1:123456789012:orders", "QueueUrl": "https://sqs.us-east-1.amazonaws.com/123456789012/orders", "RedrivePolicy": "{\"deadLetterTargetArn\":\"arn:aws:sqs:us-east-1:123456789012:orders-dlq\",\"maxReceiveCount\":5}"}
+  }
+]

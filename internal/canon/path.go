@@ -184,6 +184,11 @@ func (p Path) Inside(name string) Path {
 	return Path{steps: append(steps, p.steps...)}
 }
 
+// StartsIn reports whether the path starts with a member of one of the names.
+func (p Path) StartsIn(names ...string) bool {
+	return len(p.steps) > 0 && p.steps[0].kind == member && slices.Contains(names, p.steps[0].name)
+}
+
 // Covers reports whether the path names what q names or something that holds it: the
 // steps of the path are the first steps of q.
 func (p Path) Covers(q Path) bool {

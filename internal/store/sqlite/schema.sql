@@ -64,6 +64,7 @@ CREATE TABLE CollectorSchema (
   SecretPaths         TEXT NOT NULL,
   Ordered             TEXT NOT NULL,
   ReferencePaths      TEXT NOT NULL,
+  LastUsedScanId      INTEGER NOT NULL REFERENCES Scan,  -- the last scan with a unit under it, whatever became of the unit
   UNIQUE (ServiceProviderName, CollectorId, SchemaHash)
 ) STRICT;
 
@@ -135,6 +136,22 @@ CREATE TABLE Relationship (
 ) STRICT;
 
 CREATE INDEX Relationship_Target ON Relationship (TargetResourceId);
+
+-- What the stored versions and diffs were redacted with: the rules, and the secret paths of
+-- the schema. A unit that writes a version adds its row in its own transaction.
+CREATE TABLE RedactedWith (
+  CollectorSchemaKey INTEGER NOT NULL REFERENCES CollectorSchema,
+  RulesSHA256        TEXT NOT NULL,
+  PRIMARY KEY (CollectorSchemaKey, RulesSHA256)
+) STRICT, WITHOUT ROWID;
+
+-- One row for each time that what is stored was redacted again.
+CREATE TABLE Redaction (
+  RedactionKey  INTEGER PRIMARY KEY,
+  RulesSHA256   TEXT NOT NULL,        -- of the redaction rules in use
+  RedactedTime  TEXT NOT NULL,
+  FinishedTime  TEXT                  -- null until the file holds no copy of what was replaced
+) STRICT;
 
 CREATE TABLE Change (
   ChangeId           INTEGER PRIMARY KEY,

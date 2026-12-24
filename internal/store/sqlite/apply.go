@@ -67,15 +67,33 @@ func (v *view) keep(ctx context.Context, resourceId string) error {
 		return err
 	}
 	key := found.key
-	if err := v.seen(ctx, key, resourceId); err != nil {
+	if err = v.seen(ctx, key, resourceId); err != nil {
 		return err
 	}
 	const refresh = `
 UPDATE ResourceVersion SET Properties = s.Properties` + fromStaged + `
   AND ResourceVersion.ResourceKey = ? AND ResourceVersion.ValidToScanId IS NULL AND ResourceVersion.Properties <> s.Properties`
-	if _, err := v.exec(ctx, refresh, v.staging.key, resourceId, key); err != nil {
+	refreshed, err := v.exec(ctx, refresh, v.staging.key, resourceId, key)
+	if err != nil {
 		return fmt.Errorf("refresh the stored copy of %s: %w", resourceId, err)
 	}
+	if refreshed == 0 {
+		return nil
+	}
+	return v.wrote(ctx)
+}
+
+// wrote notes what this unit's records were redacted with, once it has written one.
+func (v *view) wrote(ctx context.Context) error {
+	if v.noted {
+		return nil
+	}
+	const note = `
+INSERT OR IGNORE INTO RedactedWith (CollectorSchemaKey, RulesSHA256) SELECT ?, RulesSHA256 FROM Scan WHERE ScanId = ?`
+	if _, err := v.exec(ctx, note, v.schemaKey, v.staging.unit.ScanId); err != nil {
+		return fmt.Errorf("note what the records of %s were redacted with: %w", v.staging.unit.CollectorId, err)
+	}
+	v.noted = true
 	return nil
 }
 
@@ -265,7 +283,7 @@ FROM temp.Staged s, json_each(s.Relationships) e WHERE s.UnitKey = ? AND s.Resou
 	if _, err := v.exec(ctx, edges, key, number, v.staging.key, resourceId); err != nil {
 		return fmt.Errorf("write the edges of %s: %w", resourceId, err)
 	}
-	return nil
+	return v.wrote(ctx)
 }
 
 // seen marks a resource as seen by this scan, and gives its row what the staged record

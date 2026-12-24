@@ -138,7 +138,7 @@ func (p *program) start(command *cobra.Command, ask *asked, args []string) error
 		}
 		defer func() { err = errors.Join(err, database.Close()) }()
 		p.scans(command.Context(), database.Scanner(running, rules), ask.scans(requests, key, flags), failOn, ask.wait)
-		return nil
+		return p.warnOfOldRedaction(command.Context(), database, rules, flags)
 	})
 }
 
@@ -279,21 +279,26 @@ func again(key string, request app.Request, flags *pflag.FlagSet) string {
 	if !flags.Changed("concurrency") {
 		request.Concurrency = 0
 	}
-	var more []string
-	for _, name := range append([]string{"fail-on", "wait"}, forScan()...) {
+	return app.StartCommand(key, request, given(flags, append([]string{"fail-on", "wait"}, forScan()...)...)...)
+}
+
+// given returns the words of the named flags that a command line has.
+func given(flags *pflag.FlagSet, names ...string) []string {
+	var words []string
+	for _, name := range names {
 		flag := flags.Lookup(name)
 		isBool := flag.Value.Type() == "bool"
 		switch {
 		case !flag.Changed:
 		case isBool && flag.Value.String() == "true":
-			more = append(more, "--"+name)
+			words = append(words, "--"+name)
 		case isBool:
-			more = append(more, "--"+name+"="+flag.Value.String())
+			words = append(words, "--"+name+"="+flag.Value.String())
 		case flag.Value.Type() == "stringSlice":
-			more = append(more, "--"+name, strings.Trim(flag.Value.String(), "[]"))
+			words = append(words, "--"+name, strings.Trim(flag.Value.String(), "[]"))
 		default:
-			more = append(more, "--"+name, flag.Value.String())
+			words = append(words, "--"+name, flag.Value.String())
 		}
 	}
-	return app.StartCommand(key, request, more...)
+	return words
 }

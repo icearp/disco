@@ -70,7 +70,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"ARecordOfAnotherSubAccount":  otherSubAccount,
 		"ProvidersAreApart":           providersAreApart,
 	}
-	for _, tests := range []map[string]func(*testing.T, *played){unitTests, lockTests(), scanTests()} {
+	for _, tests := range []map[string]func(*testing.T, *played){unitTests, lockTests(), scanTests(), redactTests()} {
 		for name, test := range tests {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -114,7 +114,11 @@ type run struct {
 	outcome    store.Outcome
 	failure    string
 	rules      store.Rules
-	records    []store.Record
+
+	// schema is the schema of the unit's collector: p.schema() unless a test sets it.
+	schema change.Schema
+
+	records []store.Record
 
 	// unlocked is set by a test that takes the scan locks itself. For any other unit
 	// the suite takes the lock of the unit's Sub Account as the unit begins.
@@ -191,6 +195,9 @@ func (p *played) begin(scanId int64, unit *run) store.Staging {
 	if unit.subAccount == "" {
 		unit.subAccount = "111122223333"
 	}
+	if unit.schema.Hash == "" {
+		unit.schema = p.schema()
+	}
 	unit.started = p.clock.next()
 	if !unit.unlocked {
 		p.lock(scanId, unit.started, store.SubAccount{ServiceProviderName: unit.provider, SubAccountId: unit.subAccount})
@@ -198,7 +205,7 @@ func (p *played) begin(scanId int64, unit *run) store.Staging {
 	staging, err := p.store.BeginUnit(p.t.Context(), store.Unit{
 		ScanId: scanId, ServiceProviderName: unit.provider, CollectorId: unit.collector, ServiceName: "Test Service",
 		SubAccountId: unit.subAccount, RegionId: unit.region, ResourceTypes: []string{resourceType},
-		Schema: p.schema(), Replacement: map[string]string{"T::Thing": "UniqueId"}, Started: unit.started.In(elsewhere()),
+		Schema: unit.schema, Replacement: map[string]string{"T::Thing": "UniqueId"}, Started: unit.started.In(elsewhere()),
 	})
 	if err != nil {
 		p.t.Fatalf("BeginUnit gave the error %v", err)

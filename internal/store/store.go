@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/icearp/disco/internal/canon"
 	"github.com/icearp/disco/internal/change"
 )
 
@@ -168,6 +169,19 @@ func (e *LockedError) Error() string {
 		e.ScanId, e.SubAccountId, e.ServiceProviderName, e.Heartbeat.Format(time.RFC3339))
 }
 
+// RunningError is the error of work that has to wait until no scan runs.
+type RunningError struct {
+	// ScanId is a scan that runs.
+	ScanId int64
+
+	// Heartbeat is when that scan last said that it runs.
+	Heartbeat time.Time
+}
+
+func (e *RunningError) Error() string {
+	return fmt.Sprintf("scan %d runs, and was last heard of at %s", e.ScanId, e.Heartbeat.Format(time.RFC3339))
+}
+
 // DamagedError is the error of a store whose check found damage in what it holds.
 type DamagedError struct {
 	// Findings holds what the check found in the backend's own words. They can name
@@ -322,8 +336,46 @@ type UnitRun struct {
 	Ended   time.Time
 }
 
+// ErrUnfinished is the error of a Redact that replaced the secrets that are stored, and
+// then did not get to its end, so that the backend's files can still hold copies of them.
+var ErrUnfinished = errors.New("the redaction did not get to its end")
+
+// Redacting is how Redact redacts what is stored. Both functions are called from more
+// than one goroutine at once. The schema that they are given is that of the version, and
+// its secret paths also have those of the schema that the collector used last.
+type Redacting struct {
+	// RulesSHA256 is the SHA-256 of the rules in use.
+	RulesSHA256 string
+
+	// Version returns a version with its secrets replaced, and its content hash.
+	Version func(version change.Version, schema change.Schema) (change.Version, error)
+
+	// Diff returns the entries of a change with their secrets replaced.
+	Diff func(entries []canon.Entry, schema change.Schema) ([]canon.Entry, error)
+}
+
+// Redacted counts the versions and the changes with a diff that Redact read, and those
+// that it changed.
+type Redacted struct {
+	Versions, VersionsChanged int
+	Diffs, DiffsChanged       int
+}
+
 // Store is the inventory.
 type Store interface {
+	// Redact redacts every stored version and every diff again, and logs no change. No
+	// copy of a text that it replaced is left in the backend's files. While a scan runs
+	// whose heartbeat is not stale at now, it gives a *RunningError and changes nothing.
+	// It gives ErrBusy when another process kept the database from it. It gives
+	// ErrUnfinished with the counts when it failed once the secrets were replaced;
+	// NeedsRedaction then says true until a Redact gets to its end.
+	Redact(ctx context.Context, now time.Time, by Redacting) (Redacted, error)
+
+	// NeedsRedaction says whether something stored was redacted with other rules than
+	// those of the SHA-256, or without a secret path of the schema that its collector used
+	// last. A unit uses its schema also where it was denied or sent no record.
+	NeedsRedaction(ctx context.Context, rulesSHA256 string) (bool, error)
+
 	// BeginScan records a new scan, which runs, and returns its ScanId. The scan's
 	// first heartbeat is its start. BeginScan first marks each scan that died as
 	// ScanInterrupted: a scan that says it runs and whose heartbeat is older than

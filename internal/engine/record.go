@@ -88,37 +88,44 @@ func storedRecord(resource plugin.Resource, unit store.Unit, redactor Redactor) 
 	if err != nil {
 		return store.Record{}, fmt.Errorf("%w: read the stored form back: %w", canon.ErrNotStorable, err)
 	}
-	properties, err := redactor.Properties(parts["Properties"], redact.Paths{
-		Secret: unit.Schema.Secret, Volatile: unit.Schema.Volatile, Ordered: unit.Schema.Ordered,
-	})
-	if err != nil {
-		return store.Record{}, fmt.Errorf("%w: redact the properties: %w", canon.ErrNotStorable, err)
-	}
-
 	version := change.Version{
 		ResourceId: resource.ResourceId, ResourceType: resource.ResourceType,
 		SubAccountId: resource.SubAccountId, RegionId: resource.RegionId,
 		ParentResourceId: resource.ParentResourceId, UniqueId: resource.UniqueId, CreatedTime: resource.CreatedTime,
-		ResourceName: resource.ResourceName, AvailabilityZone: resource.AvailabilityZone, Tags: redactor.Tags(resource.Tags),
-		Properties: properties, Unread: parts["Unread"],
+		ResourceName: resource.ResourceName, AvailabilityZone: resource.AvailabilityZone, Tags: resource.Tags,
+		Properties: parts["Properties"], Unread: parts["Unread"],
 	}
 	for _, edge := range resource.Relationships {
 		version.Relationships = append(version.Relationships, change.Edge{
 			PropertyPath: edge.PropertyPath, RelationshipType: edge.RelationshipType, TargetResourceId: edge.TargetResourceId,
 		})
 	}
-	version.ContentHash, err = unit.Schema.ContentHash(version)
+	version, err = Redacted(version, unit.Schema, redactor)
 	if errors.Is(err, canon.ErrBadPath) {
 		// schemaOf checked the schema's paths, so the path that is none is an edge's.
 		return store.Record{}, fmt.Errorf("%w: an edge: %w", canon.ErrNotStorable, err)
 	}
 	if err != nil {
-		return store.Record{}, err //nolint:wrapcheck // canon.ErrNotStorable, which says which part it was
+		return store.Record{}, err
 	}
 	return store.Record{
 		Version: version, ManagedBy: resource.ManagedBy,
 		OwnerAccountId: resource.OwnerAccountId, OwnerAccountName: resource.OwnerAccountName,
 	}, nil
+}
+
+// Redacted returns a version whose properties are in stored form with its secrets
+// replaced by redactor, and with the content hash of what is left under the schema. It
+// fails with canon.ErrNotStorable for properties that it cannot read, and as
+// [change.Schema.ContentHash] does.
+func Redacted(version change.Version, schema change.Schema, redactor Redactor) (change.Version, error) {
+	properties, err := redactor.Properties(version.Properties, redact.Paths{Secret: schema.Secret, Volatile: schema.Volatile, Ordered: schema.Ordered})
+	if err != nil {
+		return change.Version{}, fmt.Errorf("%w: redact the properties: %w", canon.ErrNotStorable, err)
+	}
+	version.Properties, version.Tags = properties, redactor.Tags(version.Tags)
+	version.ContentHash, err = schema.ContentHash(version)
+	return version, err //nolint:wrapcheck // the callers say which version, and what the error is
 }
 
 // members returns the values of the named members of a JSON object. A member that the

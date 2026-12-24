@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"slices"
 
 	"github.com/icearp/disco/internal/canon"
 	"github.com/icearp/disco/internal/change"
@@ -62,6 +63,9 @@ type view struct {
 
 	// schemaKey is the key of the unit's collector schema.
 	schemaKey int64
+
+	// noted says that the database has what this unit's records were redacted with.
+	noted bool
 
 	// schemas holds the collector schemas read so far, by key.
 	schemas map[int64]change.Schema
@@ -220,7 +224,8 @@ func (v *view) decoded(ctx context.Context, row storedRow) (change.Stored, error
 }
 
 // registerSchema finds the row of the unit's collector schema, and writes it when the
-// database has none.
+// database has none. The row says that this scan used the schema, also for a unit that was
+// denied or sent nothing: its secret paths count for what is stored.
 func (v *view) registerSchema(ctx context.Context) error {
 	unit := v.staging.unit
 	lists := make([]any, 0, 5)
@@ -235,11 +240,12 @@ func (v *view) registerSchema(ctx context.Context) error {
 		lists = append(lists, list)
 	}
 	const insert = `
-INSERT INTO CollectorSchema (ServiceProviderName, CollectorId, SchemaHash, Fields, Volatile, SecretPaths, Ordered, ReferencePaths)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (ServiceProviderName, CollectorId, SchemaHash) DO NOTHING`
+INSERT INTO CollectorSchema (
+  ServiceProviderName, CollectorId, SchemaHash, Fields, Volatile, SecretPaths, Ordered, ReferencePaths, LastUsedScanId)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (ServiceProviderName, CollectorId, SchemaHash) DO UPDATE SET LastUsedScanId = MAX(LastUsedScanId, excluded.LastUsedScanId)`
 	key := []any{unit.ServiceProviderName, unit.CollectorId, unit.Schema.Hash}
-	if _, err := v.exec(ctx, insert, append(key, lists...)...); err != nil {
+	if _, err := v.exec(ctx, insert, append(append(slices.Clone(key), lists...), unit.ScanId)...); err != nil {
 		return fmt.Errorf("write the collector schema of %s: %w", unit.CollectorId, err)
 	}
 	const find = `

@@ -234,3 +234,44 @@ func TestTagsRedactsEachValueUnderItsKey(t *testing.T) {
 		t.Error("Tags of no tags gave a map, want nil")
 	}
 }
+
+// docs/architecture.md, "Rule upgrades": a side of a diff entry is redacted as the
+// version is that it is from, so at every path the two hold the same markers. An element
+// of a list is at [*], or at [n] where the list is ordered.
+func TestASideIsRedactedAsItsVersionIs(t *testing.T) {
+	t.Parallel()
+	scanner := newScanner(t)
+	token := madeUpToken()
+	declared := redact.Paths{
+		Secret:   paths(t, "Env.Variables", "Parts[*].Pin", "Steps[*]"),
+		Volatile: paths(t, "Env.Variables.LastUsed"), Ordered: paths(t, "Steps", "Env.Variables.Order"),
+	}
+	password := `"Summer-2026-rain!"`
+	marked := func(rule, text string) string { return `"` + markerOf(rule, text) + `"` }
+	variables := `{"A":"1","LastUsed":7,"Order":["y","x"]}`
+	wantVariables := marked("declared", `{"A":`+marked("declared", "1")+`,"Order":[`+marked("declared", "y")+`,`+marked("declared", "x")+`]}`)
+
+	for _, c := range []struct{ at, side, want string }{
+		{"Properties.Env", `{"Variables":` + variables + `}`, `{"Variables":` + wantVariables + `}`},
+		{"Properties.Env.Variables", variables, wantVariables},
+		{"Properties.Env.Variables.A", `"1"`, marked("declared", "1")},
+		{"Properties.Parts[*]", `{"Name":"x","Pin":1234}`, `{"Name":"x","Pin":` + marked("declared", "1234") + `}`},
+		{"Properties.Steps[1]", `"plain"`, marked("declared", "plain")},
+		{"Properties.DB_PASSWORD", password, marked("generic-password", "Summer-2026-rain!")},
+		{"Properties.DB_PASSWORD[*]", password, marked("generic-password", "Summer-2026-rain!")},
+		{"Properties.Label", password, password},
+		{"Properties.Pin", "1234", "1234"},
+		{"Tags.Note", `"` + token + `"`, marked("github-pat", token)},
+		{"ResourceName", `"` + token + `"`, `"` + token + `"`},
+		{"Properties.Gone", "", ""},
+	} {
+		at, err := canon.ParsePath(c.at)
+		if err != nil {
+			t.Fatalf("ParsePath(%q): %v", c.at, err)
+		}
+		got, err := scanner.Side(jsontext.Value(c.side), at, declared)
+		if err != nil || string(got) != c.want {
+			t.Errorf("the side %s at %s became %s, with the error %v, want %s", c.side, c.at, got, err, c.want)
+		}
+	}
+}

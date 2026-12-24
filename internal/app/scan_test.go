@@ -49,6 +49,9 @@ type twisted struct {
 
 	// gathering, when set, has each unit wait for others to run with it.
 	gathering *gathering
+
+	// edit, when set, changes each resource before it is yielded.
+	edit func(*plugin.Resource)
 }
 
 // gathering counts the units that wait together before they collect. Each unit waits,
@@ -133,12 +136,26 @@ func (s twistedSession) Collect(ctx context.Context, unit plugin.Unit) iter.Seq2
 			}
 		}
 	}
+	if s.twisted.edit != nil {
+		return func(yield func(plugin.Record, error) bool) {
+			for record, err := range s.Session.Collect(ctx, unit) {
+				if resource, is := record.(plugin.Resource); is {
+					s.twisted.edit(&resource)
+					record = resource
+				}
+				if !yield(record, err) {
+					return
+				}
+			}
+		}
+	}
 	return s.Session.Collect(ctx, unit)
 }
 
 // played is one test's store and clock.
 type played struct {
 	t     *testing.T
+	path  string
 	store *sqlite.Store
 
 	// redactor is the one that each Scanner gets.
@@ -152,7 +169,8 @@ type played struct {
 func play(t *testing.T) *played {
 	t.Helper()
 
-	database, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "disco.db"))
+	path := filepath.Join(t.TempDir(), "disco.db")
+	database, err := sqlite.Open(t.Context(), path)
 	if err != nil {
 		t.Fatalf("Open gave the error %v", err)
 	}
@@ -165,7 +183,7 @@ func play(t *testing.T) *played {
 	if err != nil {
 		t.Fatalf("NewScanner gave the error %v", err)
 	}
-	return &played{t: t, store: database, redactor: redactor, now: time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)}
+	return &played{t: t, path: path, store: database, redactor: redactor, now: time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)}
 }
 
 // tick returns a time one second after the last one it returned.

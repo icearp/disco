@@ -6,6 +6,7 @@ import (
 	"iter"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -26,6 +27,8 @@ const (
 	muteVariable = "DISCOTEST_MUTE"
 	// crashVariable has the plugin exit with 1 once disco is done with it.
 	crashVariable = "DISCOTEST_CRASH"
+	// secretVariable names a path that the plugin's collector then declares secret.
+	secretVariable = "DISCOTEST_SECRET"
 )
 
 // What a scan meets in the second Region, by the value of --profile.
@@ -76,6 +79,11 @@ type profiled struct{ plugin.Provider }
 func (p profiled) Descriptor() plugin.Descriptor {
 	descriptor := p.Provider.Descriptor()
 	descriptor.Options = append(descriptor.Options, plugin.Option{Name: "profile", Help: "the profile to sign in with", Identity: true})
+	if os.Getenv(secretVariable) != "" {
+		descriptor.Collectors = slices.Clone(descriptor.Collectors)
+		descriptor.Collectors[0].SecretPaths = []string{os.Getenv(secretVariable)}
+		descriptor.Collectors[0].SchemaHash = "with " + os.Getenv(secretVariable)
+	}
 	if os.Getenv(clashVariable) != "" {
 		descriptor.Options = append(descriptor.Options, plugin.Option{Name: "db", Help: "a database of the plugin's"})
 	}

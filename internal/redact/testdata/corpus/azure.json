@@ -1,0 +1,41 @@
+[
+  {
+    "Of": "Web app",
+    "Properties": {
+      "id": "/subscriptions/11111111-2222-3333-4444-444455556666/resourceGroups/shop/providers/Microsoft.Web/sites/orders",
+      "identity": {"principalId": "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", "tenantId": "72f988bf-86f1-41af-91ab-2d7cd011db47", "type": "SystemAssigned"},
+      "properties": {
+        "customDomainVerificationId": "A7C9E1F3B5D70829384A5B6C7D8E9F0A1B2C3D4E5F60718293A4B5C6D7E8F9A0",
+        "defaultHostName": "orders.azurewebsites.net",
+        "outboundIpAddresses": "203.0.113.4,203.0.113.5",
+        "siteConfig": {"appSettings": {
+          "APPINSIGHTS_INSTRUMENTATIONKEY": "3b9f0c71-5d2e-4a86-9c14-7e8f6a5b4c3d",
+          "AZURE_CLIENT_SECRET": "{{apikey}}",
+          "AzureWebJobsStorage": "DefaultEndpointsProtocol=https;AccountName=shoporders;AccountKey={{azurestorage}};EndpointSuffix=core.windows.net",
+          "PARTNER_API_KEY": "{{uuidkey}}",
+          "SENDGRID_API_KEY": "{{sendgrid}}",
+          "WEBSITE_RUN_FROM_PACKAGE": "1"
+        }}
+      }
+    },
+    "Tags": {"hidden-link: /app-insights-resource-id": "/subscriptions/11111111-2222-3333-4444-444455556666/resourceGroups/shop/providers/Microsoft.Insights/components/orders"}
+  },
+  {
+    "Of": "Key vault",
+    "Properties": {
+      "etag": "W/\"8b3f1a2c-9d4e-4f50-a1b2-c3d4e5f60718\"",
+      "id": "/subscriptions/11111111-2222-3333-4444-444455556666/resourceGroups/shop/providers/Microsoft.KeyVault/vaults/shop-kv",
+      "properties": {"accessPolicies": [{"objectId": "5e6f7081-92a3-4b4c-8d5e-6f708192a3b4", "permissions": {"keys": ["get", "wrapKey"], "secrets": ["get", "list"]}, "tenantId": "72f988bf-86f1-41af-91ab-2d7cd011db47"}], "sku": {"family": "A", "name": "standard"}, "vaultUri": "https://shop-kv.vault.azure.net/"}
+    }
+  },
+  {
+    "Of": "Virtual machine",
+    "Properties": {
+      "id": "/subscriptions/11111111-2222-3333-4444-444455556666/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines/web",
+      "properties": {
+        "osProfile": {"adminUsername": "azureuser", "computerName": "web", "linuxConfiguration": {"disablePasswordAuthentication": true, "ssh": {"publicKeys": [{"keyData": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ8q0zB1n5Xv7mYt2RkGdWc4HfPs6LuQeNoVaIiTb3xD azureuser", "path": "/home/azureuser/.ssh/authorized_keys"}]}}},
+        "vmId": "b2c3d4e5-f607-4819-9a2b-3c4d5e6f7081"
+      }
+    }
+  }
+]

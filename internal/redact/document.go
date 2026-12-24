@@ -33,14 +33,38 @@ type Paths struct {
 // It fails with canon.ErrBadPath for a path with an index, and with the reader's error
 // for properties that are not one JSON value.
 func (s *Scanner) Properties(stored jsontext.Value, paths Paths) (jsontext.Value, error) {
-	return canon.Rewrite(stored, canon.Rewriting{ //nolint:wrapcheck // canon's error says what it is
+	return canon.Rewrite(stored, s.rewriting(paths)) //nolint:wrapcheck // canon's error says what it is
+}
+
+func (s *Scanner) rewriting(paths Paths) canon.Rewriting {
+	return canon.Rewriting{
 		Whole:      paths.Secret,
 		Volatile:   paths.Volatile,
 		Ordered:    paths.Ordered,
 		Text:       s.Redact,
 		WholeText:  s.declaredText,
 		WholeValue: func(hashForm jsontext.Value) string { return marker(declaredRule, string(hashForm)) },
-	})
+	}
+}
+
+// Side returns a side of a diff entry with its secrets replaced by markers, as they are
+// in the version that the side is from: under Properties as Properties does it, and
+// under Tags as Tags does. The entry's path starts at the document. A side anywhere else
+// comes back as it is, because no other part of a version is redacted.
+func (s *Scanner) Side(value jsontext.Value, at canon.Path, paths Paths) (jsontext.Value, error) {
+	by := s.rewriting(Paths{Secret: inside(paths.Secret), Volatile: inside(paths.Volatile), Ordered: inside(paths.Ordered)})
+	if len(value) == 0 || !at.StartsIn("Properties", "Tags") {
+		return value, nil
+	}
+	return canon.RewriteAt(value, at, by) //nolint:wrapcheck // canon's error says what it is
+}
+
+func inside(paths []canon.Path) []canon.Path {
+	var inside []canon.Path
+	for _, path := range paths {
+		inside = append(inside, path.Inside("Properties"))
+	}
+	return inside
 }
 
 // declaredText returns the marker of a text at a secret path. A text that is a marker

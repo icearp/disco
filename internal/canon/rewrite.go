@@ -37,6 +37,13 @@ type Rewriting struct {
 // that is not one JSON value. Rewrite does not check that the document is in stored
 // form.
 func Rewrite(stored jsontext.Value, by Rewriting) (jsontext.Value, error) {
+	return RewriteAt(stored, Path{}, by)
+}
+
+// RewriteAt is Rewrite for a value that stands at a path of a document, such as a side
+// of a diff entry. The paths of by still start at the document's root. An index in at
+// stands for the element that it names.
+func RewriteAt(stored jsontext.Value, at Path, by Rewriting) (jsontext.Value, error) {
 	if err := withoutIndex(slices.Concat(by.Whole, by.Volatile, by.Ordered)); err != nil {
 		return nil, err
 	}
@@ -44,8 +51,20 @@ func Rewrite(stored jsontext.Value, by Rewriting) (jsontext.Value, error) {
 	if err != nil {
 		return nil, err
 	}
+	name, whole := "", stepsOf(by.Whole)
 	hashed := rules{volatile: stepsOf(by.Volatile), ordered: stepsOf(by.Ordered)}
-	return by.appendRewritten(make([]byte, 0, len(stored)), root, "", stepsOf(by.Whole), hashed)
+	for _, next := range at.steps {
+		if next.kind == member {
+			name = next.name
+		} else {
+			next = step{kind: every}
+		}
+		if named(whole) {
+			break // a value inside one that is replaced whole is replaced too
+		}
+		whole, hashed = following(whole, next), hashed.into(next)
+	}
+	return by.appendRewritten(make([]byte, 0, len(stored)), root, name, whole, hashed)
 }
 
 // appendRewritten appends the value n, rewritten, to to. name is the name of the

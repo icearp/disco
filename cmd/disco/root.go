@@ -180,6 +180,7 @@ func (p *program) root() *cobra.Command {
 	root.SetErr(p.stderr)
 	p.globals.add(root.PersistentFlags())
 	root.AddCommand(group("scan", "Scan accounts, and read what scans did", p.scanStart(), p.scanList(), p.scanShow(), p.scanUnits()))
+	root.AddCommand(group("db", "Look after the database", p.dbRedact()))
 	return root
 }
 
