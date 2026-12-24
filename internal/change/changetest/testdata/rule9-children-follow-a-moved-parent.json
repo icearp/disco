@@ -1,5 +1,5 @@
 {
- "About": "Rule 9: a parent that moves to another Region, with its children in the units of two Regions. A child with no unique ID is Deleted and Created, whichever unit finishes first: in scan 2 the unit that lost the child, and in scan 3 the unit that gained it. In scan 2 a resource with a unique ID also turns up under a parent that is itself new in the scan. It is Moved by its own Region and parent, and takes nothing from its parent's change. Candidate (not confirmed): the design lists this under \"What the change rules leave open\".",
+ "About": "Rule 9: a parent that moves to another Region, with its children in the units of two Regions. A child with no unique ID is Deleted and Created, whichever unit finishes first: in scan 2 the unit that lost the child, and in scan 3 the unit that gained it. In scan 2 a resource with a unique ID also turns up under a parent that is itself new in the scan. It is Moved by its own Region and parent, and takes nothing from its parent's change. Candidate (not confirmed), whether a child with no unique ID follows a moved parent by its type and name, as is decided for a renamed one and not built. The rest is a candidate too: the design lists it under \"What the change rules leave open\".",
  "Schemas": {
   "v1": {
    "Fields": [
