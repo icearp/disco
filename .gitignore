@@ -2,3 +2,5 @@
 # docs/architecture.md, under Repositories, says why none is committed.
 go.work
 go.work.sum
+# What `make size` builds.
+/bin/

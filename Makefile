@@ -3,7 +3,8 @@
 # same commands. The Go patch release and the vulnerability database
 # can still differ between the two.
 #
-# Each target runs in every Go module of the repository. A nested module is not part of
+# Each target runs in every Go module of the repository, but for `size`, because only the
+# core has an executable. A nested module is not part of
 # `./...` of the module above it, so each one is visited by name.
 
 MODULES := . plugin
@@ -12,6 +13,10 @@ MODULES := . plugin
 GOLANGCI_LINT_VERSION := 2.16.0
 GOVULNCHECK_VERSION := v1.11.0
 GO_LICENSES_VERSION := v2.0.1
+
+# The most bytes that the core's executable may have: its first measured size plus 10%.
+# Digits only: `size` fails for anything else.
+CORE_SIZE_BUDGET := 10043158
 
 # The licences a dependency may carry, each by the name go-licenses gives it. That is
 # the SPDX name, except BSD-0-Clause: SPDX calls that licence 0BSD.
@@ -30,11 +35,11 @@ endef
 
 # What every pull request must pass, and what a developer runs before a commit.
 .PHONY: check
-check: mod-check lint build test vuln licences
+check: mod-check lint build size test vuln licences
 
 # The full suite: `make check` with the slow tests. CI runs it on every push to main.
 .PHONY: check-full
-check-full: mod-check lint build test-full vuln licences
+check-full: mod-check lint build size test-full vuln licences
 
 # Changes nothing: fails when go.mod or go.sum is not tidy, or a downloaded module does
 # not match go.sum.
@@ -50,6 +55,23 @@ lint: golangci-lint-is-pinned
 .PHONY: build
 build:
 	$(call in_each_module,go build ./...)
+
+# Fails when the core's executable is larger than its budget. docs/architecture.md, under
+# Binary size, says how it was set. The build is for one system on every machine, because
+# the size differs from one system to another.
+.PHONY: size
+size:
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o bin/disco-linux-amd64 ./cmd/disco
+	@size=$$(wc -c < bin/disco-linux-amd64) || exit 1; \
+	echo "bin/disco-linux-amd64 has $$size bytes, and the budget is $(CORE_SIZE_BUDGET)."; \
+	if ! [ "$$size" -le "$(CORE_SIZE_BUDGET)" ]; then \
+		echo "error: the core is larger than its budget, or CORE_SIZE_BUDGET is not a number in digits alone."; \
+		echo "To see which packages a change links in, compare 'go list -deps ./cmd/disco' with and without it."; \
+		echo "Where they are the same, the linker may keep unused methods: build without -ldflags, and look for"; \
+		echo "reflect.Value.Method in the output of 'go tool nm'. Binary size, in docs/architecture.md, says why."; \
+		echo "The budget is raised only on purpose."; \
+		exit 1; \
+	fi
 
 # The race detector needs cgo and a C compiler.
 #

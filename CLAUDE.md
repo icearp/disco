@@ -143,13 +143,13 @@ with `file:line` and the item it breaks. Do not fix it unasked.
 - Before every commit, in this order:
   1. `make check` passes. It runs, in both Go modules: a check that `go.mod` is tidy
      and that the modules match `go.sum`, `golangci-lint` with `.golangci.yml`, the
-     build, the tests with the race detector, `govulncheck`, and the licence check. Two
-     tests differ in `make check-full`, which CI runs on every push to main:
+     build, the tests with the race detector, `govulncheck`, and the licence check. And it
+     checks the core's size against its budget. Two tests differ in `make check-full`,
+     which CI runs on every push to main:
      `.claude/rules/ci.instructions.md`, under Speed, names them. The
      `Makefile` pins the version of each tool. The complexity limit is 15 per function, and nothing outside
      test files is exempt: never silence `gocyclo`, `gocognit` or `funlen` with `nolint`.
-     Not in `make check`: two checks the design requires of CI, which are `whydeadcode`
-     on each binary and the size budget.
+     Not in `make check`: `whydeadcode` on each binary, which the design requires of CI.
   2. An adversarial review, described below, has run on the diff. If the review leads
      to a change, run step 1 again before you commit.
 
