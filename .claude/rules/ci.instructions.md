@@ -15,8 +15,8 @@ paths:
   split into jobs, the jobs together run every part of the target that the event runs.
   Add a check to the `Makefile`, never to the workflow alone: a check that exists only
   in CI cannot be run before a push.
-- Every target runs in each Go module, the core and `plugin/`. A nested module is not
-  part of `./...` of the module above it.
+- Every target runs in each Go module, the core and `plugin/`, but for `size`: only the
+  core has an executable. A nested module is not part of `./...` of the module above it.
 - A check must be able to fail. Before you add one, run it on a deliberate mistake and
   see it fail, and say in the pull request what the mistake was.
 - Never make a failing check pass by hiding it: no `|| true`, no `continue-on-error`,
