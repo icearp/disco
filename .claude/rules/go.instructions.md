@@ -121,7 +121,9 @@ paths:
   an import that the build on the checking machine leaves out: a file for another
   operating system or architecture, a file behind a build tag, a file for cgo switched
   the other way. And it reads one file for a package, the nearest in which it
-  recognises a licence, so it does not read another licence file beside or above it.
+  recognises a licence, so it does not read another licence file beside or above it. It
+  names a text by the licence that the text resembles, so a restriction added to a
+  licence's text passes. And it skips a package whose import path ends in `.test`.
 - When the licence check fails, ask the project owner. Do not change the `licences`
   target of the `Makefile` or its list. Do not move the import or the code to where the
   check does not look, such as a file for another operating system or a copy of the
