@@ -808,7 +808,6 @@ func storedCopyIsRefreshed(t *testing.T, p *played) {
 		record.ResourceType, record.SubAccountId, record.RegionId = "T::Other", "444455556666", "us-east-1"
 		record.ParentResourceId, record.UniqueId, record.CreatedTime = "thing/parent", "u-1", "2026-11-30T00:00:00Z"
 		record.ManagedBy, record.OwnerAccountId, record.OwnerAccountName = "ServiceProvider", "444455556666", "shared"
-		record.KeepIfReferenced = true
 	})
 	scanId := p.scan()
 	p.complete(scanId, &run{subAccount: "444455556666", region: "us-east-1", records: []store.Record{moved}})

@@ -99,7 +99,9 @@ func (r Runner) Run(ctx context.Context, units []Unit) ([]Result, error) {
 		return s.results, err
 	}
 	later, stopped := s.passes(flight)
-	// A scan that was cut short has not seen every reference, so it drops nothing.
+	// A scan that was cut short drops nothing, because it can lack most references. One with
+	// a unit that failed does: an item that only this unit names is then left out, until a
+	// scan in which it does not fail.
 	if stopped == nil && flight.Err() == nil {
 		later = append(later, r.Into.DropUnreferenced(flight, units[0].ScanId, r.Now()))
 	}

@@ -23,8 +23,15 @@ func unusedTests() map[string]func(*testing.T, *played) {
 		"AMarkedResourceThatWasReplaced":  markedAndReplaced,
 		"AMarkedResourceThatIsNamed":      markedAndNamed,
 		"DroppingWithoutALock":            dropWithoutALock,
+		"DroppingBesideAnotherScan":       dropBesideAnotherScan,
+		"ANameAtAnotherProvider":          namedAtAnotherProvider,
 		"AMarkedResourceUsedByItsOwnType": markedAndUsedByItsOwnType,
 		"AResourceThatLosesItsMark":       markThatGoes,
+		"AMarkedParent":                   markedParent,
+		"MarkedResourcesInARing":          markedInARing,
+		"AMarkedResourceWithNoUniqueId":   markedWithoutUniqueId,
+		"AnItemThatAccountsShare":         sharedByAccounts,
+		"AnItemThatTheProviderShares":     sharedByTheProvider,
 	}
 }
 
@@ -120,9 +127,10 @@ func markedAndNamed(t *testing.T, p *played) {
 	p.complete(first, &run{region: "west", collector: "t.other", records: []store.Record{
 		p.thing("other/user", `{"Routes":[{"Target":"u-1"},{"Target":"over u-2"}]}`, ofOther),
 	}})
-	p.complete(first, &run{region: "east", collector: "t.other", records: []store.Record{p.thing("other/far", `{"Target":"u-2"}`, ofOther)}})
+	p.complete(first, &run{region: "east", collector: "t.other", records: []store.Record{p.thing("other/far", `{"Target":"u-2","Own":"u-4"}`, ofOther)}})
+	p.complete(first, &run{region: "east", records: []store.Record{named("u-4")}})
 	p.drop(first)
-	p.wantStored(true, "thing/u-1")
+	p.wantStored(true, "thing/u-1", "thing/u-4")
 	p.wantStored(false, "thing/u-2", "thing/u-3")
 
 	second := p.scan()
@@ -260,7 +268,7 @@ func markedAndReplaced(t *testing.T, p *played) {
 }
 
 // markThatGoes covers an item that arrives without its mark: it stays, and the store
-// gives it back without one.
+// gives it back without one, and with one when the mark arrives again.
 func markThatGoes(t *testing.T, p *played) {
 	t.Helper()
 
@@ -270,6 +278,10 @@ func markThatGoes(t *testing.T, p *played) {
 	p.drop(scanId)
 	if got, found := p.current(provider, "thing/a"); !found || got.KeepIfReferenced {
 		t.Errorf("the store has the item: %t, marked: %t, want it without the mark", found, got.KeepIfReferenced)
+	}
+	p.complete(p.scan(), &run{records: []store.Record{p.thing("thing/a", `{}`, marked)}})
+	if got, found := p.current(provider, "thing/a"); !found || !got.KeepIfReferenced {
+		t.Errorf("the store has the item: %t, marked: %t, want it with the mark again", found, got.KeepIfReferenced)
 	}
 }
 
@@ -286,4 +298,130 @@ func dropWithoutALock(t *testing.T, p *played) {
 		}
 	}
 	p.wantStored(true, "thing/unused")
+}
+
+// markedParent covers an item that only its child refers to, by the child's
+// ParentResourceId: it stays while the child exists, and is deleted with it.
+func markedParent(t *testing.T, p *played) {
+	t.Helper()
+
+	first := p.scan()
+	parent := &run{records: []store.Record{p.thing("thing/parent", `{}`, marked)}}
+	p.complete(first, parent)
+	child := p.thing("other/child", `{}`, ofOther, func(record *store.Record) { record.ParentResourceId = "thing/parent" })
+	p.complete(first, &run{collector: "t.other", records: []store.Record{child}})
+	p.drop(first)
+	p.wantStored(true, "thing/parent", "other/child")
+
+	second := p.scan()
+	p.complete(second, &run{records: parent.records})
+	p.complete(second, &run{collector: "t.other"})
+	ended := p.drop(second)
+	p.wantStored(false, "thing/parent", "other/child")
+	logged := p.periods(second)
+	if want := (period{change.Deleted, "thing/parent", "", logged[0].start, ended}); len(logged) != 2 || logged[1] != want {
+		t.Errorf("the scan logged %v, want %v last", logged, want)
+	}
+}
+
+// markedInARing covers marked items of two types that refer to each other, and to which
+// nothing else refers: they are not in use.
+func markedInARing(t *testing.T, p *played) {
+	t.Helper()
+
+	scanId := p.scan()
+	p.complete(scanId, &run{records: []store.Record{p.thing("thing/a", `{}`, marked, to("other/b"))}})
+	p.complete(scanId, &run{collector: "t.other", records: []store.Record{p.thing("other/b", `{}`, ofOther, marked, to("thing/a"))}})
+	p.drop(scanId)
+	p.wantStored(false, "thing/a", "other/b")
+}
+
+// markedWithoutUniqueId covers an item with no unique ID: a null in another resource does
+// not name it, and neither does the name of a member.
+func markedWithoutUniqueId(t *testing.T, p *played) {
+	t.Helper()
+
+	scanId := p.scan()
+	p.complete(scanId, &run{records: []store.Record{p.thing("thing/a", `{}`, marked), p.thing("thing/b", `{}`, marked, withUniqueId("u-b"))}})
+	p.complete(scanId, &run{collector: "t.other", records: []store.Record{p.thing("other/user", `{"Target":null,"Text":"null","u-b":"a name"}`, ofOther)}})
+	p.drop(scanId)
+	p.wantStored(false, "thing/a", "thing/b")
+}
+
+// sharedByAccounts covers an item that its owner shares with another Sub Account, which
+// sends it with a mark: the row stays the owner's, whoever is scanned first or last, and no
+// scan logs a change of it.
+func sharedByAccounts(t *testing.T, p *played) {
+	t.Helper()
+
+	const guest = "444455556666"
+	of := func(account string) func(*store.Record) {
+		return func(record *store.Record) { record.SubAccountId = account }
+	}
+	asGuest := &run{subAccount: guest, records: []store.Record{p.thing("thing/shared", `{"Seen":"by the guest"}`, marked, of(guest))}}
+	asOwner := &run{records: []store.Record{p.thing("thing/shared", `{"Seen":"by the owner"}`)}}
+	p.complete(p.scan(), asOwner)
+	for range 2 {
+		scanId := p.scan()
+		p.complete(scanId, asGuest)
+		p.drop(scanId)
+		if got, found := p.current(provider, "thing/shared"); !found || got.SubAccountId == guest || got.KeepIfReferenced {
+			t.Errorf("the store has the item: %t, as %+v, want the owner's", found, got)
+		}
+		p.wantPeriods(scanId)
+	}
+	scanId := p.scan()
+	p.complete(scanId, asOwner)
+	p.wantPeriods(scanId)
+}
+
+// sharedByTheProvider covers an item of the provider that two Sub Accounts send with the
+// one ResourceId: the row is that of the first, and a name in the other keeps it.
+func sharedByTheProvider(t *testing.T, p *played) {
+	t.Helper()
+
+	const second = "444455556666"
+	of := func(record *store.Record) { record.SubAccountId = second }
+	scanId := p.scan()
+	p.complete(scanId, &run{records: []store.Record{p.thing("thing/list", `{}`, marked, withUniqueId("pl-1"))}})
+	p.complete(scanId, &run{subAccount: second, records: []store.Record{p.thing("thing/list", `{}`, marked, withUniqueId("pl-1"), of)}})
+	p.complete(scanId, &run{subAccount: second, collector: "t.other", records: []store.Record{p.thing("other/user", `{"List":"pl-1"}`, ofOther, of)}})
+	p.drop(scanId)
+	p.wantStored(true, "thing/list")
+	if got, _ := p.current(provider, "thing/list"); got.SubAccountId == second {
+		t.Errorf("the item moved to the Sub Account %s", second)
+	}
+}
+
+// dropBesideAnotherScan covers a scan of another Sub Account that runs at the same time: its
+// items stay, because its references can still come.
+func dropBesideAnotherScan(t *testing.T, p *played) {
+	t.Helper()
+
+	const elsewhere = "444455556666"
+	first := p.scan()
+	p.complete(first, &run{subAccount: elsewhere, records: []store.Record{
+		p.thing("thing/elsewhere", `{}`, marked, func(record *store.Record) { record.SubAccountId = elsewhere }),
+	}})
+	second, err := p.store.BeginScan(t.Context(), store.NewScan{Started: p.clock.next()})
+	if err != nil {
+		t.Fatalf("BeginScan gave the error %v", err)
+	}
+	p.complete(second, &run{records: []store.Record{p.thing("thing/here", `{}`, marked)}})
+	p.drop(second)
+	p.wantStored(true, "thing/elsewhere")
+	p.wantStored(false, "thing/here")
+}
+
+// namedAtAnotherProvider covers a text in a resource of another service provider that is by
+// chance the unique ID of an item: it does not name that item.
+func namedAtAnotherProvider(t *testing.T, p *played) {
+	t.Helper()
+
+	scanId := p.scan()
+	p.complete(scanId, &run{records: []store.Record{p.thing("thing/a", `{}`, marked, withUniqueId("u-1"))}})
+	p.complete(scanId, &run{provider: "Another", records: []store.Record{p.thing("thing/b", `{}`, marked, withUniqueId("u-2"))}})
+	p.complete(scanId, &run{provider: "Another", collector: "t.other", records: []store.Record{p.thing("other/user", `{"Name":"u-1"}`, ofOther)}})
+	p.drop(scanId)
+	p.wantStored(false, "thing/a")
 }
