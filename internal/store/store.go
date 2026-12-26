@@ -210,9 +210,10 @@ const (
 )
 
 // QuotaType is the resource type of a quota. A store keeps a quota as it keeps a resource,
-// with its versions and its changes, and its views tell the two apart. The first scan
-// logs no Discovered change for one: a provider has thousands of quotas, and they would
-// bury what the account holds.
+// with its versions and its changes, and its views tell the two apart. The only
+// change that a store logs of one is Modified. A quota comes or goes when the provider
+// changes its list, or when the plugin covers more services. That is no change in the
+// account, and it can be thousands of quotas at once.
 const QuotaType = "Quota"
 
 // Unit is one scan unit as a store needs to know it: one collector run in one scope,

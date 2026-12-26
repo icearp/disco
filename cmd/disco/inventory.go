@@ -116,7 +116,7 @@ func (p *program) changeList() *cobra.Command {
 				return fmt.Errorf("--change-type: %w", err)
 			}
 			changes, err := database.Changes(ctx, string(since), types,
-				p.columnsFor("ScanId", "ChangePeriodEnd", "ChangeType", "ResourceType", "ResourceId", "ResourceName", "Diff")...)
+				p.columnsFor("ScanId", "ChangePeriodEnd", "ChangeType", "RegionId", "ResourceType", "ResourceId", "QuotaId", "ResourceName", "Diff")...)
 			if err != nil {
 				return fmt.Errorf("list the changes: %w", err)
 			}

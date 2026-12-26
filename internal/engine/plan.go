@@ -262,6 +262,24 @@ func checked(catalog []plugin.Collector) error {
 			return err
 		}
 	}
+	return checkedQuotas(catalog)
+}
+
+// checkedQuotas returns ErrBadCatalog for two entries of one Level that send quotas. The
+// claim of each would be for all quotas of the scope, so each would take away those of the
+// other.
+func checkedQuotas(catalog []plugin.Collector) error {
+	ofQuotas := map[plugin.Level]string{}
+	for _, collector := range catalog {
+		if len(collector.ResourceTypes) > 0 {
+			continue
+		}
+		if other, twice := ofQuotas[collector.Level]; twice {
+			return fmt.Errorf("%w: %s and %s both have no resource type, which says that they send all quotas, and both are %s",
+				ErrBadCatalog, other, collector.CollectorId, collector.Level)
+		}
+		ofQuotas[collector.Level] = collector.CollectorId
+	}
 	return nil
 }
 

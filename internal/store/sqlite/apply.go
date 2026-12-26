@@ -8,7 +8,6 @@ import (
 
 	"github.com/icearp/disco/internal/canon"
 	"github.com/icearp/disco/internal/change"
-	"github.com/icearp/disco/internal/store"
 )
 
 // fromStaged ends a statement that takes its values from one staged record s.
@@ -54,9 +53,6 @@ func (v *view) add(ctx context.Context, step change.Step) error {
 	}
 	if err := v.insertVersion(ctx, key, 1, resourceId); err != nil {
 		return err
-	}
-	if step.ChangeType == change.Discovered && step.Record.ResourceType == store.QuotaType {
-		return nil
 	}
 	// A resource that is Created was absent when the unit last ran to its end. A
 	// Discovered one has no earlier state, and its unit no such run.
@@ -344,7 +340,8 @@ type entry struct {
 	diff []canon.Entry
 }
 
-// log writes one change of the unit.
+// log writes one change of the unit. Of a quota it writes only that it was modified, as
+// store.QuotaType has it.
 func (v *view) log(ctx context.Context, logged entry) error {
 	var diff sql.NullString
 	if len(logged.diff) > 0 {
@@ -357,10 +354,14 @@ func (v *view) log(ctx context.Context, logged entry) error {
 	const insert = `
 INSERT INTO Change (
   ScanId, ChangePeriodStart, ChangePeriodEnd, ChangeType, ResourceKey, ResourceId, PreviousResourceId, Diff)
-VALUES (?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?)`
-	changed, err := v.exec(ctx, insert, v.staging.unit.ScanId, logged.since, timeText(v.ending.Ended),
+SELECT ?1, ?2, ?3, ?4, ?5, ?6, NULLIF(?7, ''), ?8
+WHERE ?4 = 'Modified' OR NOT EXISTS (SELECT 1 FROM Resource WHERE ResourceKey = ?5 AND ResourceType = 'Quota')`
+	_, err := v.exec(ctx, insert, v.staging.unit.ScanId, logged.since, timeText(v.ending.Ended),
 		logged.changeType, logged.key, logged.resourceId, logged.previous, diff)
-	return one(changed, err, "log the change of", logged.resourceId)
+	if err != nil {
+		return fmt.Errorf("log the change of %s: %w", logged.resourceId, err)
+	}
+	return nil
 }
 
 // finish writes the unit's outcome and removes its staged records. A unit that is

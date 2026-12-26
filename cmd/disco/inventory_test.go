@@ -49,8 +49,8 @@ func TestTheListOfChanges(t *testing.T) {
 	i.want(0, "change", "list", "--since", "1", "--exit-code")
 	i.want(0, "scan", "start", "fake", "--things", "1")
 	run := i.want(exitChanges, "change", "list", "--since", "1", "--exit-code")
-	wantMatch(t, "stdout", run.stdout, `^ScanId +ChangePeriodEnd +ChangeType +ResourceType +ResourceId +ResourceName +Diff\n`+
-		`2 +\S+Z +Deleted +Fake::Thing +fake:fake-region-1:123456789012:thing/1 +thing 1 +-\n$`)
+	wantMatch(t, "stdout", run.stdout, `^ScanId +ChangePeriodEnd +ChangeType +RegionId +ResourceType +ResourceId +QuotaId +ResourceName +Diff\n`+
+		`2 +\S+Z +Deleted +fake-region-1 +Fake::Thing +fake:fake-region-1:123456789012:thing/1 +- +thing 1 +-\n$`)
 	if run.stderr != "" {
 		t.Errorf("a list with changes says %q on stderr", run.stderr)
 	}

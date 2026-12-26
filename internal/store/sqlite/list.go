@@ -28,11 +28,12 @@ ORDER BY ServiceProviderName, SubAccountId, RegionId, ResourceType, ResourceId`
 
 // Quotas returns the quotas that exist, with columns of CurrentQuota.
 func (s *Store) Quotas(ctx context.Context, filter store.QuotaFilter, columns ...string) (store.List, error) {
-	// A limit of zero that is passed counts as used up.
+	// A limit of zero has no percentage. One that is passed is to be seen, so it counts as
+	// used up. The usage is multiplied first, so that 29 of 100 is 29 percent and no less.
 	const find = `
-FROM (SELECT *, CASE WHEN QuotaLimit > 0 THEN QuotaUsage * 1.0 / QuotaLimit WHEN QuotaUsage > 0 THEN 1.0 ELSE QuotaUsage END AS Utilization
+FROM (SELECT *, CASE WHEN QuotaLimit > 0 THEN QuotaUsage * 100.0 / QuotaLimit WHEN QuotaUsage > 0 THEN 100.0 ELSE QuotaUsage END AS Utilization
   FROM CurrentQuota)
-WHERE ?1 IS NULL OR Utilization * 100 >= ?1
+WHERE ?1 IS NULL OR Utilization >= ?1
 ORDER BY Utilization DESC NULLS LAST, ServiceProviderName, SubAccountId, RegionId, ApiService, QuotaId`
 	if len(columns) == 0 {
 		columns = []string{

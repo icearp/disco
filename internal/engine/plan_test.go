@@ -103,7 +103,10 @@ func TestACatalogThatCannotBePlanned(t *testing.T) {
 
 	orphan := entry("a.b", plugin.PerRegion)
 	orphan.Parents = []string{"a.a"}
+	quotas, others := entry("a.a", plugin.PerRegion), entry("a.b", plugin.PerRegion)
+	quotas.ResourceTypes, others.ResourceTypes = nil, nil
 	catalogs := map[string][]plugin.Collector{
+		"TwoOfQuotasOfOneLevel":       {quotas, others},
 		"AParentThatIsNotInRunsAfter": {entry("a.a", plugin.PerRegion), orphan},
 		"NoEntry":                     {},
 		"ACycle":                      {entry("a.a", plugin.PerRegion, "a.c"), entry("a.b", plugin.PerRegion, "a.a"), entry("a.c", plugin.PerRegion, "a.b")},
