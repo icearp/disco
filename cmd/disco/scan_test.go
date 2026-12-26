@@ -257,6 +257,24 @@ func TestExpiredCredentials(t *testing.T) {
 	}
 }
 
+// The same section: the printed command has a time-out only where one was given, and a zero that
+// was given stays, because without it the command would have the default one.
+func TestTheTimeOutOfTheCommandToRunAgain(t *testing.T) {
+	t.Parallel()
+
+	i := install(t)
+	for given, want := range map[string]string{"": "", "--unit-timeout=0": " --unit-timeout 0s"} {
+		args := []string{"scan", "start", "fake", "--regions=2", "--profile", profileExpired}
+		if given != "" {
+			args = append(args, given)
+		}
+		command := printed(t, i.want(exitExpired, args...).stderr)
+		if !strings.Contains(command, want) || strings.Contains(command, "--unit-timeout") != (want != "") {
+			t.Errorf("with %q the command is %q, want%q in it, or no time-out for an empty one", given, command, want)
+		}
+	}
+}
+
 // docs/architecture.md, "CLI surface", at One identity per scan: one scan for each
 // value, in sequence. One that does not succeed does not keep the next from running, and
 // its code is the run's.
@@ -682,7 +700,7 @@ func TestTheHelpListsTheProvidersOptions(t *testing.T) {
 
 	i := install(t)
 	run := i.want(0, "scan", "start", "fake", "--help")
-	for _, want := range []string{"--profile", "--things", "--fail-on", "--db", "(default 16)", `(default "warn")`} {
+	for _, want := range []string{"--profile", "--things", "--fail-on", "--db", "(default 32)", "(default 5m0s)", `(default "warn")`} {
 		if !strings.Contains(run.stdout, want) {
 			t.Errorf("the help lacks %s:\n%s", want, run.stdout)
 		}

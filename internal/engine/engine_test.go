@@ -1166,8 +1166,8 @@ func TestAUnitThatOutlivesItsTimeOut(t *testing.T) {
 // TestTheTimeOutCountsOnlyTheProvidersSilence covers "Time-outs measure the plugin"
 // under "Transports" in the design and "The clock runs only while the core is ready
 // to read" under "Operations": the time that the core takes over a record does not
-// count, the silences of the provider add up over the unit, and a unit with no
-// time-out waits. The clock of each case is fake.
+// count, each silence of the provider counts by itself, and a unit with no time-out
+// waits. The clock of each case is fake.
 func TestTheTimeOutCountsOnlyTheProvidersSilence(t *testing.T) {
 	t.Parallel()
 
@@ -1185,9 +1185,8 @@ func TestTheTimeOutCountsOnlyTheProvidersSilence(t *testing.T) {
 		records int
 	}{
 		{name: "TheCoreIsSlow", staging: 3 * timeout, timeout: timeout, outcome: store.Complete, records: 2},
-		{name: "ThreeSilencesWithinTheTimeOut", silence: timeout / 4, timeout: timeout, outcome: store.Complete, records: 2},
-		{name: "ThreeSilencesThatAddUpToMore", silence: 2 * timeout / 5, timeout: timeout, outcome: store.Partial, records: 2},
-		{name: "TwoSilencesThatAddUpToMore", silence: 3 * timeout / 5, timeout: timeout, outcome: store.Partial, records: 1},
+		{name: "ThreeSilencesThatAddUpToMore", silence: 9 * timeout / 10, timeout: timeout, outcome: store.Complete, records: 2},
+		{name: "OneSilenceThatIsLonger", silence: 11 * timeout / 10, timeout: timeout, outcome: store.Failed},
 		{name: "NoTimeOut", silence: 100 * timeout, outcome: store.Complete, records: 2},
 		{name: "ATimeOutBelowZero", silence: timeout, timeout: -timeout, outcome: store.Complete, records: 2},
 	}
