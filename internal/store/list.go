@@ -65,6 +65,13 @@ type ResourceFilter struct {
 	Tags []Tag
 }
 
+// QuotaFilter says which quotas to list.
+type QuotaFilter struct {
+	// MinUtilization leaves out the quotas of whose limit less than this many percent is
+	// used, and those that have no usage. It is nil to leave none out.
+	MinUtilization *float64
+}
+
 // ChangeFilter says which changes to list.
 type ChangeFilter struct {
 	// AfterScanId leaves out the changes of this scan and of those before it.

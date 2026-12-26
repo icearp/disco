@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"iter"
 	"maps"
+	"math"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -224,7 +225,12 @@ func (p *played) unit() engine.Unit {
 
 // run runs the tests' unit against a script.
 func (p *played) run(ctx context.Context, script scripted) (engine.Ended, error) {
-	return engine.Runner{Redactor: redact.None{}, From: script, Into: p.store, Now: p.now}.RunUnit(ctx, p.unit())
+	return engineOf(p, script).RunUnit(ctx, p.unit())
+}
+
+// engineOf returns the engine that reads a script into the tests' store.
+func engineOf(p *played, script scripted) engine.Runner {
+	return engine.Runner{Redactor: redact.None{}, From: script, Into: p.store, Now: p.now}
 }
 
 // complete runs the tests' unit in a new scan with these resources and the complete
@@ -721,22 +727,30 @@ func TestARecordTheCoreRefuses(t *testing.T) {
 		name   string
 		record plugin.Record
 		cause  error
+		// ofQuotas runs the case with a collector of quotas.
+		ofQuotas bool
 	}{
-		{"NotStorable", thing("refused", `{"Secret":"hunter2","Secret":"again"}`), canon.ErrNotStorable},
-		{"WithANameThatIsNotStorable", misnamed, canon.ErrNotStorable},
-		{"WithATagThatIsNotStorable", mistagged, canon.ErrNotStorable},
-		{"WithAnUnreadCallThatIsNotStorable", unreadable, canon.ErrNotStorable},
-		{"WithAnEdgeWhosePathIsNoPath", pathless, canon.ErrNotStorable},
-		{"OfAnotherSubAccount", elsewhere, engine.ErrOtherSubAccount},
-		{"OfNoSubAccount", nowhere, engine.ErrOtherSubAccount},
-		{"WithoutAResourceId", nameless, store.ErrNoResourceId},
-		{"AQuota", plugin.Quota{QuotaId: "q-1", SubAccountId: account}, engine.ErrNotStoredYet},
+		{"NotStorable", thing("refused", `{"Secret":"hunter2","Secret":"again"}`), canon.ErrNotStorable, false},
+		{"WithANameThatIsNotStorable", misnamed, canon.ErrNotStorable, false},
+		{"WithATagThatIsNotStorable", mistagged, canon.ErrNotStorable, false},
+		{"WithAnUnreadCallThatIsNotStorable", unreadable, canon.ErrNotStorable, false},
+		{"WithAnEdgeWhosePathIsNoPath", pathless, canon.ErrNotStorable, false},
+		{"OfAnotherSubAccount", elsewhere, engine.ErrOtherSubAccount, false},
+		{"OfNoSubAccount", nowhere, engine.ErrOtherSubAccount, false},
+		{"WithoutAResourceId", nameless, store.ErrNoResourceId, false},
+		{"AQuotaOfACollectorOfResources", plugin.Quota{QuotaId: "refused", SubAccountId: account}, engine.ErrMisplacedQuota, false},
+		{"AQuotaOfAnotherSubAccount", plugin.Quota{QuotaId: "refused", SubAccountId: "444455556666"}, engine.ErrOtherSubAccount, true},
+		{"AQuotaWithoutAnId", plugin.Quota{SubAccountId: account}, store.ErrNoResourceId, true},
+		{"AQuotaWithALimitThatIsNoNumber", plugin.Quota{QuotaId: "refused", SubAccountId: account, QuotaLimit: math.NaN()}, canon.ErrNotStorable, true},
 	}
 	for _, refusal := range refusals {
 		t.Run(refusal.name+"First", func(t *testing.T) {
 			t.Parallel()
 
 			p := play(t)
+			if refusal.ofQuotas {
+				p.collector.ResourceTypes = nil
+			}
 			p.scan()
 			ended, err := p.run(t.Context(), scripted{records: []plugin.Record{refusal.record, thing("after", `{}`)}, claim: true})
 			if err != nil {
@@ -750,6 +764,9 @@ func TestARecordTheCoreRefuses(t *testing.T) {
 			t.Parallel()
 
 			p := play(t)
+			if refusal.ofQuotas {
+				p.collector.ResourceTypes = nil
+			}
 			p.scan()
 			var taken int
 			script := scripted{records: []plugin.Record{thing("before", `{}`), refusal.record, thing("after", `{}`)}, claim: true, yielded: &taken}

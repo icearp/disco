@@ -70,7 +70,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"ARecordOfAnotherSubAccount":  otherSubAccount,
 		"ProvidersAreApart":           providersAreApart,
 	}
-	for _, tests := range []map[string]func(*testing.T, *played){unitTests, lockTests(), scanTests(), listTests(), unusedTests()} {
+	for _, tests := range []map[string]func(*testing.T, *played){unitTests, lockTests(), scanTests(), listTests(), unusedTests(), quotaTests()} {
 		for name, test := range tests {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -107,6 +107,9 @@ type run struct {
 	// has a name that sorts after t.thing, so that a backend which reads the runs of
 	// any collector meets the wrong one first.
 	collector string
+
+	// types are the resource types of the unit, where they are not those of its collector.
+	types []string
 
 	// subAccount is the unit's Sub Account: 111122223333 unless a test names another.
 	subAccount string
@@ -188,6 +191,9 @@ func (p *played) begin(scanId int64, unit *run) store.Staging {
 	if unit.collector == "" {
 		unit.collector, resourceType = "t.thing", "T::Thing"
 	}
+	if unit.types == nil {
+		unit.types = []string{resourceType}
+	}
 	if unit.subAccount == "" {
 		unit.subAccount = "111122223333"
 	}
@@ -197,7 +203,7 @@ func (p *played) begin(scanId int64, unit *run) store.Staging {
 	}
 	staging, err := p.store.BeginUnit(p.t.Context(), store.Unit{
 		ScanId: scanId, ServiceProviderName: unit.provider, CollectorId: unit.collector, ServiceName: "Test Service",
-		SubAccountId: unit.subAccount, RegionId: unit.region, ResourceTypes: []string{resourceType},
+		SubAccountId: unit.subAccount, RegionId: unit.region, ResourceTypes: unit.types,
 		Schema: p.schema(), Replacement: map[string]string{"T::Thing": "UniqueId"}, Started: unit.started.In(elsewhere()),
 	})
 	if err != nil {

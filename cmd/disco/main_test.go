@@ -30,6 +30,8 @@ const (
 	crashVariable = "DISCOTEST_CRASH"
 	// noPolicyVariable has the plugin state no policy.
 	noPolicyVariable = "DISCOTEST_NO_POLICY"
+	// quotasVariable has the plugin collect three quotas and no resource.
+	quotasVariable = "DISCOTEST_QUOTAS"
 )
 
 // What a scan meets in the second Region, by the value of --profile.
@@ -59,7 +61,11 @@ func TestMain(m *testing.M) {
 			}
 			<-time.After(time.Minute)
 		}
-		if err := plugin.Serve(profiled{fakeprovider.New()}); err != nil {
+		var served plugin.Provider = profiled{fakeprovider.New()}
+		if os.Getenv(quotasVariable) != "" {
+			served = ofQuotas{fakeprovider.New()}
+		}
+		if err := plugin.Serve(served); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -74,6 +80,39 @@ func TestMain(m *testing.M) {
 // tellRunning makes the file that runningVariable names.
 func tellRunning() error {
 	return os.WriteFile(os.Getenv(runningVariable), []byte(strconv.Itoa(os.Getpid())), 0o600) //nolint:gosec // the test names the file
+}
+
+// ofQuotas is the fake provider with a collector of quotas in place of its own.
+type ofQuotas struct{ plugin.Provider }
+
+func (o ofQuotas) Descriptor() plugin.Descriptor {
+	descriptor := o.Provider.Descriptor()
+	descriptor.Collectors = []plugin.Collector{{CollectorId: "fake.quota", ServiceName: "Fake Quotas", Level: plugin.PerRegion}}
+	return descriptor
+}
+
+func (o ofQuotas) Open(ctx context.Context, options map[string]string) (plugin.Session, error) {
+	session, err := o.Provider.Open(ctx, options)
+	return quotaSession{session}, err
+}
+
+type quotaSession struct{ plugin.Session }
+
+// Collect yields three quotas. Of the first the provider reports no usage. The others are used
+// up to their number, of a limit of ten.
+func (quotaSession) Collect(_ context.Context, unit plugin.Unit) iter.Seq2[plugin.Record, error] {
+	return func(yield func(plugin.Record, error) bool) {
+		for number, usage := range []*float64{nil, new(1.0), new(2.0)} {
+			quota := plugin.Quota{
+				QuotaId: fmt.Sprintf("q-%d", number), QuotaName: fmt.Sprintf("Things of kind %d", number), ApiService: "fake",
+				SubAccountId: unit.SubAccountId, RegionId: unit.RegionId, QuotaLimit: 10, QuotaUsage: usage,
+			}
+			if !yield(quota, nil) {
+				return
+			}
+		}
+		yield(plugin.Complete{}, nil)
+	}
 }
 
 // profiled is the fake provider with the option --profile, which selects an identity.

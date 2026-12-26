@@ -49,8 +49,8 @@ func TestTheListOfChanges(t *testing.T) {
 	i.want(0, "change", "list", "--since", "1", "--exit-code")
 	i.want(0, "scan", "start", "fake", "--things", "1")
 	run := i.want(exitChanges, "change", "list", "--since", "1", "--exit-code")
-	wantMatch(t, "stdout", run.stdout, `^ScanId +ChangePeriodEnd +ChangeType +ResourceType +ResourceId +ResourceName +Diff\n`+
-		`2 +\S+Z +Deleted +Fake::Thing +fake:fake-region-1:123456789012:thing/1 +thing 1 +-\n$`)
+	wantMatch(t, "stdout", run.stdout, `^ScanId +ChangePeriodEnd +ChangeType +RegionId +ResourceType +ResourceId +QuotaId +ResourceName +Diff\n`+
+		`2 +\S+Z +Deleted +fake-region-1 +Fake::Thing +fake:fake-region-1:123456789012:thing/1 +- +thing 1 +-\n$`)
 	if run.stderr != "" {
 		t.Errorf("a list with changes says %q on stderr", run.stderr)
 	}
@@ -151,5 +151,31 @@ func TestTheDiffOfAChange(t *testing.T) {
 		if err := printRows(p, list); err != nil || stdout.String() != want {
 			t.Errorf("%s is\n%s\nwith the error %v, want\n%s", form, stdout.String(), err, want)
 		}
+	}
+}
+
+// The same section: the limits, the most used first, with the filter on the utilization.
+func TestTheListOfQuotas(t *testing.T) {
+	t.Parallel()
+
+	i := install(t)
+	i.env = append(i.env, quotasVariable+"=1")
+	i.want(0, "scan", "start", "fake")
+	wantMatch(t, "stdout", i.want(0, "quota", "list").stdout, `^SubAccountId +RegionId +ApiService +QuotaId +QuotaName +QuotaLimit +QuotaUsage\n`+
+		`123456789012 +fake-region-1 +fake +q-2 +Things of kind 2 +10 +2\n.* q-1 .* 1\n.* q-0 +Things of kind 0 +10 +-\n$`)
+	if run := i.want(0, "quota", "list", "--min-utilization", "20", "--output", "csv"); strings.Count(run.stdout, "\n") != 2 || !strings.Contains(run.stdout, ",q-2,") {
+		t.Errorf("the quotas that are used to 20 percent are %q", run.stdout)
+	}
+	none := i.want(0, "quota", "list", "--min-utilization", "20.1", "--output", "json")
+	if none.stdout != "[]\n" || !strings.HasPrefix(none.stderr, "note: no quota in ") {
+		t.Errorf("no quota is printed as %q, with %q on stderr", none.stdout, none.stderr)
+	}
+	for _, args := range [][]string{{"quota", "list", "1"}, {"quota", "list", "--min-utilization", "-1"}, {"quota", "list", "--min-utilization", "NaN"}, {"quota", "list", "--min-utilization", ""}} {
+		if run := i.want(exitError, args...); run.stdout != "" {
+			t.Errorf("disco %q printed %q", args, run.stdout)
+		}
+	}
+	if run := i.want(0, "resource", "list"); strings.Contains(run.stdout, "q-1") {
+		t.Errorf("the resources hold a quota:\n%s", run.stdout)
 	}
 }

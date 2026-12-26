@@ -59,7 +59,8 @@ type Option struct {
 }
 
 // Collector is one entry of a plugin's catalog. It reads one or more resource types and
-// vouches for their completeness.
+// vouches for their completeness. One with no resource type reads quotas, and vouches for
+// all quotas of its scope. A catalog has at most one such entry of each Level.
 type Collector struct {
 	// CollectorId names the collector, as in "aws.ec2.instance".
 	CollectorId string `json:"CollectorId,omitempty"`

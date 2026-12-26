@@ -340,7 +340,8 @@ type entry struct {
 	diff []canon.Entry
 }
 
-// log writes one change of the unit.
+// log writes one change of the unit. Of a quota it writes only that it was modified, as
+// store.QuotaType has it.
 func (v *view) log(ctx context.Context, logged entry) error {
 	var diff sql.NullString
 	if len(logged.diff) > 0 {
@@ -352,11 +353,15 @@ func (v *view) log(ctx context.Context, logged entry) error {
 	}
 	const insert = `
 INSERT INTO Change (
-  ScanId, ChangePeriodStart, ChangePeriodEnd, ChangeType, EntityType, ResourceKey, ResourceId, PreviousResourceId, Diff)
-VALUES (?, ?, ?, ?, 'Resource', ?, ?, NULLIF(?, ''), ?)`
-	changed, err := v.exec(ctx, insert, v.staging.unit.ScanId, logged.since, timeText(v.ending.Ended),
+  ScanId, ChangePeriodStart, ChangePeriodEnd, ChangeType, ResourceKey, ResourceId, PreviousResourceId, Diff)
+SELECT ?1, ?2, ?3, ?4, ?5, ?6, NULLIF(?7, ''), ?8
+WHERE ?4 = 'Modified' OR NOT EXISTS (SELECT 1 FROM Resource WHERE ResourceKey = ?5 AND ResourceType = 'Quota')`
+	_, err := v.exec(ctx, insert, v.staging.unit.ScanId, logged.since, timeText(v.ending.Ended),
 		logged.changeType, logged.key, logged.resourceId, logged.previous, diff)
-	return one(changed, err, "log the change of", logged.resourceId)
+	if err != nil {
+		return fmt.Errorf("log the change of %s: %w", logged.resourceId, err)
+	}
+	return nil
 }
 
 // finish writes the unit's outcome and removes its staged records. A unit that is

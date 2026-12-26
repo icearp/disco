@@ -103,7 +103,10 @@ func TestACatalogThatCannotBePlanned(t *testing.T) {
 
 	orphan := entry("a.b", plugin.PerRegion)
 	orphan.Parents = []string{"a.a"}
+	quotas, others := entry("a.a", plugin.PerRegion), entry("a.b", plugin.PerRegion)
+	quotas.ResourceTypes, others.ResourceTypes = nil, nil
 	catalogs := map[string][]plugin.Collector{
+		"TwoOfQuotasOfOneLevel":       {quotas, others},
 		"AParentThatIsNotInRunsAfter": {entry("a.a", plugin.PerRegion), orphan},
 		"NoEntry":                     {},
 		"ACycle":                      {entry("a.a", plugin.PerRegion, "a.c"), entry("a.b", plugin.PerRegion, "a.a"), entry("a.c", plugin.PerRegion, "a.b")},
@@ -115,11 +118,16 @@ func TestACatalogThatCannotBePlanned(t *testing.T) {
 		"RunsAfterNoEntry":            {entry("a.a", plugin.PerRegion, "a.b")},
 		"RunsAfterAnotherLevel":       {entry("a.a", plugin.PerRegion, "a.b"), entry("a.b", plugin.PerSubAccount)},
 	}
+	ofAccount := quotas
+	ofAccount.CollectorId, ofAccount.Level = "a.c", plugin.PerSubAccount
+	places := []engine.Place{{SubAccountId: "111122223333", Regions: []string{"r-1"}}}
+	if units, err := engine.Plan(1, plugin.Descriptor{Key: "test", Collectors: []plugin.Collector{quotas, ofAccount}}, places, engine.Only{}); err != nil || len(units) != 2 {
+		t.Errorf("Plan gave %d units and the error %v for quotas of both Levels, want two units", len(units), err)
+	}
 	for name, catalog := range catalogs {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			places := []engine.Place{{SubAccountId: "111122223333", Regions: []string{"r-1"}}}
 			units, err := engine.Plan(1, plugin.Descriptor{Key: "test", Collectors: catalog}, places, engine.Only{})
 			if !errors.Is(err, engine.ErrBadCatalog) || units != nil {
 				t.Errorf("Plan gave %d units and the error %v, want none and engine.ErrBadCatalog", len(units), err)

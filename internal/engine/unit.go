@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/icearp/disco/internal/canon"
@@ -17,10 +18,6 @@ import (
 // ErrNoClaim is what ended a unit whose stream ended with no complete claim and no
 // error.
 var ErrNoClaim = errors.New("the stream ended without the complete claim")
-
-// ErrNotStoredYet is the error of a record that the core cannot store yet: a
-// [plugin.Quota]. One that was dropped without a word would read as one that was handled.
-var ErrNotStoredYet = errors.New("the core does not store quotas yet")
 
 // ErrBrokenStream is the error of a stream that the engine cannot read: one with a
 // record that is not a [plugin.Resource], a [plugin.Quota] or a [plugin.Complete]
@@ -190,7 +187,13 @@ func (r Runner) begin(ctx context.Context, unit Unit) (store.Staging, store.Unit
 	if r.Redactor == nil {
 		return nil, store.Unit{}, ErrNoRedactor
 	}
-	schema, err := schemaOf(unit.Collector)
+	types := unit.Collector.ResourceTypes
+	schemaFor := schemaOf
+	if len(types) == 0 {
+		// A collector that vouches for no resource type is one of quotas.
+		types, schemaFor = []string{store.QuotaType}, quotaSchema
+	}
+	schema, err := schemaFor(unit.Collector)
 	if err != nil {
 		return nil, store.Unit{}, err
 	}
@@ -198,7 +201,7 @@ func (r Runner) begin(ctx context.Context, unit Unit) (store.Staging, store.Unit
 		ScanId: unit.ScanId, ServiceProviderName: unit.ServiceProviderName,
 		CollectorId: unit.Collector.CollectorId, ServiceName: unit.Collector.ServiceName,
 		SubAccountId: unit.SubAccountId, RegionId: unit.RegionId,
-		ResourceTypes: unit.Collector.ResourceTypes, Schema: schema, Replacement: unit.Collector.Replacement,
+		ResourceTypes: types, Schema: schema, Replacement: unit.Collector.Replacement,
 		Started: r.Now(),
 	}
 	staging, err := r.Into.BeginUnit(ctx, stored)
@@ -309,7 +312,14 @@ func stage(ctx context.Context, staging store.Staging, record plugin.Record, uni
 		got.claim = true
 		return nil, nil
 	case plugin.Quota:
-		return ErrNotStoredYet, nil
+		if !slices.Contains(unit.ResourceTypes, store.QuotaType) {
+			return fmt.Errorf("the quota %q: %w", record.QuotaId, ErrMisplacedQuota), nil
+		}
+		resource, err := quotaAsResource(record)
+		if err != nil {
+			return fmt.Errorf("the quota %q: %w", record.QuotaId, err), nil
+		}
+		return stage(ctx, staging, resource, unit, redactor, got)
 	case plugin.Resource:
 		ready, err := storedRecord(record, unit, redactor)
 		if err != nil {
@@ -371,7 +381,7 @@ func byError(err error) Ended {
 // refused.
 func refusedByTheCore(err error) bool {
 	return errors.Is(err, canon.ErrNotStorable) || errors.Is(err, store.ErrNoResourceId) ||
-		errors.Is(err, ErrOtherSubAccount) || errors.Is(err, ErrNotStoredYet)
+		errors.Is(err, ErrOtherSubAccount) || errors.Is(err, ErrMisplacedQuota)
 }
 
 // whenBusy gives the row of a unit whose write could not start: Failed, with nothing
@@ -387,7 +397,7 @@ func whenBusy(read Ended, busy error) Ended {
 // that could not be stored quotes parts of the record, so it is left out.
 func reason(cause error) string {
 	own := []error{
-		ErrUnitTimedOut, ErrNoClaim, plugin.ErrRecordCount, canon.ErrNotStorable, store.ErrNoResourceId, ErrOtherSubAccount, ErrNotStoredYet,
+		ErrUnitTimedOut, ErrNoClaim, plugin.ErrRecordCount, canon.ErrNotStorable, store.ErrNoResourceId, ErrOtherSubAccount, ErrMisplacedQuota,
 	}
 	for _, sentinel := range own {
 		if errors.Is(cause, sentinel) {

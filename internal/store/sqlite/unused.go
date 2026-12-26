@@ -184,8 +184,8 @@ func drop(ctx context.Context, tx *sql.Tx, resource dropped, scanId int64, now t
 	// The reference went in an earlier scan, one that was cut short, or it was that of
 	// another item which this scan drops.
 	closeIt := []string{
-		`INSERT INTO Change (ScanId, ChangePeriodStart, ChangePeriodEnd, ChangeType, EntityType, ResourceKey, ResourceId)
-SELECT ?2, COALESCE(?5, f.ScanStart), ?3, ?4, 'Resource', r.ResourceKey, r.ResourceId
+		`INSERT INTO Change (ScanId, ChangePeriodStart, ChangePeriodEnd, ChangeType, ResourceKey, ResourceId)
+SELECT ?2, COALESCE(?5, f.ScanStart), ?3, ?4, r.ResourceKey, r.ResourceId
 FROM Resource r JOIN Scan f ON f.ScanId = r.FirstSeenScanId WHERE r.ResourceKey = ?1`,
 		"UPDATE ResourceVersion SET ValidToScanId = ?2 WHERE ResourceKey = ?1 AND ValidToScanId IS NULL",
 		"UPDATE Resource SET DeletedScanId = ?2 WHERE ResourceKey = ?1",

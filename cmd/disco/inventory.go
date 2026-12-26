@@ -6,6 +6,7 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -67,6 +68,38 @@ func (p *program) resourceList() *cobra.Command {
 	return list
 }
 
+func (p *program) quotaList() *cobra.Command {
+	const flag = "min-utilization"
+	var percent float64
+	var list *cobra.Command
+	list = &cobra.Command{
+		Use: "list", Short: "List the limits that providers set, the most used first", Args: cobra.NoArgs,
+		RunE: p.reads([]string{asTable, asJSON, asJSONLines, asCSV}, func(ctx context.Context, database *app.Database, _ []string) error {
+			var filter app.QuotaFilter
+			if list.Flags().Changed(flag) {
+				if percent < 0 || math.IsNaN(percent) {
+					return fmt.Errorf("--%s is %v; give a percentage of at least 0, as in 80", flag, percent)
+				}
+				filter.MinUtilization = &percent
+			}
+			quotas, err := database.Quotas(ctx, filter,
+				p.columnsFor("SubAccountId", "RegionId", "ApiService", "QuotaId", "QuotaName", "QuotaLimit", "QuotaUsage")...)
+			if err != nil {
+				return err //nolint:wrapcheck // it says what was read
+			}
+			if err := p.noteLatest(ctx, database); err != nil {
+				return err
+			}
+			if len(quotas.Rows) == 0 {
+				p.say("note: no quota in %s matches", database.Path())
+			}
+			return printRows(p, quotas)
+		}),
+	}
+	list.Flags().Float64Var(&percent, flag, 0, "list only the quotas of whose limit at least this `PERCENT` is used, which leaves out those whose usage the provider does not report")
+	return list
+}
+
 func (p *program) changeList() *cobra.Command {
 	var since filterText
 	var typeNames []string
@@ -83,7 +116,7 @@ func (p *program) changeList() *cobra.Command {
 				return fmt.Errorf("--change-type: %w", err)
 			}
 			changes, err := database.Changes(ctx, string(since), types,
-				p.columnsFor("ScanId", "ChangePeriodEnd", "ChangeType", "ResourceType", "ResourceId", "ResourceName", "Diff")...)
+				p.columnsFor("ScanId", "ChangePeriodEnd", "ChangeType", "RegionId", "ResourceType", "ResourceId", "QuotaId", "ResourceName", "Diff")...)
 			if err != nil {
 				return fmt.Errorf("list the changes: %w", err)
 			}
