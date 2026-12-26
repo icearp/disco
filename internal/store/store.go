@@ -379,6 +379,20 @@ type Store interface {
 	// none is left out.
 	CountChanges(ctx context.Context, scanId int64) (map[change.Type]int, error)
 
+	// Resources returns the resources that exist and that the filter lets through, with
+	// the named columns of CurrentResource, or with all of them where none is named. They
+	// are in the order of provider, Sub Account, Region, type and ResourceId.
+	Resources(ctx context.Context, filter ResourceFilter, columns ...string) (List, error)
+
+	// ChangeLog returns the changes that the filter lets through, the latest first, with
+	// the named columns of the view of that name, or with all of them where none is named.
+	ChangeLog(ctx context.Context, filter ChangeFilter, columns ...string) (List, error)
+
+	// ScansWithGaps returns the ScanIds of the scans that have a unit which did not read
+	// all that it was to read, the latest first: one that ended as Partial, Denied, Failed
+	// or NotRun, or that has unread calls.
+	ScansWithGaps(ctx context.Context) ([]int64, error)
+
 	// UnitRuns returns the outcome rows of a scan, in the order the units first ended.
 	UnitRuns(ctx context.Context, scanId int64) ([]UnitRun, error)
 

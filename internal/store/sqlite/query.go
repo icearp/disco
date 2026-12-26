@@ -90,6 +90,33 @@ FROM ScanUnit WHERE ScanId = ? ORDER BY ScanUnitKey`
 	return runs, nil
 }
 
+// ScansWithGaps returns the scans that have a unit which did not read all.
+func (s *Store) ScansWithGaps(ctx context.Context) ([]int64, error) {
+	const find = `
+SELECT DISTINCT ScanId FROM ScanUnit WHERE Outcome IN (?, ?, ?, ?) OR UnreadCount > 0 ORDER BY ScanId DESC`
+	if err := s.open(); err != nil {
+		return nil, err
+	}
+	rows, err := s.read.QueryContext(ctx, find, store.Partial, store.Denied, store.Failed, store.NotRun)
+	if err != nil {
+		return nil, fmt.Errorf("read the scans with gaps: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck // rows.Err below has the error of the read
+
+	var found []int64
+	for rows.Next() {
+		var scanId int64
+		if err := rows.Scan(&scanId); err != nil {
+			return nil, fmt.Errorf("read the scans with gaps: %w", err)
+		}
+		found = append(found, scanId)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the scans with gaps: %w", err)
+	}
+	return found, nil
+}
+
 // Current returns the resource that exists under a ResourceId, with its current
 // version.
 func (s *Store) Current(ctx context.Context, serviceProviderName, resourceId string) (store.Record, bool, error) {
