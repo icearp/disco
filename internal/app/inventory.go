@@ -40,6 +40,15 @@ func (d *Database) Resources(ctx context.Context, filter ResourceFilter, columns
 	return d.store.Resources(ctx, filter, columns...) //nolint:wrapcheck // it says what was read
 }
 
+// QuotaFilter says which quotas to list.
+type QuotaFilter = store.QuotaFilter
+
+// Quotas returns the quotas that exist, the most used first, with the named columns, or
+// with all of them where none is named.
+func (d *Database) Quotas(ctx context.Context, filter QuotaFilter, columns ...string) (List, error) {
+	return d.store.Quotas(ctx, filter, columns...) //nolint:wrapcheck // it says what was read
+}
+
 // WithGaps returns the numbers of the scans that did not read all that they were to read,
 // the latest first: those that did not run to their end, and those with a unit that says so.
 // With since they are those that Changes covers with it.

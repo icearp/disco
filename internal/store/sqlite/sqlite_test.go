@@ -696,12 +696,12 @@ func TestStoredRows(t *testing.T) {
 			[]string{"1|1|References|Target|thing/b", "1|2|References|Target|thing/d"},
 		},
 		{
-			`SELECT ScanId, ChangeType, EntityType, ResourceKey, ResourceId, PreviousResourceId, Diff IS NOT NULL
+			`SELECT ScanId, ChangeType, ResourceKey, ResourceId, PreviousResourceId, Diff IS NOT NULL
 			 FROM Change ORDER BY ChangeId`,
 			[]string{
-				"1|Discovered|Resource|1|thing/a|∅|0", "1|Discovered|Resource|2|thing/b|∅|0", "1|Discovered|Resource|3|thing/c|∅|0",
-				"2|Modified|Resource|1|thing/a|∅|1", "2|Renamed|Resource|4|thing/d|thing/b|0", "2|Deleted|Resource|3|thing/c|∅|0",
-				"3|Replaced|Resource|5|thing/d|∅|0",
+				"1|Discovered|1|thing/a|∅|0", "1|Discovered|2|thing/b|∅|0", "1|Discovered|3|thing/c|∅|0",
+				"2|Modified|1|thing/a|∅|1", "2|Renamed|4|thing/d|thing/b|0", "2|Deleted|3|thing/c|∅|0",
+				"3|Replaced|5|thing/d|∅|0",
 			},
 		},
 		{

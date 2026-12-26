@@ -181,6 +181,7 @@ func (p *program) root() *cobra.Command {
 	p.globals.add(root.PersistentFlags())
 	root.AddCommand(group("scan", "Scan accounts, and read what scans did", p.scanStart(), p.scanList(), p.scanShow(), p.scanUnits()))
 	root.AddCommand(group("resource", "Read the resources that scans found", p.resourceList()))
+	root.AddCommand(group("quota", "Read the limits of the accounts", p.quotaList()))
 	root.AddCommand(group("change", "Read what changed between scans", p.changeList()))
 	root.AddCommand(group("service-provider", "Look at the plugins that scan", p.policy()))
 	return root

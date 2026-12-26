@@ -26,6 +26,23 @@ ORDER BY ServiceProviderName, SubAccountId, RegionId, ResourceType, ResourceId`
 	return s.list(ctx, "the resources", selected(columns)+find+strings.Repeat(hasTag, len(filter.Tags))+order, args...)
 }
 
+// Quotas returns the quotas that exist, with columns of CurrentQuota.
+func (s *Store) Quotas(ctx context.Context, filter store.QuotaFilter, columns ...string) (store.List, error) {
+	// A limit of zero that is passed counts as used up.
+	const find = `
+FROM (SELECT *, CASE WHEN QuotaLimit > 0 THEN QuotaUsage * 1.0 / QuotaLimit WHEN QuotaUsage > 0 THEN 1.0 ELSE QuotaUsage END AS Utilization
+  FROM CurrentQuota)
+WHERE ?1 IS NULL OR Utilization * 100 >= ?1
+ORDER BY Utilization DESC NULLS LAST, ServiceProviderName, SubAccountId, RegionId, ApiService, QuotaId`
+	if len(columns) == 0 {
+		columns = []string{
+			"ServiceProviderName", "SubAccountId", "RegionId", "ApiService", "QuotaId", "QuotaName", "QuotaLimit", "QuotaUsage",
+			"QuotaUnit", "Adjustable", "LastSeenScanId", "LastSeenTime",
+		}
+	}
+	return s.list(ctx, "the quotas", selected(columns)+find, filter.MinUtilization)
+}
+
 // ChangeLog returns changes, with columns of the view of that name.
 func (s *Store) ChangeLog(ctx context.Context, filter store.ChangeFilter, columns ...string) (store.List, error) {
 	const find = `
@@ -94,7 +111,7 @@ func (s *Store) list(ctx context.Context, what, query string, args ...any) (stor
 // that JSON, and not a text with JSON in it.
 func cellValue(column string, cell any) (jsontext.Value, error) {
 	text, isText := cell.(string)
-	if isText && slices.Contains([]string{"Tags", "Properties", "Unread", "Diff"}, column) {
+	if isText && slices.Contains([]string{"Tags", "Properties", "Unread", "Diff", "Adjustable"}, column) {
 		return jsontext.Value(text), nil
 	}
 	value, err := jsonText(cell)

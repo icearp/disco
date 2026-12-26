@@ -74,7 +74,7 @@ CREATE TABLE Resource (
   SubAccountId        TEXT NOT NULL,
   RegionId            TEXT,               -- null for global resources
   ServiceName         TEXT NOT NULL,      -- API model title until a FOCUS import supplies the billing name
-  ResourceType        TEXT NOT NULL,      -- API-native type name
+  ResourceType        TEXT NOT NULL,      -- API-native type name, or Quota for a row that is a quota
   ResourceId          TEXT NOT NULL,
   ParentResourceId    TEXT,               -- set when the collector lists the resource under a parent
   UniqueId            TEXT,               -- the provider's own immutable ID, when it issues one
@@ -143,7 +143,6 @@ CREATE TABLE Change (
   ChangePeriodStart  TEXT,           -- not later than the last sighting of the earlier state; null for Discovered
   ChangePeriodEnd    TEXT NOT NULL,  -- when the new state was found
   ChangeType         TEXT NOT NULL,  -- Discovered | Created | Modified | Deleted | Replaced | Renamed | Moved | Rebaselined
-  EntityType         TEXT NOT NULL,  -- Resource | Quota
   ResourceKey        INTEGER REFERENCES Resource,
   ResourceId         TEXT,
   PreviousResourceId TEXT,           -- the ResourceId before a Renamed or Moved change; null otherwise
@@ -195,7 +194,8 @@ FROM Resource r
 JOIN ResourceVersion v ON v.ResourceKey = r.ResourceKey AND v.ValidToScanId IS NULL
 JOIN CollectorSchema s ON s.CollectorSchemaKey = v.CollectorSchemaKey
 JOIN Scan f ON f.ScanId = r.FirstSeenScanId
-JOIN Scan l ON l.ScanId = r.LastSeenScanId;
+JOIN Scan l ON l.ScanId = r.LastSeenScanId
+WHERE r.ResourceType <> 'Quota';
 
 -- An edge's target is the resource that exists under the target's ResourceId. Where
 -- two service providers each have one, it is that of the edge's own provider, and
@@ -222,26 +222,30 @@ FROM Resource r
 JOIN ResourceVersion v ON v.ResourceKey = r.ResourceKey AND v.ValidToScanId IS NULL
 JOIN Relationship e ON e.ResourceKey = v.ResourceKey AND e.VersionNumber = v.VersionNumber;
 
--- Quotas are not stored yet, so the view has its columns and no row.
+-- A quota is a row of Resource, with what the provider says of it in Properties.
 CREATE VIEW CurrentQuota AS
 SELECT
-  NULL AS ServiceProviderName,
-  NULL AS SubAccountId,
-  NULL AS RegionId,
-  NULL AS ApiService,
-  NULL AS QuotaId,
-  NULL AS QuotaName,
-  NULL AS QuotaLimit,
-  NULL AS QuotaUsage,
-  NULL AS QuotaUnit,
-  NULL AS Adjustable,
-  NULL AS LastSeenScanId,
-  NULL AS LastSeenTime
-WHERE 0;
+  r.ServiceProviderName,
+  r.SubAccountId,
+  r.RegionId,
+  v.Properties ->> 'ApiService' AS ApiService,
+  v.Properties ->> 'QuotaId' AS QuotaId,
+  v.ResourceName AS QuotaName,
+  v.Properties ->> 'QuotaLimit' AS QuotaLimit,
+  v.Properties ->> 'QuotaUsage' AS QuotaUsage,
+  NULLIF(v.Properties ->> 'QuotaUnit', '') AS QuotaUnit,
+  v.Properties -> 'Adjustable' AS Adjustable,  -- true or false
+  r.LastSeenScanId,
+  l.ScanStart AS LastSeenTime
+FROM Resource r
+JOIN ResourceVersion v ON v.ResourceKey = r.ResourceKey AND v.ValidToScanId IS NULL
+JOIN Scan l ON l.ScanId = r.LastSeenScanId
+WHERE r.ResourceType = 'Quota';
 
 -- ResourceName is the name of the resource's last version that began in the change's
 -- scan or before it. That is the name the resource had when the change was found,
--- unless the same scan gave the resource another version after the change.
+-- unless the same scan gave the resource another version after the change. For a quota it
+-- is the quota's name, and the paths of its Diff do not start with Properties.
 CREATE VIEW ChangeLog AS
 SELECT
   c.ChangeId,
@@ -249,18 +253,19 @@ SELECT
   c.ChangePeriodStart,
   c.ChangePeriodEnd,
   c.ChangeType,
-  c.EntityType,
+  CASE r.ResourceType WHEN 'Quota' THEN 'Quota' ELSE 'Resource' END AS EntityType,
   r.ServiceProviderName,
   r.SubAccountId,
   r.RegionId,
   r.ServiceName,
-  r.ResourceType,
-  c.ResourceId,
+  NULLIF(r.ResourceType, 'Quota') AS ResourceType,
+  CASE WHEN r.ResourceType IS NOT 'Quota' THEN c.ResourceId END AS ResourceId,
   c.PreviousResourceId,
   (SELECT v.ResourceName FROM ResourceVersion v
    WHERE v.ResourceKey = c.ResourceKey AND v.ValidFromScanId <= c.ScanId
    ORDER BY v.VersionNumber DESC LIMIT 1) AS ResourceName,
-  NULL AS QuotaId,              -- quotas are not stored yet
-  c.Diff
+  CASE r.ResourceType WHEN 'Quota' THEN
+    (SELECT v.Properties ->> 'QuotaId' FROM ResourceVersion v WHERE v.ResourceKey = c.ResourceKey LIMIT 1) END AS QuotaId,
+  CASE r.ResourceType WHEN 'Quota' THEN replace(c.Diff, '"Path":"Properties.', '"Path":"') ELSE c.Diff END AS Diff
 FROM Change c
 LEFT JOIN Resource r ON r.ResourceKey = c.ResourceKey;

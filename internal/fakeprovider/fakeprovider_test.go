@@ -114,7 +114,7 @@ func TestTheDescriptorNamesTheOptions(t *testing.T) {
 	for _, option := range fakeprovider.New().Descriptor().Options {
 		names = append(names, option.Name)
 	}
-	want := []string{fakeprovider.SubAccountsOption, fakeprovider.RegionsOption, fakeprovider.ThingsOption}
+	want := []string{fakeprovider.SubAccountsOption, fakeprovider.RegionsOption, fakeprovider.ThingsOption, fakeprovider.QuotasOption}
 	if !reflect.DeepEqual(names, want) {
 		t.Errorf("got %v, want %v", names, want)
 	}

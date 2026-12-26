@@ -209,6 +209,12 @@ const (
 	NotRun      Outcome = "NotRun"
 )
 
+// QuotaType is the resource type of a quota. A store keeps a quota as it keeps a resource,
+// with its versions and its changes, and its views tell the two apart. The first scan
+// logs no Discovered change for one: a provider has thousands of quotas, and they would
+// bury what the account holds.
+const QuotaType = "Quota"
+
 // Unit is one scan unit as a store needs to know it: one collector run in one scope,
 // in one scan.
 type Unit struct {
@@ -399,6 +405,11 @@ type Store interface {
 	// the named columns of CurrentResource, or with all of them where none is named. They
 	// are in the order of provider, Sub Account, Region, type and ResourceId.
 	Resources(ctx context.Context, filter ResourceFilter, columns ...string) (List, error)
+
+	// Quotas returns the quotas that exist and that the filter lets through, with the named
+	// columns of CurrentQuota, or with all of them where none is named. The one of whose
+	// limit most is used comes first, and those with no usage come last.
+	Quotas(ctx context.Context, filter QuotaFilter, columns ...string) (List, error)
 
 	// ChangeLog returns the changes that the filter lets through, the latest first, with
 	// the named columns of the view of that name, or with all of them where none is named.
