@@ -368,14 +368,12 @@ func (v *view) finish(ctx context.Context) error {
 INSERT INTO ScanUnit (
   ServiceProviderName, CollectorId, SubAccountId, RegionId, ScanId, Outcome, Attempts, RecordCount, UnreadCount, Error,
   UnitStart, UnitEnd)
-VALUES (?1, ?2, ?3, NULLIF(?4, ''), ?5, ?6, 1, ?7,
-  (SELECT COALESCE(SUM(json_array_length(s.Unread)), 0) FROM temp.Staged s WHERE s.UnitKey = ?11),
-  NULLIF(?8, ''), ?9, ?10)
+VALUES (?1, ?2, ?3, NULLIF(?4, ''), ?5, ?6, 1, ?7, ?11, NULLIF(?8, ''), ?9, ?10)
 ON CONFLICT (ScanId, ServiceProviderName, CollectorId, SubAccountId, COALESCE(RegionId, '')) DO UPDATE SET
   Outcome = excluded.Outcome, Attempts = Attempts + 1, RecordCount = excluded.RecordCount,
   UnreadCount = excluded.UnreadCount, Error = excluded.Error, UnitEnd = excluded.UnitEnd`
 	changed, err := v.exec(ctx, outcome, append(v.identity(), unit.ScanId, string(v.ending.Outcome), v.staging.staged,
-		v.ending.Error, timeText(unit.Started), timeText(v.ending.Ended), v.staging.key)...)
+		v.ending.Error, timeText(unit.Started), timeText(v.ending.Ended), v.unread)...)
 	if err = one(changed, err, "write the outcome of the unit of", unit.CollectorId); err != nil {
 		return err
 	}

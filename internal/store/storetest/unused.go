@@ -32,6 +32,7 @@ func unusedTests() map[string]func(*testing.T, *played) {
 		"AMarkedResourceWithNoUniqueId":   markedWithoutUniqueId,
 		"AnItemThatAccountsShare":         sharedByAccounts,
 		"AnItemThatTheProviderShares":     sharedByTheProvider,
+		"AnItemThatItsOwnerHasNot":        sharedByAnOwnerThatHasItNot,
 	}
 }
 
@@ -229,8 +230,8 @@ func markedAndUsedByItsOwnType(t *testing.T, p *played) {
 func markedInAnotherSubAccount(t *testing.T, p *played) {
 	t.Helper()
 
-	elsewhere := p.thing("thing/elsewhere", `{}`, marked, func(record *store.Record) { record.SubAccountId = "444455556666" })
-	p.complete(p.scan(), &run{subAccount: "444455556666", records: []store.Record{elsewhere}})
+	elsewhere := p.thing("thing/elsewhere", `{}`, marked, ofGuest)
+	p.complete(p.scan(), &run{subAccount: guest, records: []store.Record{elsewhere}})
 	scanId := p.scan()
 	p.complete(scanId, &run{records: []store.Record{p.thing("thing/here", `{}`, marked)}})
 	p.drop(scanId)
@@ -348,49 +349,86 @@ func markedWithoutUniqueId(t *testing.T, p *played) {
 	p.wantStored(false, "thing/a", "thing/b")
 }
 
-// sharedByAccounts covers an item that its owner shares with another Sub Account, which
-// sends it with a mark: the row stays the owner's, whoever is scanned first or last, and no
-// scan logs a change of it.
+// guest is a Sub Account that others share items with.
+const guest = "444455556666"
+
+// ofGuest makes a record one that the guest sends.
+func ofGuest(record *store.Record) { record.SubAccountId = guest }
+
+// ownedByTheHost makes a record one of an item that the suite's own Sub Account owns.
+func ownedByTheHost(record *store.Record) { record.OwnerAccountId = "111122223333" }
+
+// sharedByAccounts covers an item that its owner shares with another Sub Account: once the
+// owner has sent it, the row stays the owner's, whoever is scanned next, and no scan logs a
+// change of it. The unread calls of the record that is left out still count.
 func sharedByAccounts(t *testing.T, p *played) {
 	t.Helper()
 
-	const guest = "444455556666"
-	of := func(account string) func(*store.Record) {
-		return func(record *store.Record) { record.SubAccountId = account }
-	}
-	asGuest := &run{subAccount: guest, records: []store.Record{p.thing("thing/shared", `{"Seen":"by the guest"}`, marked, of(guest))}}
+	asGuest := &run{subAccount: guest, records: []store.Record{p.thing("thing/shared", `{"Seen":"by the guest"}`, ofGuest, ownedByTheHost, func(record *store.Record) {
+		record.Unread = []byte(`["t:GetThing"]`)
+	})}}
 	asOwner := &run{records: []store.Record{p.thing("thing/shared", `{"Seen":"by the owner"}`)}}
+	owned := func() {
+		t.Helper()
+		if got, found := p.current(provider, "thing/shared"); !found || got.SubAccountId == guest {
+			t.Errorf("the store has the item: %t, as %+v, want the owner's", found, got)
+		}
+	}
+	p.complete(p.scan(), asGuest)
 	p.complete(p.scan(), asOwner)
+	owned()
 	for range 2 {
 		scanId := p.scan()
 		p.complete(scanId, asGuest)
 		p.drop(scanId)
-		if got, found := p.current(provider, "thing/shared"); !found || got.SubAccountId == guest || got.KeepIfReferenced {
-			t.Errorf("the store has the item: %t, as %+v, want the owner's", found, got)
-		}
+		owned()
 		p.wantPeriods(scanId)
+		if runs, err := p.store.UnitRuns(t.Context(), scanId); err != nil || len(runs) != 1 || runs[0].RecordCount != 1 || runs[0].UnreadCount != 1 {
+			t.Errorf("UnitRuns gave %+v and the error %v, want one row with a record and an unread call", runs, err)
+		}
 	}
 	scanId := p.scan()
 	p.complete(scanId, asOwner)
 	p.wantPeriods(scanId)
 }
 
-// sharedByTheProvider covers an item of the provider that two Sub Accounts send with the
-// one ResourceId: the row is that of the first, and a name in the other keeps it.
+// sharedByAnOwnerThatHasItNot covers a shared item that the inventory does not have from its
+// owner: because the owner's is gone, and because the one there is of another provider.
+func sharedByAnOwnerThatHasItNot(t *testing.T, p *played) {
+	t.Helper()
+
+	p.complete(p.scan(), &run{records: []store.Record{p.thing("thing/gone", `{}`)}})
+	p.complete(p.scan(), &run{})
+	scanId := p.scan()
+	p.complete(scanId, &run{provider: "Another", records: []store.Record{p.thing("thing/other", `{}`)}})
+	p.complete(scanId, &run{subAccount: guest, records: []store.Record{
+		p.thing("thing/gone", `{}`, ofGuest, ownedByTheHost), p.thing("thing/other", `{}`, ofGuest, ownedByTheHost),
+	}})
+	p.wantStored(true, "thing/gone", "thing/other")
+}
+
+// sharedByTheProvider covers an item of the provider that two Sub Accounts send with the one
+// ResourceId: the last one has the row, and a name in the first keeps it. It stays where the
+// one that had it no longer sends it.
 func sharedByTheProvider(t *testing.T, p *played) {
 	t.Helper()
 
-	const second = "444455556666"
-	of := func(record *store.Record) { record.SubAccountId = second }
-	scanId := p.scan()
-	p.complete(scanId, &run{records: []store.Record{p.thing("thing/list", `{}`, marked, withUniqueId("pl-1"))}})
-	p.complete(scanId, &run{subAccount: second, records: []store.Record{p.thing("thing/list", `{}`, marked, withUniqueId("pl-1"), of)}})
-	p.complete(scanId, &run{subAccount: second, collector: "t.other", records: []store.Record{p.thing("other/user", `{"List":"pl-1"}`, ofOther, of)}})
-	p.drop(scanId)
-	p.wantStored(true, "thing/list")
-	if got, _ := p.current(provider, "thing/list"); got.SubAccountId == second {
-		t.Errorf("the item moved to the Sub Account %s", second)
+	list := func(edit ...func(*store.Record)) []store.Record {
+		return []store.Record{p.thing("thing/list", `{}`, append(edit, marked, withUniqueId("pl-1"))...)}
 	}
+	first := p.scan()
+	p.complete(first, &run{collector: "t.other", records: []store.Record{p.thing("other/user", `{"List":"pl-1"}`, ofOther)}})
+	p.complete(first, &run{records: list()})
+	p.complete(first, &run{subAccount: guest, records: list(ofGuest)})
+	p.drop(first)
+	p.wantStored(true, "thing/list")
+
+	second := p.scan()
+	p.complete(second, &run{records: list()})
+	p.complete(second, &run{subAccount: guest})
+	p.drop(second)
+	p.wantStored(true, "thing/list")
+	p.wantPeriods(second)
 }
 
 // dropBesideAnotherScan covers a scan of another Sub Account that runs at the same time: its
@@ -398,10 +436,9 @@ func sharedByTheProvider(t *testing.T, p *played) {
 func dropBesideAnotherScan(t *testing.T, p *played) {
 	t.Helper()
 
-	const elsewhere = "444455556666"
 	first := p.scan()
-	p.complete(first, &run{subAccount: elsewhere, records: []store.Record{
-		p.thing("thing/elsewhere", `{}`, marked, func(record *store.Record) { record.SubAccountId = elsewhere }),
+	p.complete(first, &run{subAccount: guest, records: []store.Record{
+		p.thing("thing/elsewhere", `{}`, marked, ofGuest),
 	}})
 	second, err := p.store.BeginScan(t.Context(), store.NewScan{Started: p.clock.next()})
 	if err != nil {
@@ -414,14 +451,16 @@ func dropBesideAnotherScan(t *testing.T, p *played) {
 }
 
 // namedAtAnotherProvider covers a text in a resource of another service provider that is by
-// chance the unique ID of an item: it does not name that item.
+// chance the unique ID of an item, or its parent's ResourceId: it does not name that item.
 func namedAtAnotherProvider(t *testing.T, p *played) {
 	t.Helper()
 
 	scanId := p.scan()
 	p.complete(scanId, &run{records: []store.Record{p.thing("thing/a", `{}`, marked, withUniqueId("u-1"))}})
 	p.complete(scanId, &run{provider: "Another", records: []store.Record{p.thing("thing/b", `{}`, marked, withUniqueId("u-2"))}})
-	p.complete(scanId, &run{provider: "Another", collector: "t.other", records: []store.Record{p.thing("other/user", `{"Name":"u-1"}`, ofOther)}})
+	p.complete(scanId, &run{provider: "Another", collector: "t.other", records: []store.Record{
+		p.thing("other/user", `{"Name":"u-1"}`, ofOther), p.thing("other/child", `{}`, ofOther, func(record *store.Record) { record.ParentResourceId = "thing/a" }),
+	}})
 	p.drop(scanId)
 	p.wantStored(false, "thing/a")
 }

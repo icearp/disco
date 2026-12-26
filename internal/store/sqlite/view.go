@@ -54,6 +54,9 @@ func (r *storedRow) columns() []any {
 // view is the inventory as the change rules see it while they work on one unit. It
 // lives inside the unit's transaction.
 type view struct {
+	// unread counts the unread calls of the records that the unit sent.
+	unread int64
+
 	tx      *sql.Tx
 	staging *staging
 

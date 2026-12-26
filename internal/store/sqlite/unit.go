@@ -107,11 +107,11 @@ func (g *staging) Complete(ctx context.Context, end store.End, rules store.Rules
 		if err := holdsLock(ctx, tx, g.unit); err != nil {
 			return err
 		}
-		if err := leaveToOthers(ctx, tx, g.key, g.unit); err != nil {
-			return err
-		}
 		inventory, err := newView(ctx, tx, g, end)
 		if err != nil {
+			return err
+		}
+		if err := inventory.leaveToOwner(ctx); err != nil {
 			return err
 		}
 		if err := rules(ctx, inventory, inventory.rulesUnit()); err != nil {
