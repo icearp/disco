@@ -31,7 +31,7 @@ Decisions summarises the main design decisions, each with its reason where one w
 | Scale target | About 1 million resources. | Not recorded. |
 | Scan time | No target yet. | The first real scans set a budget, which a CI benchmark then guards. |
 | First milestone | AWS in depth, on IAM, EC2 and VPC, S3, RDS, Lambda and KMS. These are "the six services" in the rows below. | Not recorded. |
-| First release | 0.1 is for Linux on x86-64 and is the command line only, on AWS. The TUI and draw.io export come after it. It also needs secret redaction. Candidate (not confirmed): that is build steps 1 to 4, so without FOCUS import. | Not recorded. Inferred: the release waits for less, because the two spikes that diagrams need, layout and draw.io export, are not on the path to it. |
+| First release | 0.1 is for Linux on x86-64 and is the command line only, on AWS. The TUI and draw.io export come after it. It also needs secret redaction. That is build steps 1 to 4, so it has no FOCUS import. | Not recorded. Inferred: the release waits for less, because the two spikes that diagrams need, layout and draw.io export, are not on the path to it. |
 | Build steps | Each step under Build order is done when its check passes. | Not recorded. |
 | Schema promise | The documented views and the JSON output are stable within a major version, starting at 1.0. A 0.x release may change them and says so in its notes. Tables are internal. The view columns listed under The stable surface are the baseline for 0.x. | Not recorded. |
 
@@ -1962,7 +1962,7 @@ Built so far: `disco scan start`, `scan list`, `scan show`, `scan units`, `resou
   - A command that reads refuses a database file that is not there, or that is empty as How a file is recognised has it, and leaves the file as it is. A new one would read as an inventory with no scans.
   - `--outcome` with no outcome, as a script gives it whose variable is empty, is an error.
   - Not built: completion of the numbers of scans in the shell.
-- **The inventory and the change log.** `resource list` prints the resources that exist, and `change list` what the scans logged. Both read the views of The stable surface, so JSON, JSON lines and CSV have every column of `CurrentResource` and of `ChangeLog`, in its order. Built, and not decided:
+- **The inventory and the change log.** `resource list` prints the resources that exist, and `change list` what the scans logged. Both read the views of The stable surface, so JSON, JSON lines and CSV have every column of `CurrentResource` and of `ChangeLog`, in its order.
   - The table of `resource list` has `SubAccountId`, `RegionId`, `ResourceType`, `ResourceId` and `ResourceName`. That of `change list` has `ScanId`, `ChangePeriodEnd`, `ChangeType`, `ResourceType`, `ResourceId`, `ResourceName` and `Diff`. In a table, `Diff` names the properties that changed and shows no value.
   - Resources are in the order of provider, Sub Account, Region, type and ResourceId. Changes are listed the latest first.
   - `--region` leaves out the global resources. That differs from `scan start`, where they are kept. `--resource-type` ignores letter case. `--tag` can be given more than once, and a resource must then have each tag.
@@ -2462,7 +2462,7 @@ This section gives the order in which the parts are built, what the first releas
 7. **FOCUS import in the AWS plugin**, then `coverage --billed`.
 8. **The AWS long tail, then Azure and Google Cloud.** Generated collectors cover the AWS tail. An AWS scan calls each service's own API directly, so neither Cloud Control nor an aggregating index is a scan source for AWS. The scan sources of Azure and Google Cloud are decided when each plugin starts. OCI, Cloudflare and DigitalOcean stay on the roadmap; their account mapping and collection sources are settled when each plugin starts.
 
-**First release.** 0.1 is for Linux on x86-64 and is the command line only, on AWS. Candidate (not confirmed): that is steps 1 to 4, so without FOCUS import, which is step 7. It also needs secret redaction: a scanner is chosen, and the redactor, the 8-bit checksum and `db redact` are built. Candidate (not confirmed): that has no step of its own, and comes at any point before the release. The TUI and diagram export, steps 5 and 6, come after 0.1. Not decided: which of the other reading commands under CLI surface, such as `resource show` and `relationship list`, 0.1 has, and in which step they are built.
+**First release.** 0.1 is for Linux on x86-64 and is the command line only, on AWS. That is steps 1 to 4, so it has no FOCUS import, which is step 7. It also needs secret redaction: a scanner is chosen, and the redactor, the 8-bit checksum and `db redact` are built. Candidate (not confirmed): that has no step of its own, and comes at any point before the release. The TUI and diagram export, steps 5 and 6, come after 0.1. Not decided: which of the other reading commands under CLI surface, such as `resource show` and `relationship list`, 0.1 has, and in which step they are built.
 
 Each step is done when its check passes. The table is the bar each step must pass.
 
