@@ -28,6 +28,8 @@ const (
 	muteVariable = "DISCOTEST_MUTE"
 	// crashVariable has the plugin exit with 1 once disco is done with it.
 	crashVariable = "DISCOTEST_CRASH"
+	// noPolicyVariable has the plugin state no policy.
+	noPolicyVariable = "DISCOTEST_NO_POLICY"
 )
 
 // What a scan meets in the second Region, by the value of --profile.
@@ -82,6 +84,9 @@ func (p profiled) Descriptor() plugin.Descriptor {
 	descriptor.Options = append(descriptor.Options, plugin.Option{Name: "profile", Help: "the profile to sign in with", Identity: true})
 	if os.Getenv(clashVariable) != "" {
 		descriptor.Options = append(descriptor.Options, plugin.Option{Name: "db", Help: "a database of the plugin's"})
+	}
+	if os.Getenv(noPolicyVariable) == "" {
+		descriptor.Policies = []string{"{\n  \"Allow\": \"one\"\n}", `{"Allow": "two"}`}
 	}
 	return descriptor
 }
