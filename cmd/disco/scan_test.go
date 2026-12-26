@@ -682,7 +682,7 @@ func TestTheHelpListsTheProvidersOptions(t *testing.T) {
 
 	i := install(t)
 	run := i.want(0, "scan", "start", "fake", "--help")
-	for _, want := range []string{"--profile", "--things", "--fail-on", "--db", "(default 16)", `(default "warn")`} {
+	for _, want := range []string{"--profile", "--things", "--fail-on", "--db", "(default 32)", `(default "warn")`} {
 		if !strings.Contains(run.stdout, want) {
 			t.Errorf("the help lacks %s:\n%s", want, run.stdout)
 		}

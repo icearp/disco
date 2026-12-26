@@ -61,9 +61,9 @@ type Runner struct {
 	// Concurrency is how many units of a scan run at once. Less than one is one.
 	Concurrency int
 
-	// UnitTimeout is how long a unit may keep its read loop waiting for records,
-	// counted over the whole unit. The time that the loop takes to stage a record of
-	// its own unit does not count. Zero, or less, is no time-out.
+	// UnitTimeout is how long a unit may keep its read loop waiting for one record, or
+	// for the end of the stream. A unit that keeps sending is never cut, however large
+	// it is. Zero, or less, is no time-out.
 	//
 	// In a scan, the time that the engine takes to stage a record of any unit does not
 	// count for any unit: the units may share one pipe, on which the records of one
@@ -149,7 +149,7 @@ type stream struct {
 // which is [change.ErrUnknownReplacement], and [ErrBrokenStream].
 //
 // The unit is ended in the store also when ctx has ended, so that a unit that was
-// cancelled has its outcome row. A unit whose waits for records add up to the runner's
+// cancelled has its outcome row. A unit that waits for one record as long as the runner's
 // UnitTimeout is cancelled, and its cause is [ErrUnitTimedOut] or wraps it.
 func (r Runner) RunUnit(ctx context.Context, unit Unit) (Ended, error) {
 	return r.runUnit(ctx, unit, nil)

@@ -103,8 +103,8 @@ type Request struct {
 	// Concurrency is how many units of the scan run at once. Less than one is one.
 	Concurrency int `json:"Concurrency,omitzero"`
 
-	// UnitTimeout is how long a unit may keep the core waiting for its records. Zero,
-	// or less, is no time-out.
+	// UnitTimeout is how long a unit may keep the core waiting for one record. Zero, or
+	// less, is no time-out.
 	UnitTimeout time.Duration `json:"UnitTimeout,omitzero"`
 }
 

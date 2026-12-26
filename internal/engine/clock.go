@@ -32,9 +32,9 @@ func newClocks() *clocks {
 	return &clocks{live: make(map[*readClock]struct{})}
 }
 
-// readClock counts the time that a unit's read loop waits for a record while the core
-// is ready to read, over the whole unit, and calls expire when that time reaches the
-// limit. A nil readClock is a unit with no time-out.
+// readClock counts the time that a unit's read loop waits for its next record while the core
+// is ready to read, and calls expire when that time reaches the limit. It counts from the
+// start again with each record. A nil readClock is a unit with no time-out.
 //
 // start, stand, run and stop are for the goroutine of the unit's read loop. They halt
 // and restart the timers of the other clocks of the set too, so the set's mutex guards
@@ -49,8 +49,9 @@ type readClock struct {
 	// runs says that the timer runs.
 	runs bool
 
-	// left is what remains of the limit when the timer last began to run, and since
-	// is when that was.
+	// limit is how long the unit may wait for one record. left is what remained of it when
+	// the timer last began to run, and since is when that was.
+	limit time.Duration
 	left  time.Duration
 	since time.Time
 	timer *time.Timer
@@ -66,7 +67,7 @@ func (s *clocks) start(limit time.Duration, expire func()) *readClock {
 	if limit <= 0 {
 		return nil
 	}
-	c := &readClock{set: s, left: limit, timer: time.NewTimer(limit), quit: make(chan struct{})}
+	c := &readClock{set: s, limit: limit, left: limit, timer: time.NewTimer(limit), quit: make(chan struct{})}
 	c.timer.Stop()
 	c.watch.Go(func() {
 		select {
@@ -85,8 +86,9 @@ func (s *clocks) start(limit time.Duration, expire func()) *readClock {
 	return c
 }
 
-// stand says that the unit has a record to work on, or that its stream has ended.
-// Until the unit's next call, no clock of the set runs.
+// stand says that the unit has a record to work on, or that its stream has ended. Its wait
+// is over, so the next one has the whole limit. Until the unit's next call, no clock of the
+// set runs.
 func (c *readClock) stand() {
 	if c == nil {
 		return
@@ -99,6 +101,7 @@ func (c *readClock) stand() {
 	for clock := range c.set.live {
 		clock.pause()
 	}
+	c.left = c.limit
 }
 
 // run says that the unit is ready to read its next record.
