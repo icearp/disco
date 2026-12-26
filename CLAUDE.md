@@ -53,6 +53,13 @@ its check passes, not when its code exists.
 
 - Work on the current step only. Do not add a command, a flag, an option or a package
   that a later step owns.
+- Do not work out a later step in the doc either. Until the step begins, the doc gains
+  only what the current step needs from it, what the project owner decides about it, and
+  corrections of what is false.
+- Code that talks to a real provider meets one early: run it against the sandbox account
+  that the project owner named, as soon as it runs at all, before the review and before
+  tests of rarer cases that the doc does not state. A real account shows in minutes what
+  a made-up one cannot.
 - Say plainly which parts of a step's check pass, which fail and which have not been
   run. "Not run" is a fine answer; "done" for an unrun check is not.
 - Where the doc states what the code must do, write the test before the code. Read
