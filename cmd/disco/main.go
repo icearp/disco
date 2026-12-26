@@ -18,6 +18,7 @@ import (
 // The exit codes, as docs/architecture.md gives them under CLI surface.
 const (
 	exitError       = 1
+	exitChanges     = 2
 	exitFailOn      = 3
 	exitLocked      = 4
 	exitExpired     = 5

@@ -69,9 +69,19 @@ func countedChanges(changes map[change.Type]int) []Count {
 	for changeType, count := range changes {
 		counts[string(changeType)] = count
 	}
-	return counted(counts,
-		string(change.Discovered), string(change.Created), string(change.Modified), string(change.Replaced),
-		string(change.Renamed), string(change.Moved), string(change.Rebaselined), string(change.Deleted))
+	var order []string
+	for _, changeType := range changeTypes() {
+		order = append(order, string(changeType))
+	}
+	return counted(counts, order...)
+}
+
+// changeTypes returns the types of a change, in the order in which disco names them.
+func changeTypes() []change.Type {
+	return []change.Type{
+		change.Discovered, change.Created, change.Modified, change.Replaced,
+		change.Renamed, change.Moved, change.Rebaselined, change.Deleted,
+	}
 }
 
 // counted returns the counts that are not zero in the order of the names.
