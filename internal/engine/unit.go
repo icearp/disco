@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/icearp/disco/internal/canon"
@@ -186,13 +187,13 @@ func (r Runner) begin(ctx context.Context, unit Unit) (store.Staging, store.Unit
 	if r.Redactor == nil {
 		return nil, store.Unit{}, ErrNoRedactor
 	}
-	schema, err := schemaOf(unit.Collector)
 	types := unit.Collector.ResourceTypes
+	schemaFor := schemaOf
 	if len(types) == 0 {
 		// A collector that vouches for no resource type is one of quotas.
-		schema, err = quotaSchema()
-		types = []string{store.QuotaType}
+		types, schemaFor = []string{store.QuotaType}, quotaSchema
 	}
+	schema, err := schemaFor(unit.Collector)
 	if err != nil {
 		return nil, store.Unit{}, err
 	}
@@ -311,6 +312,9 @@ func stage(ctx context.Context, staging store.Staging, record plugin.Record, uni
 		got.claim = true
 		return nil, nil
 	case plugin.Quota:
+		if !slices.Contains(unit.ResourceTypes, store.QuotaType) {
+			return fmt.Errorf("the quota %q: %w", record.QuotaId, ErrMisplacedQuota), nil
+		}
 		resource, err := quotaAsResource(record)
 		if err != nil {
 			return fmt.Errorf("the quota %q: %w", record.QuotaId, err), nil
@@ -377,7 +381,7 @@ func byError(err error) Ended {
 // refused.
 func refusedByTheCore(err error) bool {
 	return errors.Is(err, canon.ErrNotStorable) || errors.Is(err, store.ErrNoResourceId) ||
-		errors.Is(err, ErrOtherSubAccount)
+		errors.Is(err, ErrOtherSubAccount) || errors.Is(err, ErrMisplacedQuota)
 }
 
 // whenBusy gives the row of a unit whose write could not start: Failed, with nothing
@@ -393,7 +397,7 @@ func whenBusy(read Ended, busy error) Ended {
 // that could not be stored quotes parts of the record, so it is left out.
 func reason(cause error) string {
 	own := []error{
-		ErrUnitTimedOut, ErrNoClaim, plugin.ErrRecordCount, canon.ErrNotStorable, store.ErrNoResourceId, ErrOtherSubAccount,
+		ErrUnitTimedOut, ErrNoClaim, plugin.ErrRecordCount, canon.ErrNotStorable, store.ErrNoResourceId, ErrOtherSubAccount, ErrMisplacedQuota,
 	}
 	for _, sentinel := range own {
 		if errors.Is(cause, sentinel) {

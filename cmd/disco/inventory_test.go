@@ -159,7 +159,8 @@ func TestTheListOfQuotas(t *testing.T) {
 	t.Parallel()
 
 	i := install(t)
-	i.want(0, "scan", "start", "fake", "--quotas", "3")
+	i.env = append(i.env, quotasVariable+"=1")
+	i.want(0, "scan", "start", "fake")
 	wantMatch(t, "stdout", i.want(0, "quota", "list").stdout, `^SubAccountId +RegionId +ApiService +QuotaId +QuotaName +QuotaLimit +QuotaUsage\n`+
 		`123456789012 +fake-region-1 +fake +q-2 +Things of kind 2 +10 +2\n.* q-1 .* 1\n.* q-0 +Things of kind 0 +10 +-\n$`)
 	if run := i.want(0, "quota", "list", "--min-utilization", "20", "--output", "csv"); strings.Count(run.stdout, "\n") != 2 || !strings.Contains(run.stdout, ",q-2,") {

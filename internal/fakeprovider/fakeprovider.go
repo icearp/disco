@@ -52,10 +52,6 @@ const (
 
 	// ThingsOption is how many resources each unit of Things yields.
 	ThingsOption = "things"
-
-	// QuotasOption is how many quotas each unit of Things yields after its resources. It
-	// yields none without the option.
-	QuotasOption = "quotas"
 )
 
 // ErrBadOption is the error of Open for a value that one of its options cannot take.
@@ -88,7 +84,6 @@ func (provider) Descriptor() plugin.Descriptor {
 			{Name: SubAccountsOption, Help: "how many Sub Accounts to list"},
 			{Name: RegionsOption, Help: "how many Regions each Sub Account has"},
 			{Name: ThingsOption, Help: "how many resources each unit yields"},
-			{Name: QuotasOption, Help: "how many quotas each unit yields"},
 		},
 		Transports: []string{"jsonl"},
 	}
@@ -97,14 +92,13 @@ func (provider) Descriptor() plugin.Descriptor {
 // Open gives a session of the size that the options ask for, and with no option one
 // Sub Account, one Region and ThingCount resources a unit. It gives an error that wraps
 // ErrBadOption for a value that is no whole number of at least one, and for more Sub
-// Accounts than SubAccountsInOrder gives. It reads no option but its own four.
+// Accounts than SubAccountsInOrder gives. It reads no option but its own three.
 func (provider) Open(_ context.Context, options map[string]string) (plugin.Session, error) {
 	sized := session{subAccounts: 1, regions: 1, things: ThingCount}
 	counts := map[string]*int{
 		SubAccountsOption: &sized.subAccounts,
 		RegionsOption:     &sized.regions,
 		ThingsOption:      &sized.things,
-		QuotasOption:      &sized.quotas,
 	}
 	// In the order of the names, so that the same options give the same error.
 	for _, name := range slices.Sorted(maps.Keys(counts)) {
@@ -125,9 +119,9 @@ func (provider) Open(_ context.Context, options map[string]string) (plugin.Sessi
 }
 
 // session lists subAccounts Sub Accounts, each with regions Regions, and each of its
-// units yields things resources and quotas quotas.
+// units yields things resources.
 type session struct {
-	subAccounts, regions, things, quotas int
+	subAccounts, regions, things int
 }
 
 func (session) Identity() plugin.Identity {
@@ -154,7 +148,7 @@ func (s session) Regions(context.Context, plugin.SubAccount) ([]plugin.Region, e
 	return listed, nil
 }
 
-// Collect yields the resources and the quotas of a unit of Things, and the complete claim. Another
+// Collect yields the resources of a unit of Things and the complete claim. Another
 // collector is not supported.
 func (s session) Collect(_ context.Context, unit plugin.Unit) iter.Seq2[plugin.Record, error] {
 	return func(yield func(plugin.Record, error) bool) {
@@ -167,26 +161,8 @@ func (s session) Collect(_ context.Context, unit plugin.Unit) iter.Seq2[plugin.R
 				return
 			}
 		}
-		for number := range s.quotas {
-			if !yield(Quota(unit, number), nil) {
-				return
-			}
-		}
 		yield(plugin.Complete{}, nil)
 	}
-}
-
-// Quota returns the quota with a number that a unit of Things yields. Of the first the
-// provider reports no usage. The others are used up to their number, of a limit of ten.
-func Quota(unit plugin.Unit, number int) plugin.Quota {
-	quota := plugin.Quota{
-		QuotaId: fmt.Sprintf("q-%d", number), QuotaName: fmt.Sprintf("Things of kind %d", number), ApiService: "fake",
-		SubAccountId: unit.SubAccountId, RegionId: unit.RegionId, QuotaLimit: 10, QuotaUnit: "Count", Adjustable: number > 0,
-	}
-	if usage := float64(number); number > 0 {
-		quota.QuotaUsage = &usage
-	}
-	return quota
 }
 
 func (session) Close() error { return nil }

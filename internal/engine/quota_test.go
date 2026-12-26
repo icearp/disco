@@ -21,14 +21,15 @@ func TestQuotas(t *testing.T) {
 	p.collector = plugin.Collector{CollectorId: "test.quota", ServiceName: "Test Quotas"}
 	usage := 4.0
 	p.scan()
-	send := func(region string, quotas ...plugin.Quota) map[change.Type]int {
+	const other = "444455556666"
+	send := func(subAccount, region string, quotas ...plugin.Quota) map[change.Type]int {
 		script := scripted{claim: true}
 		for _, quota := range quotas {
-			quota.SubAccountId, quota.RegionId, quota.ApiService = account, region, cmp.Or(quota.ApiService, "cages")
+			quota.SubAccountId, quota.RegionId, quota.ApiService = subAccount, region, cmp.Or(quota.ApiService, "cages")
 			script.records = append(script.records, quota)
 		}
 		unit := p.unit()
-		unit.RegionId = region
+		unit.SubAccountId, unit.RegionId = subAccount, region
 		ended, err := engineOf(p, script).RunUnit(t.Context(), unit)
 		if err != nil || ended.Outcome != store.Complete || ended.Records != len(quotas) {
 			t.Fatalf("the unit ended as %+v with the error %v, want Complete with %d records", ended, err, len(quotas))
@@ -40,12 +41,12 @@ func TestQuotas(t *testing.T) {
 		return counts
 	}
 	largest := plugin.Quota{QuotaId: "q-1", QuotaName: "Cages", QuotaLimit: 5, QuotaUnit: "Count", Adjustable: true}
-	if logged := send("region-1", largest, plugin.Quota{QuotaId: "q-2", QuotaLimit: 7}); len(logged) != 0 {
+	if logged := send(account, "region-1", largest, plugin.Quota{QuotaId: "q-2", QuotaLimit: 7}); len(logged) != 0 {
 		t.Errorf("the first scan logged %v, want nothing", logged)
 	}
 	p.scan()
 	largest.QuotaUsage = &usage
-	if logged := send("region-1", largest); logged[change.Modified] != 1 || len(logged) != 1 {
+	if logged := send(account, "region-1", largest); logged[change.Modified] != 1 || len(logged) != 1 {
 		t.Errorf("the second scan logged %v, want one Modified", logged)
 	}
 	quotas, err := p.store.Quotas(t.Context(), store.QuotaFilter{}, "SubAccountId", "RegionId", "ApiService", "QuotaId", "QuotaName", "QuotaLimit", "QuotaUsage", "QuotaUnit", "Adjustable")
@@ -62,10 +63,14 @@ func TestQuotas(t *testing.T) {
 		}
 	}
 
-	// The ID of a quota is unique only in a Region and a service.
-	send("region-1", largest, plugin.Quota{QuotaId: "q-1", ApiService: "birds"})
-	send("region-2", largest)
-	if quotas, err = p.store.Quotas(t.Context(), store.QuotaFilter{}); err != nil || len(quotas.Rows) != 3 {
-		t.Errorf("Quotas gave %d rows and the error %v, want three quotas with one ID", len(quotas.Rows), err)
+	// The ID of a quota is unique only in a Sub Account, a Region and a service.
+	if err = p.store.Lock(t.Context(), p.scanId, []store.SubAccount{{ServiceProviderName: provider, SubAccountId: other}}, p.now()); err != nil {
+		t.Fatalf("Lock gave the error %v", err)
+	}
+	send(account, "region-1", largest, plugin.Quota{QuotaId: "q-1", ApiService: "birds"})
+	send(account, "region-2", largest)
+	send(other, "region-1", largest)
+	if quotas, err = p.store.Quotas(t.Context(), store.QuotaFilter{}); err != nil || len(quotas.Rows) != 4 {
+		t.Errorf("Quotas gave %d rows and the error %v, want four quotas with one ID", len(quotas.Rows), err)
 	}
 }

@@ -2,6 +2,7 @@ package engine
 
 import (
 	json "encoding/json/v2"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -10,6 +11,10 @@ import (
 	"github.com/icearp/disco/internal/store"
 	"github.com/icearp/disco/plugin"
 )
+
+// ErrMisplacedQuota is the error of a quota from a collector that has resource types. The
+// claim of such a collector is not for quotas, so one that it no longer sends would stay.
+var ErrMisplacedQuota = errors.New("the quota comes from a collector that has resource types")
 
 // quotaProperties is what the store keeps of a quota beside its name. The view
 // CurrentQuota reads these names, and the diff of a quota has them.
@@ -23,8 +28,8 @@ type quotaProperties struct {
 }
 
 // quotaSchema is the schema of every quota: the core makes the properties, so a plugin
-// has no say in them.
-func quotaSchema() (change.Schema, error) {
+// has no say in them, whatever its catalog entry says.
+func quotaSchema(plugin.Collector) (change.Schema, error) {
 	schema := change.Schema{Hash: "quota-1"}
 	for _, name := range []string{"Adjustable", "ApiService", "QuotaId", "QuotaLimit", "QuotaUnit", "QuotaUsage"} {
 		path, err := canon.ParsePath(name)
