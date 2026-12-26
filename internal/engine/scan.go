@@ -63,6 +63,9 @@ type Result struct {
 // again runs once more, in the same order, and so does a unit that was not run and now
 // has a parent.
 //
+// Then Run has the store drop the resources marked [plugin.Resource.KeepIfReferenced]
+// that nothing refers to. A scan that was stopped leaves them to the next one.
+//
 // The results are good also where Run gives an error. It gives one when the scan did
 // not run to its end, for what stopped it first:
 //   - an error that wraps [plugin.ErrCredentialsExpired], when a unit ended with it;
@@ -77,8 +80,8 @@ type Result struct {
 // credentials that come after the stop are not in Run's error. A fault that comes
 // after the stop is, behind the reason, so that no fault is lost.
 //
-// Run gives an error also for a scan whose units all ended, when it cannot give the
-// locks up, or when a heartbeat failed after the last unit.
+// Run gives an error also for a scan whose units all ended, when the store cannot drop
+// what nothing refers to, when it cannot give the locks up, or when a heartbeat failed after the last unit.
 func (r Runner) Run(ctx context.Context, units []Unit) ([]Result, error) {
 	r.clocks = newClocks()
 	s := &scan{runner: r, results: make([]Result, len(units)), settled: make([]bool, len(units))}
@@ -96,6 +99,10 @@ func (r Runner) Run(ctx context.Context, units []Unit) ([]Result, error) {
 		return s.results, err
 	}
 	later, stopped := s.passes(flight)
+	// A scan that was cut short has not seen every reference, so it drops nothing.
+	if stopped == nil && flight.Err() == nil {
+		later = append(later, r.Into.DropUnreferenced(flight, units[0].ScanId, r.Now()))
+	}
 	// What a unit was tried again for, or left out for, is over now.
 	for index, result := range s.results {
 		if result.Attempts > 0 {

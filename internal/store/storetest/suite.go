@@ -70,7 +70,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"ARecordOfAnotherSubAccount":  otherSubAccount,
 		"ProvidersAreApart":           providersAreApart,
 	}
-	for _, tests := range []map[string]func(*testing.T, *played){unitTests, lockTests(), scanTests(), listTests()} {
+	for _, tests := range []map[string]func(*testing.T, *played){unitTests, lockTests(), scanTests(), listTests(), unusedTests()} {
 		for name, test := range tests {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -453,11 +453,6 @@ func changePeriodOfAMove(t *testing.T, p *played) {
 func currentVersion(t *testing.T, p *played) {
 	t.Helper()
 
-	to := func(target string) func(*store.Record) {
-		return func(record *store.Record) {
-			record.Relationships = []change.Edge{{PropertyPath: "Target", RelationshipType: "References", TargetResourceId: target}}
-		}
-	}
 	p.complete(p.scan(), &run{records: []store.Record{p.thing("thing/a", `{"Size":1,"Target":"thing/b"}`, to("thing/b"))}})
 	revised := p.thing("thing/a", `{"Size":2,"Target":"thing/c"}`, to("thing/c"))
 	p.complete(p.scan(), &run{records: []store.Record{revised}})
@@ -813,6 +808,7 @@ func storedCopyIsRefreshed(t *testing.T, p *played) {
 		record.ResourceType, record.SubAccountId, record.RegionId = "T::Other", "444455556666", "us-east-1"
 		record.ParentResourceId, record.UniqueId, record.CreatedTime = "thing/parent", "u-1", "2026-11-30T00:00:00Z"
 		record.ManagedBy, record.OwnerAccountId, record.OwnerAccountName = "ServiceProvider", "444455556666", "shared"
+		record.KeepIfReferenced = true
 	})
 	scanId := p.scan()
 	p.complete(scanId, &run{subAccount: "444455556666", region: "us-east-1", records: []store.Record{moved}})

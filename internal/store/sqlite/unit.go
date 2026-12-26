@@ -14,9 +14,9 @@ import (
 const stageRecord = `
 INSERT OR REPLACE INTO temp.Staged (
   UnitKey, ResourceId, ResourceType, SubAccountId, RegionId, ParentResourceId, UniqueId, CreatedTime,
-  ManagedBy, OwnerAccountId, OwnerAccountName, ResourceName, AvailabilityZone, Tags, Properties,
+  ManagedBy, OwnerAccountId, OwnerAccountName, KeepIfReferenced, ResourceName, AvailabilityZone, Tags, Properties,
   Relationships, Unread, ContentHash)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 // staging is the staging of one unit.
 type staging struct {
@@ -91,7 +91,7 @@ func (g *staging) row(record store.Record) ([]any, error) {
 	return []any{
 		g.key, record.ResourceId, record.ResourceType, record.SubAccountId, record.RegionId, record.ParentResourceId,
 		record.UniqueId, record.CreatedTime, record.ManagedBy, record.OwnerAccountId, record.OwnerAccountName,
-		record.ResourceName, record.AvailabilityZone, tags, properties, edges, unread, record.ContentHash[:],
+		record.KeepIfReferenced, record.ResourceName, record.AvailabilityZone, tags, properties, edges, unread, record.ContentHash[:],
 	}, nil
 }
 

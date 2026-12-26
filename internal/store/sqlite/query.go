@@ -121,7 +121,8 @@ SELECT DISTINCT ScanId FROM ScanUnit WHERE Outcome IN (?, ?, ?, ?) OR UnreadCoun
 // version.
 func (s *Store) Current(ctx context.Context, serviceProviderName, resourceId string) (store.Record, bool, error) {
 	const find = `
-SELECT` + storedColumns + `, COALESCE(r.ManagedBy, ''), COALESCE(r.OwnerAccountId, ''), COALESCE(r.OwnerAccountName, '')
+SELECT` + storedColumns + `, COALESCE(r.ManagedBy, ''), COALESCE(r.OwnerAccountId, ''), COALESCE(r.OwnerAccountName, ''),
+  r.KeepIfReferenced
 FROM Resource r
 JOIN ResourceVersion v ON v.ResourceKey = r.ResourceKey AND v.ValidToScanId IS NULL
 WHERE r.ServiceProviderName = ? AND r.ResourceId = ? AND r.DeletedScanId IS NULL`
@@ -130,7 +131,7 @@ WHERE r.ServiceProviderName = ? AND r.ResourceId = ? AND r.DeletedScanId IS NULL
 	}
 	var row storedRow
 	var record store.Record
-	columns := append(row.columns(), &record.ManagedBy, &record.OwnerAccountId, &record.OwnerAccountName)
+	columns := append(row.columns(), &record.ManagedBy, &record.OwnerAccountId, &record.OwnerAccountName, &record.KeepIfReferenced)
 	err := s.read.QueryRowContext(ctx, find, serviceProviderName, resourceId).Scan(columns...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.Record{}, false, nil

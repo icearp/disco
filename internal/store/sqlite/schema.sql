@@ -81,6 +81,7 @@ CREATE TABLE Resource (
   ManagedBy           TEXT,               -- null for the account's own; ServiceProvider | OtherAccount
   OwnerAccountId      TEXT,               -- the owning account, only when it is another account's 12-digit ID
   OwnerAccountName    TEXT,               -- the list's name for that account
+  KeepIfReferenced    INTEGER NOT NULL,   -- 1 where the row stays only while another resource refers to it
   CreatedTime         TEXT,               -- creation time as the provider reports it
   PreviousResourceKey INTEGER REFERENCES Resource,  -- the row this one was renamed from
   FirstSeenScanId     INTEGER NOT NULL REFERENCES Scan,

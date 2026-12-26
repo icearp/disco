@@ -245,6 +245,10 @@ type Record struct {
 	ManagedBy        string
 	OwnerAccountId   string
 	OwnerAccountName string
+
+	// KeepIfReferenced marks a resource that stays only while another one refers to it:
+	// see [Store.DropUnreferenced].
+	KeepIfReferenced bool
 }
 
 // End is how a unit ended.
@@ -371,6 +375,17 @@ type Store interface {
 
 	// BeginUnit opens the staging of one unit of a scan.
 	BeginUnit(ctx context.Context, unit Unit) (Staging, error)
+
+	// DropUnreferenced takes out each resource marked KeepIfReferenced that no resource of
+	// another type refers to with its current version: by an edge to its ResourceId, or by
+	// its unique ID as a whole text in the properties of a resource of the same Sub Account
+	// and Region. It looks in the Sub Accounts whose
+	// scan locks the scan holds, and a scan calls it when its units have ended. A resource
+	// that the scan itself logged as new goes with that change, as if it had never
+	// arrived. Any other is logged as deleted, at now. DropUnreferenced gives ErrNoLock
+	// for a scan that holds no lock, and ErrBusy when another process kept the database
+	// locked.
+	DropUnreferenced(ctx context.Context, scanId int64, now time.Time) error
 
 	// Changes returns the changes a scan has logged, in the order it logged them.
 	Changes(ctx context.Context, scanId int64) ([]Change, error)

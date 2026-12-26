@@ -19,9 +19,8 @@ import (
 var ErrNoClaim = errors.New("the stream ended without the complete claim")
 
 // ErrNotStoredYet is the error of a record that the core cannot store yet: a
-// [plugin.Quota], and a [plugin.Resource] marked KeepIfReferenced. One that was dropped,
-// or stored as a plain resource, without a word would read as one that was handled.
-var ErrNotStoredYet = errors.New("the core does not store quotas or resources marked KeepIfReferenced yet")
+// [plugin.Quota]. One that was dropped without a word would read as one that was handled.
+var ErrNotStoredYet = errors.New("the core does not store quotas yet")
 
 // ErrBrokenStream is the error of a stream that the engine cannot read: one with a
 // record that is not a [plugin.Resource], a [plugin.Quota] or a [plugin.Complete]

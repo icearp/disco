@@ -61,15 +61,11 @@ func schemaOf(collector plugin.Collector) (change.Schema, error) {
 // calls in stored form, its secrets replaced by redactor, and its content hash, over what
 // is left, under the unit's schema. It fails with
 // canon.ErrNotStorable for a resource that cannot be put in stored form, an edge whose
-// path is no path among them, with
-// ErrOtherSubAccount for one of another Sub Account than the unit's, and with
-// ErrNotStoredYet for one marked KeepIfReferenced.
+// path is no path among them, and with
+// ErrOtherSubAccount for one of another Sub Account than the unit's.
 func storedRecord(resource plugin.Resource, unit store.Unit, redactor Redactor) (store.Record, error) {
 	if resource.SubAccountId != unit.SubAccountId {
 		return store.Record{}, ErrOtherSubAccount
-	}
-	if resource.KeepIfReferenced {
-		return store.Record{}, ErrNotStoredYet
 	}
 	// The document has only the two members that are stored as JSON text. The content
 	// hash below covers the name, the zone and the tags, and refuses what cannot be
@@ -120,6 +116,7 @@ func storedRecord(resource plugin.Resource, unit store.Unit, redactor Redactor) 
 	return store.Record{
 		Version: version, ManagedBy: resource.ManagedBy,
 		OwnerAccountId: resource.OwnerAccountId, OwnerAccountName: resource.OwnerAccountName,
+		KeepIfReferenced: resource.KeepIfReferenced,
 	}, nil
 }
 

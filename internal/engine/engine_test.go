@@ -417,7 +417,7 @@ func TestAResourceIsStoredWhole(t *testing.T) {
 		ResourceId: "thing/whole", ResourceName: "Whole", ResourceType: thingType, SubAccountId: account, RegionId: "region-1",
 		AvailabilityZone: "region-1a", Tags: map[string]string{"team": "a"}, CreatedTime: "2026-12-01T00:00:00Z",
 		UniqueId: "unique-1", ParentResourceId: "thing/parent",
-		ManagedBy: "OtherAccount", OwnerAccountId: "444455556666", OwnerAccountName: "Other",
+		ManagedBy: "OtherAccount", OwnerAccountId: "444455556666", OwnerAccountName: "Other", KeepIfReferenced: true,
 		Properties: []byte(`{"Size":1,"Target":"thing/target"}`),
 		Relationships: []plugin.Relationship{
 			{RelationshipType: "References", PropertyPath: "Target", TargetResourceId: "thing/target"},
@@ -432,7 +432,7 @@ func TestAResourceIsStoredWhole(t *testing.T) {
 		Relationships: []change.Edge{
 			{RelationshipType: "References", PropertyPath: "Target", TargetResourceId: "thing/target"},
 		},
-		ManagedBy: "OtherAccount", OwnerAccountId: "444455556666", OwnerAccountName: "Other",
+		ManagedBy: "OtherAccount", OwnerAccountId: "444455556666", OwnerAccountName: "Other", KeepIfReferenced: true,
 	}
 	size, err := canon.ParsePath("Size")
 	if err != nil {
@@ -708,8 +708,6 @@ func TestARecordTheCoreRefuses(t *testing.T) {
 	nowhere.SubAccountId = ""
 	nameless := thing("refused", `{}`)
 	nameless.ResourceId = ""
-	kept := thing("refused", `{}`)
-	kept.KeepIfReferenced = true
 	// A name and a tag that are not valid UTF-8 cannot be put in stored form.
 	misnamed := thing("refused", `{}`)
 	misnamed.ResourceName = "hunter2\xff"
@@ -733,7 +731,6 @@ func TestARecordTheCoreRefuses(t *testing.T) {
 		{"OfNoSubAccount", nowhere, engine.ErrOtherSubAccount},
 		{"WithoutAResourceId", nameless, store.ErrNoResourceId},
 		{"AQuota", plugin.Quota{QuotaId: "q-1", SubAccountId: account}, engine.ErrNotStoredYet},
-		{"KeptIfReferenced", kept, engine.ErrNotStoredYet},
 	}
 	for _, refusal := range refusals {
 		t.Run(refusal.name+"First", func(t *testing.T) {
