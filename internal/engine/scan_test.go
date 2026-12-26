@@ -26,6 +26,9 @@ type part struct {
 	end     error
 	noClaim bool
 
+	// marked has the records say that they are kept only while referenced.
+	marked bool
+
 	// whenCancelled says what a unit that is held gives when its context ends: the
 	// context's error, unless the part has its end given all the same, or has the
 	// stream break the contract with a record that is nil.
@@ -174,7 +177,7 @@ func (c *course) Collect(ctx context.Context, unit plugin.Unit) iter.Seq2[plugin
 			resource := plugin.Resource{
 				ResourceId:   fmt.Sprintf("%s/%s/%s/%d", unit.CollectorId, unit.SubAccountId, unit.RegionId, number),
 				ResourceType: "T::" + unit.CollectorId, SubAccountId: unit.SubAccountId, RegionId: unit.RegionId,
-				Properties: []byte(`{}`),
+				Properties: []byte(`{}`), KeepIfReferenced: played.marked,
 			}
 			if !yield(resource, nil) {
 				return
@@ -873,6 +876,63 @@ func TestACancelledScan(t *testing.T) {
 		same(t, "the outcome rows", s.stored(), []string{"a.flies r-1 Failed 1"})
 	})
 }
+
+// TestAScanDropsWhatNothingRefersTo covers "The core applies the in-use rule" under
+// "Provider plugin code structure" in the design: a marked record goes at the end of a
+// scan, when every unit has ended, also one that ran in the second pass. A scan that was
+// stopped drops nothing, because not all of its references have come.
+func TestAScanDropsWhatNothingRefersTo(t *testing.T) {
+	t.Parallel()
+
+	refused := fmt.Errorf("the session: %w", plugin.ErrCredentialsExpired)
+	for name, test := range map[string]struct {
+		last  []part
+		error error
+		kept  bool
+	}{
+		"AScanThatEnds":        {last: []part{{}}},
+		"AUnitThatFails":       {last: []part{{end: plugin.ErrAccessDenied}}},
+		"AMarkOfTheSecondPass": {last: []part{{end: plugin.ErrUnavailable}, {records: 1, marked: true}}},
+		"AScanThatIsStopped":   {last: []part{{end: refused}}, error: plugin.ErrCredentialsExpired, kept: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s := stage(t, nil, entry("a.marked", plugin.PerRegion), entry("b.last", plugin.PerRegion, "a.marked"))
+			s.course.parts["a.marked"] = []part{{records: 1, marked: true}}
+			s.course.parts["b.last"] = test.last
+			if _, err := s.run(t.Context(), 1); !errors.Is(err, test.error) {
+				t.Fatalf("Run gave the error %v, want %v", err, test.error)
+			}
+			for collector, want := range map[string]bool{"a.marked": test.kept, "b.last": false} {
+				_, kept, err := s.store.Current(t.Context(), provider, collector+"/"+account+"/r-1/0")
+				if err != nil || kept != want {
+					t.Errorf("the store has the record of %s: %t, with the error %v, want %t", collector, kept, err, want)
+				}
+			}
+		})
+	}
+}
+
+// TestADropThatFails covers the end of [engine.Runner.Run]: a scan whose store cannot drop
+// what nothing refers to gives the error, and gives its locks up.
+func TestADropThatFails(t *testing.T) {
+	t.Parallel()
+
+	s := stage(t, nil, entry("a.one", plugin.PerRegion))
+	s.into = undroppable{s.store}
+	if _, err := s.run(t.Context(), 1); !errors.Is(err, errDisk) {
+		t.Errorf("Run gave the error %v, want %v", err, errDisk)
+	}
+	if err := s.store.Heartbeat(t.Context(), s.scanId, s.now()); !errors.Is(err, store.ErrNoLock) {
+		t.Errorf("a heartbeat after the scan gave %v, want ErrNoLock", err)
+	}
+}
+
+// undroppable is a store that cannot drop what nothing refers to.
+type undroppable struct{ store.Store }
+
+func (undroppable) DropUnreferenced(context.Context, int64, time.Time) error { return errDisk }
 
 // TestAFaultStopsAScan covers "What the engine leaves open" under "Unit outcomes" in
 // the design: an error of RunUnit is where the scan cannot go on, so the scan starts

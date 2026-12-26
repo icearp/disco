@@ -63,6 +63,7 @@ CREATE TEMP TABLE Staged (
   ManagedBy        TEXT NOT NULL,
   OwnerAccountId   TEXT NOT NULL,
   OwnerAccountName TEXT NOT NULL,
+  KeepIfReferenced INTEGER NOT NULL,
   ResourceName     TEXT NOT NULL,
   AvailabilityZone TEXT NOT NULL,
   Tags             TEXT,

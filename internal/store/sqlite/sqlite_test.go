@@ -534,8 +534,8 @@ func TestOneLiveRowForAResourceId(t *testing.T) {
 	}
 	defer direct.Close() //nolint:errcheck // the test looks at the errors of the statements
 	const insert = `
-INSERT INTO Resource (ServiceProviderName, SubAccountId, ServiceName, ResourceType, ResourceId, FirstSeenScanId, LastSeenScanId, DeletedScanId)
-VALUES ('Test', '111122223333', 'Test Service', 'T::Thing', 'thing/a', 1, 1, ?)`
+INSERT INTO Resource (ServiceProviderName, SubAccountId, ServiceName, ResourceType, ResourceId, KeepIfReferenced, FirstSeenScanId, LastSeenScanId, DeletedScanId)
+VALUES ('Test', '111122223333', 'Test Service', 'T::Thing', 'thing/a', 0, 1, 1, ?)`
 	for _, row := range []struct {
 		deleted any
 		want    int

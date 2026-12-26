@@ -232,10 +232,10 @@ func (v *view) insertResource(ctx context.Context, resourceId string) (int64, er
 	const insert = `
 INSERT INTO Resource (
   ServiceProviderName, ServiceName, SubAccountId, RegionId, ResourceType, ResourceId, ParentResourceId, UniqueId,
-  ManagedBy, OwnerAccountId, OwnerAccountName, CreatedTime, FirstSeenScanId, LastSeenScanId)
+  ManagedBy, OwnerAccountId, OwnerAccountName, KeepIfReferenced, CreatedTime, FirstSeenScanId, LastSeenScanId)
 SELECT ?, ?, s.SubAccountId, NULLIF(s.RegionId, ''), s.ResourceType, s.ResourceId, NULLIF(s.ParentResourceId, ''),
   NULLIF(s.UniqueId, ''), NULLIF(s.ManagedBy, ''), NULLIF(s.OwnerAccountId, ''), NULLIF(s.OwnerAccountName, ''),
-  NULLIF(s.CreatedTime, ''), ?, ?` + fromStaged + `
+  s.KeepIfReferenced, NULLIF(s.CreatedTime, ''), ?, ?` + fromStaged + `
 RETURNING ResourceKey`
 	unit := v.staging.unit
 	var key int64
@@ -277,7 +277,7 @@ UPDATE Resource SET
   LastSeenScanId = ?, SubAccountId = s.SubAccountId, RegionId = NULLIF(s.RegionId, ''),
   ResourceType = s.ResourceType, ParentResourceId = NULLIF(s.ParentResourceId, ''), UniqueId = NULLIF(s.UniqueId, ''),
   ManagedBy = NULLIF(s.ManagedBy, ''), OwnerAccountId = NULLIF(s.OwnerAccountId, ''),
-  OwnerAccountName = NULLIF(s.OwnerAccountName, ''), CreatedTime = NULLIF(s.CreatedTime, '')` + fromStaged + `
+  OwnerAccountName = NULLIF(s.OwnerAccountName, ''), KeepIfReferenced = s.KeepIfReferenced, CreatedTime = NULLIF(s.CreatedTime, '')` + fromStaged + `
   AND Resource.ResourceKey = ?`
 	changed, err := v.exec(ctx, update, v.staging.unit.ScanId, v.staging.key, resourceId, key)
 	return one(changed, err, "mark as seen the resource", resourceId)
@@ -368,14 +368,12 @@ func (v *view) finish(ctx context.Context) error {
 INSERT INTO ScanUnit (
   ServiceProviderName, CollectorId, SubAccountId, RegionId, ScanId, Outcome, Attempts, RecordCount, UnreadCount, Error,
   UnitStart, UnitEnd)
-VALUES (?1, ?2, ?3, NULLIF(?4, ''), ?5, ?6, 1, ?7,
-  (SELECT COALESCE(SUM(json_array_length(s.Unread)), 0) FROM temp.Staged s WHERE s.UnitKey = ?11),
-  NULLIF(?8, ''), ?9, ?10)
+VALUES (?1, ?2, ?3, NULLIF(?4, ''), ?5, ?6, 1, ?7, ?11, NULLIF(?8, ''), ?9, ?10)
 ON CONFLICT (ScanId, ServiceProviderName, CollectorId, SubAccountId, COALESCE(RegionId, '')) DO UPDATE SET
   Outcome = excluded.Outcome, Attempts = Attempts + 1, RecordCount = excluded.RecordCount,
   UnreadCount = excluded.UnreadCount, Error = excluded.Error, UnitEnd = excluded.UnitEnd`
 	changed, err := v.exec(ctx, outcome, append(v.identity(), unit.ScanId, string(v.ending.Outcome), v.staging.staged,
-		v.ending.Error, timeText(unit.Started), timeText(v.ending.Ended), v.staging.key)...)
+		v.ending.Error, timeText(unit.Started), timeText(v.ending.Ended), v.unread)...)
 	if err = one(changed, err, "write the outcome of the unit of", unit.CollectorId); err != nil {
 		return err
 	}
