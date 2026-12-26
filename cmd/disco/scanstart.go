@@ -22,12 +22,6 @@ import (
 // given. docs/architecture.md has the measurements, under "API pressure".
 const defaultConcurrency = 32
 
-// defaultUnitTimeout is how long a unit may send nothing where --unit-timeout is not given.
-// Without a limit, one call that is never answered holds a scan for ever. Measured on December
-// 26, 2026: in 17 Regions the longest unit of six services took 31 seconds from its start to
-// its end, so no silence was longer than that.
-const defaultUnitTimeout = 5 * time.Minute
-
 // lookAgain is the time between two looks at a lock that a scan waits for.
 const lookAgain = 2 * time.Second
 
@@ -66,7 +60,7 @@ func (a *asked) add(flags *pflag.FlagSet) {
 	flags.Var(&a.services, "service", "scan only the service with this `NAME`; can be repeated")
 	flags.Var(&a.resourceTypes, "resource-type", "scan only this `TYPE` of resource; can be repeated")
 	flags.IntVar(&a.concurrency, "concurrency", defaultConcurrency, "how many units, each one list in one place, run at once")
-	flags.DurationVar(&a.unitTimeout, "unit-timeout", defaultUnitTimeout, "how long a unit may send nothing before disco gives it up, as in 90s or 10m; 0 is no limit")
+	flags.DurationVar(&a.unitTimeout, "unit-timeout", 0, "how long a unit may send nothing before disco gives it up, as in 90s or 10m (default: no limit)")
 	flags.BoolVar(&a.wait, "wait", false, "wait while another scan has a Sub Account locked")
 	flags.StringSliceVar(&a.failOn, "fail-on", nil, "exit with 3 when a unit ends with one of these `OUTCOMES`, as in denied,partial,failed")
 }
@@ -283,11 +277,8 @@ func again(key string, request app.Request, flags *pflag.FlagSet) string {
 	if !flags.Changed("concurrency") {
 		request.Concurrency = 0
 	}
-	// It is written from the flag, because a zero that was given is no limit, and a request
-	// with a zero has no word for it.
-	request.UnitTimeout = 0
 	var more []string
-	for _, name := range append([]string{"unit-timeout", "fail-on", "wait"}, forScan()...) {
+	for _, name := range append([]string{"fail-on", "wait"}, forScan()...) {
 		flag := flags.Lookup(name)
 		isBool := flag.Value.Type() == "bool"
 		switch {
