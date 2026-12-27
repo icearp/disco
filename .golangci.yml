@@ -188,6 +188,10 @@ linters:
       # The file that declares the wire envelope, whose keys are lower-case (`id`, `op`).
       - path: plugin/envelope\.go$
         linters: [tagliatelle]
+      # The manifest of a plugin release. The design gives its names, such as `OS` and
+      # `SHA256`, and the linter wants `Os` and `Sha256`.
+      - path: internal/release/manifest\.go$
+        linters: [tagliatelle]
 
 issues:
   # Show every finding at once. By default golangci-lint shows one finding per line
