@@ -100,8 +100,9 @@ paths:
     race detector made the crash test's scans about 18 times slower.
 - Every other test runs in `make check`, with the race detector. Ask the project owner
   before you move a test out of `make check`. Two more exceptions: a test that needs
-  the live sandbox needs credentials and stays on its schedule, and a test that needs a
-  platform disco is not yet built for waits for that platform.
+  the live sandbox needs credentials and is run by hand, after each change to the plugin
+  and before each release, and a test that needs a platform disco is not yet built for
+  waits for that platform.
 - A failure of `make check-full` on main comes after the merge. After every merge,
   wait for the run of main to end, and read its result before you merge anything else.
   Look into a failure as a real defect, starting from the change just merged, and fix
