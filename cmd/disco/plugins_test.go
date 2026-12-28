@@ -115,6 +115,7 @@ func TestInstallAndUpgradeCommands(t *testing.T) {
 	version("1.0.0")
 	i.want(0, "upgrade", "zoo", "--from", of("1.1.0"))
 	version("1.1.0")
+	wantMatch(t, "disco upgrade", i.want(0, "upgrade", "zoo", "--from", of("1.1.0")).stderr, `already`)
 	i.want(exitError, "upgrade", "zoo", "--from", of("1.0.0"))
 	version("1.1.0")
 	i.want(0, "upgrade", "zoo", "--from", of("1.0.0"), "--allow-downgrade")
@@ -179,7 +180,11 @@ func TestAReplacedPlugin(t *testing.T) {
 	i.want(0, "upgrade", "fake", "--from", self(t, "1.2.3", key))
 	i.want(0, "scan", "start", "fake", "--regions", "1")
 
-	// Each message names the command that then works.
+	// Each message names the command that then works, also that of a signature by a key
+	// which this disco does not trust.
+	releasetest.Write(t, filepath.Join(filepath.Dir(executable), "manifest.json.sig"), []byte("of a retired key"))
+	wantMatch(t, "the refusal", i.want(exitError, "scan", "start", "fake").stderr, `run disco upgrade fake`)
+	i.want(0, "upgrade", "fake", "--from", self(t, "1.2.3", key))
 	if err := os.Remove(executable); err != nil {
 		t.Fatal(err)
 	}

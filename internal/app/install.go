@@ -23,6 +23,10 @@ var (
 	// not allowed one.
 	ErrOlderVersion = errors.New("the release is older than the installed plugin")
 
+	// ErrVersionUnknown is the error for an upgrade of a plugin whose manifest cannot be
+	// read, where the user has not allowed an older version.
+	ErrVersionUnknown = errors.New("disco cannot tell which version is installed")
+
 	// ErrInstallBusy is the error for an install, upgrade or uninstall while another
 	// process does one.
 	ErrInstallBusy = errors.New("another disco is changing the installed plugins")
@@ -46,7 +50,7 @@ func (p Plugins) Install(ctx context.Context, key, archive string) (made Install
 		if there := p.notInstalled(key); there != nil {
 			return there
 		}
-		_, folder, failed := p.prepare(ctx, key, archive)
+		folder, failed := p.takeIn(ctx, key, archive, func(offer) (bool, error) { return true, nil })
 		if failed != nil {
 			return failed
 		}
@@ -59,15 +63,30 @@ func (p Plugins) Install(ctx context.Context, key, archive string) (made Install
 	return made, err
 }
 
+// Upgraded is what an upgrade did.
+type Upgraded struct {
+	// Was is the version that the manifest of the plugin gave before. It is empty where the
+	// plugin had none.
+	Was string
+
+	// Is is the plugin that is installed now.
+	Is Installed
+
+	// Already is set where the plugin was verified and had the version of the release, so
+	// that nothing was changed.
+	Already bool
+}
+
 // Upgrade replaces the installed plugin with the key by the one in the archive at a path,
 // in one step: an upgrade that ends early leaves the plugin that was there. What it asks
-// of a release is what Install does. An older version gives ErrOlderVersion unless
-// downgrade is set, also where the installed executable is not the one of its manifest.
-// The same version is installed again. A folder with a file in it that
-// disco did not put there gives ErrNotDisco, and is left as it is.
+// of a release is what Install does. A verified plugin that has the version already stays
+// as it is.
 //
-// It returns the plugin that was there and the one that is.
-func (p Plugins) Upgrade(ctx context.Context, key, archive string, downgrade bool) (was, is Installed, err error) {
+// Unless downgrade is set, an older version gives ErrOlderVersion, also where the
+// installed executable is not the one of its manifest, and ErrVersionUnknown says that
+// the manifest cannot be read. A folder with a file in it that disco did not put there
+// gives ErrNotDisco, and is left as it is.
+func (p Plugins) Upgrade(ctx context.Context, key, archive string, downgrade bool) (done Upgraded, err error) {
 	err = p.change(key, func() error {
 		failed := p.onlyDiscos(key)
 		if errors.Is(failed, ErrNoPlugin) {
@@ -76,24 +95,35 @@ func (p Plugins) Upgrade(ctx context.Context, key, archive string, downgrade boo
 		if failed != nil {
 			return failed
 		}
-		// An error is of a plugin that cannot run, which is one that an upgrade mends.
-		if there, broken := p.Inspect(key); broken == nil {
-			was = there
-		}
-		manifest, folder, failed := p.prepare(ctx, key, archive)
-		if failed != nil {
+		folder, failed := p.takeIn(ctx, key, archive, func(new offer) (bool, error) {
+			var compared error
+			done, compared = p.compare(key, new.manifest.Version, downgrade)
+			return !done.Already, compared
+		})
+		if failed != nil || done.Already {
 			return failed
 		}
-		if stated := p.statedVersion(key); release.Older(manifest.Version, stated) && !downgrade {
-			return fmt.Errorf("%w: %s %s is installed, and the release is %s; give --allow-downgrade to install it all the same", ErrOlderVersion, key, stated, manifest.Version)
+		if failed = p.exchange(key, folder); failed != nil {
+			return failed
 		}
-		if failed = exchange(folder, p.folderOf(key)); failed != nil {
-			return fmt.Errorf("put the plugin %s in its place: %w", key, failed)
-		}
-		is, failed = p.Inspect(key)
+		done.Is, failed = p.Inspect(key)
 		return failed
 	})
-	return was, is, err
+	return done, err
+}
+
+// compare holds the version of a release against the plugin that is installed.
+func (p Plugins) compare(key, version string, downgrade bool) (Upgraded, error) {
+	was, err := p.statedVersion(key)
+	if err != nil && !downgrade {
+		return Upgraded{}, fmt.Errorf("%w: %s: %w; the release is %s; give --allow-downgrade to install it whatever is there", ErrVersionUnknown, key, err, version)
+	}
+	if was != "" && release.Older(version, was) && !downgrade {
+		return Upgraded{}, fmt.Errorf("%w: %s %s is installed, and the release is %s; give --allow-downgrade to install it all the same", ErrOlderVersion, key, was, version)
+	}
+	// An error is of a plugin that cannot run, which is one that an upgrade mends.
+	there, err := p.Inspect(key)
+	return Upgraded{Was: was, Is: there, Already: err == nil && there.Unverified == nil && was == version}, nil
 }
 
 // Uninstall removes the plugin with the key, and nothing else. A folder with a file in it
@@ -201,47 +231,70 @@ func (p Plugins) notInstalled(key string) error {
 	return fmt.Errorf("%w: %s, %s, in %s; run disco upgrade %s to replace it", ErrInstalled, key, version, p.folderOf(key), key)
 }
 
-// prepare makes a folder in the plugin folder with everything in it that an installed
-// plugin has, once the release has passed every check.
-func (p Plugins) prepare(ctx context.Context, key, archive string) (made release.Manifest, folder string, err error) {
+// offer is a release that has passed every check but that of its archive.
+type offer struct {
+	papers papers
+
+	manifest release.Manifest
+	archive  release.Archive
+
+	// unsigned is why the release is not verified, where that is allowed.
+	unsigned error
+}
+
+// takeIn makes a folder in the plugin folder with everything in it that an installed
+// plugin has, from the release of the archive at a path. It asks first whether the
+// release is wanted, and makes nothing for one that is not.
+func (p Plugins) takeIn(ctx context.Context, key, archive string, wanted func(offer) (bool, error)) (folder string, err error) {
 	file, err := openRegular(archive)
 	if err != nil {
-		return release.Manifest{}, "", fmt.Errorf("open the archive: %w", err)
+		return "", fmt.Errorf("open the archive: %w", err)
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
+	found, err := p.examine(key, archive)
+	if err != nil {
+		return "", err
+	}
+	if yes, err := wanted(found); err != nil || !yes {
+		return "", err
+	}
+	if found.unsigned != nil {
+		p.Warn(key, archive, found.unsigned)
+	}
+	return p.unpack(ctx, key, found, file)
+}
+
+// examine checks the manifest beside an archive.
+func (p Plugins) examine(key, archive string) (offer, error) {
 	beside := filepath.Dir(archive)
 	read, err := readPapers(beside)
 	if errors.Is(err, ErrNoManifest) {
-		return release.Manifest{}, "", fmt.Errorf("the release in %s cannot be installed: %w; put the %s of the release beside the archive, and its %s", beside, err, manifestFile, signatureFile)
+		return offer{}, fmt.Errorf("the release in %s cannot be installed: %w; put the %s of the release beside the archive, and its %s", beside, err, manifestFile, signatureFile)
 	}
 	if err != nil {
-		return release.Manifest{}, "", fmt.Errorf("the release in %s cannot be installed: %w", beside, err)
+		return offer{}, fmt.Errorf("the release in %s cannot be installed: %w", beside, err)
 	}
 	unsigned := read.signedBy(p.Keys)
 	if unsigned != nil && !p.AllowUnverified {
-		return release.Manifest{}, "", refusal(key, archive, unsigned, "; get the files of the release again")
+		return offer{}, refusal(key, archive, unsigned, "; get the files of the release again")
 	}
 	manifest, packed, err := read.forPlugin(key)
 	if err != nil {
-		return release.Manifest{}, "", fmt.Errorf("the release in %s cannot be installed as %s: %w", beside, key, err)
+		return offer{}, fmt.Errorf("the release in %s cannot be installed as %s: %w", beside, key, err)
 	}
 	if err = p.checkContract(key, manifest.ContractVersion, contractMajor); err != nil {
-		return release.Manifest{}, "", err
+		return offer{}, err
 	}
-	if unsigned != nil {
-		p.Warn(key, archive, unsigned)
-	}
-	folder, err = p.unpack(ctx, key, read, packed, file)
-	return manifest, folder, err
+	return offer{read, manifest, packed, unsigned}, nil
 }
 
-// unpack makes the folder that prepare returns.
-func (p Plugins) unpack(ctx context.Context, key string, read papers, packed release.Archive, archive *os.File) (folder string, err error) {
+// unpack makes the folder that takeIn returns.
+func (p Plugins) unpack(ctx context.Context, key string, from offer, archive *os.File) (folder string, err error) {
 	folder, err = os.MkdirTemp(p.Folder, unfinished)
 	if err != nil {
 		return "", fmt.Errorf("make a folder for the plugin: %w", err)
 	}
-	for name, content := range map[string][]byte{manifestFile: read.manifest, signatureFile: read.signature} {
+	for name, content := range map[string][]byte{manifestFile: from.papers.manifest, signatureFile: from.papers.signature} {
 		if content == nil {
 			continue
 		}
@@ -253,17 +306,20 @@ func (p Plugins) unpack(ctx context.Context, key string, read papers, packed rel
 	if err != nil {
 		return "", fmt.Errorf("write the plugin's executable: %w", err)
 	}
-	if err := errors.Join(packed.Unpack(ctx, key, archive, executable), executable.Close()); err != nil {
+	if err := errors.Join(from.archive.Unpack(ctx, key, archive, executable), executable.Close()); err != nil {
 		return "", fmt.Errorf("install %s: %w", archive.Name(), err)
 	}
 	return folder, nil
 }
 
-// exchange has two folders change places, in one step.
-func exchange(one, other string) error {
-	err := unix.Renameat2(unix.AT_FDCWD, one, unix.AT_FDCWD, other, unix.RENAME_EXCHANGE)
+// exchange has the folder and the one of the installed plugin change places, in one step.
+func (p Plugins) exchange(key, folder string) error {
+	err := unix.Renameat2(unix.AT_FDCWD, folder, unix.AT_FDCWD, p.folderOf(key), unix.RENAME_EXCHANGE)
 	if errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOSYS) {
-		return fmt.Errorf("the file system of %s cannot swap two folders in one step; run disco uninstall and then disco install: %w", filepath.Dir(other), err)
+		return fmt.Errorf("the file system of %s cannot swap two folders in one step; run disco uninstall %s and then disco install %s: %w", p.Folder, key, key, err)
 	}
-	return err //nolint:wrapcheck // the caller says what is put in its place
+	if err != nil {
+		return fmt.Errorf("put the plugin %s in its place, %s: %w", key, p.folderOf(key), err)
+	}
+	return nil
 }

@@ -167,7 +167,7 @@ func canRun(key, executable string) error {
 	case err != nil:
 		return fmt.Errorf("look for the plugin %s: %w", key, err)
 	case !file.Mode().IsRegular():
-		return fmt.Errorf("%w: %s, for %s, is not a regular file; run disco upgrade %s to replace it", ErrNoPlugin, executable, key, key)
+		return fmt.Errorf("%w: %s, for %s, is not a regular file; move it to another place, and then run disco upgrade %s", ErrNoPlugin, executable, key, key)
 	}
 	err = unix.Access(executable, unix.X_OK)
 	switch {

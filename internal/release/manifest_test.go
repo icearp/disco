@@ -169,7 +169,7 @@ func TestAManifestThatIsRefused(t *testing.T) {
 func TestWhichVersionIsOlder(t *testing.T) {
 	t.Parallel()
 
-	inOrder := []string{"", "0.0.0", "0.0.9", "0.0.10", "0.2.0", "0.10.0", "0.10.1", "1.0.0", "9.0.0", "10.0.0", "10.0.99999999999999999999", "10.0.100000000000000000000"}
+	inOrder := []string{"0.0.0", "0.0.9", "0.0.10", "0.2.0", "0.10.0", "0.10.1", "1.0.0", "9.0.0", "10.0.0", "10.0.99999999999999999999", "10.0.100000000000000000000"}
 	for first, one := range inOrder {
 		for second, other := range inOrder {
 			if got := release.Older(one, other); got != (first < second) {

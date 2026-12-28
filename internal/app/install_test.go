@@ -170,7 +170,7 @@ func TestAReleaseThatIsNotInstalled(t *testing.T) {
 			if _, err := f.Install(t.Context(), "zoo", releasetest.Release(t, "zoo", "1.0.0", "the first", f.key)); err != nil {
 				t.Fatalf("the install of a good release gave the error %v", err)
 			}
-			if _, _, err := f.Upgrade(t.Context(), "zoo", archive, false); !errors.Is(err, wrong.want) {
+			if _, err := f.Upgrade(t.Context(), "zoo", archive, false); !errors.Is(err, wrong.want) {
 				t.Errorf("Upgrade gave the error %v, want %v", err, wrong.want)
 			}
 			f.holds(t, "1.0.0", "the first")
@@ -217,9 +217,9 @@ func TestInstallReplacesNothing(t *testing.T) {
 	if content, err := os.ReadFile(byHand); err != nil || string(content) != "by hand" { //nolint:gosec // the test made it
 		t.Errorf("the file put there by hand holds %q, error %v", content, err)
 	}
-	was, is, err := f.Upgrade(t.Context(), "zoo", archive, false)
-	if err != nil || was.Version != "" || is.Version != "1.2.3" {
-		t.Errorf("Upgrade gave %+v, %+v and the error %v", was, is, err)
+	done, err := f.Upgrade(t.Context(), "zoo", archive, false)
+	if err != nil || done.Was != "" || done.Is.Version != "1.2.3" {
+		t.Errorf("Upgrade gave %+v and the error %v", done, err)
 	}
 	f.holds(t, "1.2.3", "a program")
 }
@@ -231,7 +231,7 @@ func TestUpgrade(t *testing.T) {
 
 	f := emptyFolder(t)
 	of := func(version string) string { return releasetest.Release(t, "zoo", version, "program "+version, f.key) }
-	if _, _, err := f.Upgrade(t.Context(), "zoo", of("1.9.0"), false); !errors.Is(err, app.ErrNoPlugin) {
+	if _, err := f.Upgrade(t.Context(), "zoo", of("1.9.0"), false); !errors.Is(err, app.ErrNoPlugin) {
 		t.Errorf("Upgrade of a plugin that is not there gave the error %v, want app.ErrNoPlugin", err)
 	}
 	f.holds(t, "", "")
@@ -241,17 +241,44 @@ func TestUpgrade(t *testing.T) {
 	for _, step := range []struct {
 		from, to  string
 		downgrade bool
-	}{{"1.9.0", "1.10.0", false}, {"1.10.0", "1.10.0", false}, {"1.10.0", "1.9.0", true}} {
-		was, is, err := f.Upgrade(t.Context(), "zoo", of(step.to), step.downgrade)
-		if err != nil || was.Version != step.from || is.Version != step.to {
-			t.Errorf("Upgrade from %s to %s gave %+v, %+v and the error %v", step.from, step.to, was, is, err)
+	}{{"1.9.0", "1.10.0", false}, {"1.10.0", "1.9.0", true}} {
+		done, err := f.Upgrade(t.Context(), "zoo", of(step.to), step.downgrade)
+		if err != nil || done.Was != step.from || done.Is.Version != step.to || done.Already {
+			t.Errorf("Upgrade from %s to %s gave %+v and the error %v", step.from, step.to, done, err)
 		}
 		f.holds(t, step.to, "program "+step.to)
 	}
-	if _, _, err := f.Upgrade(t.Context(), "zoo", of("1.8.9"), false); !errors.Is(err, app.ErrOlderVersion) {
+	if _, err := f.Upgrade(t.Context(), "zoo", of("1.8.9"), false); !errors.Is(err, app.ErrOlderVersion) {
 		t.Errorf("Upgrade to an older version gave the error %v, want app.ErrOlderVersion", err)
 	}
 	f.holds(t, "1.9.0", "program 1.9.0")
+}
+
+// Decided on December 27, 2026: a plugin that is verified and has the version of the
+// release is left as it is, and its archive is not read.
+func TestAnUpgradeToTheVersionThatIsThere(t *testing.T) {
+	t.Parallel()
+
+	f := emptyFolder(t)
+	f.AllowUnverified = true
+	of := func(version, program string, key *ecdsa.PrivateKey) string {
+		return releasetest.Release(t, "zoo", version, program, key)
+	}
+	if _, err := f.Install(t.Context(), "zoo", of("1.0.0", "not signed", nil)); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := f.Upgrade(t.Context(), "zoo", of("1.0.0", "signed", f.key), false); err != nil || done.Already {
+		t.Errorf("Upgrade of a plugin that is not verified gave %+v and the error %v", done, err)
+	}
+	f.holds(t, "1.0.0", "signed")
+	f.warned = nil
+	archive := of("1.0.0", "another", nil)
+	releasetest.Write(t, archive, []byte("no archive"))
+	done, err := f.Upgrade(t.Context(), "zoo", archive, false)
+	if err != nil || !done.Already || done.Was != "1.0.0" || done.Is.Version != "1.0.0" || len(f.warned) > 0 {
+		t.Errorf("Upgrade gave %+v and the error %v, and warned %v", done, err, f.warned)
+	}
+	f.holds(t, "1.0.0", "signed")
 }
 
 // The same, where the executable that is there was altered or cannot run. disco names an
@@ -259,10 +286,15 @@ func TestUpgrade(t *testing.T) {
 func TestAnUpgradeOfABrokenPluginIsNoDowngrade(t *testing.T) {
 	t.Parallel()
 
+	manifest := func(path string) string { return filepath.Join(filepath.Dir(path), "manifest.json") }
 	for name, spoil := range map[string]func(path string) error{
-		"Altered":   func(path string) error { return os.WriteFile(path, []byte("altered"), 0o600) },
-		"CannotRun": func(path string) error { return os.Chmod(path, 0o600) },
-		"Gone":      os.Remove,
+		"Altered":              func(path string) error { return os.WriteFile(path, []byte("altered"), 0o600) },
+		"CannotRun":            func(path string) error { return os.Chmod(path, 0o600) },
+		"Gone":                 os.Remove,
+		"NoSignature":          func(path string) error { return os.Remove(manifest(path) + ".sig") },
+		"SignatureNotReadable": func(path string) error { return os.Chmod(manifest(path)+".sig", 0) },
+		"ManifestCutOff":       func(path string) error { return os.Truncate(manifest(path), 20) },
+		"ManifestNotReadable":  func(path string) error { return os.Chmod(manifest(path), 0) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -274,11 +306,16 @@ func TestAnUpgradeOfABrokenPluginIsNoDowngrade(t *testing.T) {
 			if err = spoil(made.Executable); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err = f.Upgrade(t.Context(), "zoo", releasetest.Release(t, "zoo", "1.0.0", "older", f.key), false); !errors.Is(err, app.ErrOlderVersion) {
-				t.Errorf("Upgrade gave the error %v, want app.ErrOlderVersion", err)
+			want := app.ErrOlderVersion
+			if strings.HasPrefix(name, "Manifest") {
+				want = app.ErrVersionUnknown
 			}
-			if _, _, err = f.Upgrade(t.Context(), "zoo", releasetest.Release(t, "zoo", "2.0.0", "a program", f.key), false); err != nil {
-				t.Errorf("Upgrade to the same version gave the error %v", err)
+			if _, err = f.Upgrade(t.Context(), "zoo", releasetest.Release(t, "zoo", "1.0.0", "older", f.key), false); !errors.Is(err, want) {
+				t.Errorf("Upgrade gave the error %v, want %v", err, want)
+			}
+			done, err := f.Upgrade(t.Context(), "zoo", releasetest.Release(t, "zoo", "2.0.0", "a program", f.key), errors.Is(want, app.ErrVersionUnknown))
+			if err != nil || done.Already {
+				t.Errorf("Upgrade to the same version gave %+v and the error %v", done, err)
 			}
 			f.holds(t, "2.0.0", "a program")
 		})
@@ -314,8 +351,8 @@ func TestALeftoverThatCannotBeRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	stuck()
-	if _, is, err := f.Upgrade(t.Context(), "zoo", of("2.0.0"), false); err != nil || is.Version != "2.0.0" {
-		t.Errorf("Upgrade gave %+v and the error %v", is, err)
+	if done, err := f.Upgrade(t.Context(), "zoo", of("2.0.0"), false); err != nil || done.Is.Version != "2.0.0" {
+		t.Errorf("Upgrade gave %+v and the error %v", done, err)
 	}
 	if !strings.Contains(f.log.String(), ".unfinished-") {
 		t.Errorf("the log does not name what is left:\n%s", f.log.String())
@@ -344,7 +381,7 @@ func TestALinkInThePlaceOfAPlugin(t *testing.T) {
 	}
 	archive := releasetest.Release(t, "zoo", "1.0.0", "a program", f.key)
 	_, installing := f.Install(t.Context(), "zoo", archive)
-	_, _, upgrading := f.Upgrade(t.Context(), "zoo", archive, false)
+	_, upgrading := f.Upgrade(t.Context(), "zoo", archive, false)
 	if !errors.Is(installing, app.ErrInstalled) || !errors.Is(upgrading, app.ErrNotDisco) || !errors.Is(f.Uninstall("zoo"), app.ErrNotDisco) {
 		t.Errorf("Install gave the error %v and Upgrade %v", installing, upgrading)
 	}
@@ -369,7 +406,7 @@ func TestAnInstallThatEndsEarly(t *testing.T) {
 	if _, err := f.Install(t.Context(), "zoo", releasetest.Release(t, "zoo", "1.0.0", "the first", f.key)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.Upgrade(ctx, "zoo", archive, false); !errors.Is(err, context.Canceled) {
+	if _, err := f.Upgrade(ctx, "zoo", archive, false); !errors.Is(err, context.Canceled) {
 		t.Errorf("Upgrade gave the error %v, want context.Canceled", err)
 	}
 	f.holds(t, "1.0.0", "the first")
@@ -382,7 +419,7 @@ func TestAnInstallThatEndsEarly(t *testing.T) {
 	if all, err := f.List(); err != nil || len(all) != 1 {
 		t.Errorf("List gave %+v and the error %v, want zoo alone", all, err)
 	}
-	if _, _, err := f.Upgrade(t.Context(), "zoo", archive, false); err != nil {
+	if _, err := f.Upgrade(t.Context(), "zoo", archive, false); err != nil {
 		t.Errorf("Upgrade gave the error %v", err)
 	}
 	f.holds(t, "2.0.0", "a program")
@@ -404,7 +441,7 @@ func TestUninstall(t *testing.T) {
 	if err := f.Uninstall("zoo"); !errors.Is(err, app.ErrNotDisco) {
 		t.Errorf("Uninstall of a folder with a file of the user's gave the error %v, want app.ErrNotDisco", err)
 	}
-	if _, _, err := f.Upgrade(t.Context(), "zoo", releasetest.Release(t, "zoo", "2.0.0", "another", f.key), false); !errors.Is(err, app.ErrNotDisco) {
+	if _, err := f.Upgrade(t.Context(), "zoo", releasetest.Release(t, "zoo", "2.0.0", "another", f.key), false); !errors.Is(err, app.ErrNotDisco) {
 		t.Errorf("Upgrade of a folder with a file of the user's gave the error %v, want app.ErrNotDisco", err)
 	}
 	if content, err := os.ReadFile(mine); err != nil || string(content) != "mine" { //nolint:gosec // the test made it
@@ -412,6 +449,17 @@ func TestUninstall(t *testing.T) {
 	}
 	f.holds(t, "1.0.0", "a program")
 	if err := os.Remove(mine); err != nil {
+		t.Fatal(err)
+	}
+	// Nor does a folder count as disco's because of its name.
+	executable := filepath.Join(f.Folder, "disco-zoo", "disco-zoo")
+	if err := errors.Join(os.Rename(executable, executable+".aside"), os.Mkdir(executable, 0o700), os.Rename(executable+".aside", filepath.Join(executable, "mine"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Uninstall("zoo"); !errors.Is(err, app.ErrNotDisco) {
+		t.Errorf("Uninstall with a folder in the place of the executable gave the error %v, want app.ErrNotDisco", err)
+	}
+	if err := errors.Join(os.Rename(filepath.Join(executable, "mine"), executable+".aside"), os.Remove(executable), os.Rename(executable+".aside", executable)); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Uninstall("zoo"); err != nil {
@@ -438,7 +486,7 @@ func TestOneChangeAtATime(t *testing.T) {
 	}
 	archive := releasetest.Release(t, "zoo", "1.0.0", "a program", f.key)
 	_, installing := f.Install(t.Context(), "zoo", archive)
-	_, _, upgrading := f.Upgrade(t.Context(), "zoo", archive, false)
+	_, upgrading := f.Upgrade(t.Context(), "zoo", archive, false)
 	for _, err := range []error{installing, upgrading, f.Uninstall("zoo")} {
 		if !errors.Is(err, app.ErrInstallBusy) {
 			t.Errorf("a change while another runs gave the error %v, want app.ErrInstallBusy", err)
@@ -460,7 +508,7 @@ func TestAChangeOfWhatIsNoKey(t *testing.T) {
 	archive := releasetest.Release(t, "zoo", "1.0.0", "a program", f.key)
 	for _, key := range []string{"", ".", "..", "../x", "zoo/", "Zoo"} {
 		_, installing := f.Install(t.Context(), key, archive)
-		_, _, upgrading := f.Upgrade(t.Context(), key, archive, false)
+		_, upgrading := f.Upgrade(t.Context(), key, archive, false)
 		_, inspecting := f.Inspect(key)
 		for _, err := range []error{installing, upgrading, inspecting, f.Uninstall(key)} {
 			if !errors.Is(err, app.ErrPluginKey) {

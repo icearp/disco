@@ -36,14 +36,18 @@ func (p *program) upgrade() *cobra.Command {
 		Long: "Replace an installed plugin by another release of it.\n\n" +
 			"The key names the plugin, such as aws. The files manifest.json and manifest.json.sig of the release must be in the folder of the archive. This command does not upgrade disco itself.",
 		RunE: p.changesPlugin(&from, func(command *cobra.Command, plugins app.Plugins, key string) error {
-			was, is, err := plugins.Upgrade(command.Context(), key, string(from), downgrade)
+			done, err := plugins.Upgrade(command.Context(), key, string(from), downgrade)
 			if err != nil {
 				return err //nolint:wrapcheck // it names the plugin
 			}
-			if was.Version == "" {
-				was.Version = "one with no version that disco knows"
+			if done.Already {
+				p.say("The plugin %s %s is already installed and verified, so nothing was changed.", key, done.Is.Version)
+				return nil
 			}
-			p.say("The plugin %s %s is installed, in place of %s.", is.Key, is.Version, was.Version)
+			if done.Was == "" {
+				done.Was = "one with no version that disco knows"
+			}
+			p.say("The plugin %s %s is installed, in place of %s.", key, done.Is.Version, done.Was)
 			return nil
 		}),
 	}

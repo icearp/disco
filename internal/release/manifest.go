@@ -130,7 +130,7 @@ func (m Manifest) For(goos, goarch string) (Archive, error) {
 }
 
 // Older reports whether a version comes before another. Both are of the form that Parse
-// asks for, or empty, which comes before every version.
+// asks for.
 func Older(version, than string) bool {
 	return slices.CompareFunc(strings.Split(version, "."), strings.Split(than, "."), compareNumbers) < 0
 }
