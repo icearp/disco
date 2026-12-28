@@ -59,13 +59,13 @@ func (p Plugins) Install(ctx context.Context, name string, from From) (made Inst
 	}
 	err = p.change(func() error {
 		if key != "" {
-			if there := p.notInstalled(key); there != nil {
+			if there := p.notInstalled(key, name); there != nil {
 				return there
 			}
 		}
 		folder, failed := p.takeIn(ctx, key, source, func(found offer) (bool, error) {
 			key = found.manifest.Name
-			return true, p.notInstalled(key)
+			return true, p.notInstalled(key, name)
 		})
 		if failed != nil {
 			return failed
@@ -116,13 +116,16 @@ type Upgraded struct {
 // release is what Install does. A verified plugin that is that of the release already
 // stays as it is.
 //
-// Unless downgrade is set, an older version gives ErrOlderVersion, also where the
+// A downgrade must name the release, or gives ErrDowngradeOfWhat. Unless downgrade is set, an older version gives ErrOlderVersion, also where the
 // installed executable is not the one of its manifest, and ErrVersionUnknown says that
 // no manifest of the plugin can be read. A folder with a file in it that disco did not put there
 // gives ErrNotDisco, and is left as it is.
 func (p Plugins) Upgrade(ctx context.Context, key string, from From, downgrade bool) (done Upgraded, err error) {
 	if err = checkKey(key); err != nil {
 		return Upgraded{}, err
+	}
+	if downgrade && from == (From{}) {
+		return Upgraded{}, fmt.Errorf("%w; give --version or --from beside --allow-downgrade", ErrDowngradeOfWhat)
 	}
 	err = p.change(func() error {
 		failed := p.onlyDiscos(key)
@@ -138,7 +141,7 @@ func (p Plugins) Upgrade(ctx context.Context, key string, from From, downgrade b
 		}
 		folder, failed := p.takeIn(ctx, key, source, func(found offer) (bool, error) {
 			var compared error
-			done, compared = p.compare(key, found, downgrade)
+			done, compared = p.compare(key, found, source, downgrade)
 			return !done.Already, compared
 		})
 		if failed != nil || done.Already {
@@ -154,14 +157,15 @@ func (p Plugins) Upgrade(ctx context.Context, key string, from From, downgrade b
 }
 
 // compare holds a release against the plugin that is installed.
-func (p Plugins) compare(key string, found offer, downgrade bool) (Upgraded, error) {
+func (p Plugins) compare(key string, found offer, source origin, downgrade bool) (Upgraded, error) {
 	version := found.manifest.Version
+	all := "run disco upgrade " + key + " --allow-downgrade " + source.flag(version) + " to install it all the same"
 	was, err := p.statedVersion(key)
 	if err != nil && !downgrade {
-		return Upgraded{}, fmt.Errorf("%w: %s: %w; the release is %s; give --allow-downgrade to install it whatever is there", ErrVersionUnknown, key, err, version)
+		return Upgraded{}, fmt.Errorf("%w: %s: %w; the release is %s; %s", ErrVersionUnknown, key, err, version, all)
 	}
 	if err == nil && release.Older(version, was) && !downgrade {
-		return Upgraded{}, fmt.Errorf("%w: %s %s is installed, and the release is %s; give --allow-downgrade to install it all the same", ErrOlderVersion, key, was, version)
+		return Upgraded{}, fmt.Errorf("%w: %s %s is installed, and the release is %s; %s", ErrOlderVersion, key, was, version, all)
 	}
 	// An error is of a plugin that cannot run, which is one that an upgrade mends.
 	there, err := p.Inspect(key)
@@ -260,8 +264,9 @@ func (p Plugins) clear() {
 	}
 }
 
-// notInstalled gives ErrInstalled where anything is in the place of the plugin.
-func (p Plugins) notInstalled(key string) error {
+// notInstalled gives ErrInstalled where anything is in the place of the plugin that is to be
+// installed under the name.
+func (p Plugins) notInstalled(key, name string) error {
 	_, err := os.Lstat(p.folderOf(key))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -269,11 +274,16 @@ func (p Plugins) notInstalled(key string) error {
 	if err != nil {
 		return fmt.Errorf("look for the plugin %s: %w", key, err)
 	}
-	version := "with no version that disco knows"
+	version, source := "with no version that disco knows", ""
 	if there, err := p.Inspect(key); err == nil && there.Version != "" {
-		version = there.Version
+		version, source = there.Version, there.Source
 	}
-	return fmt.Errorf("%w: %s, %s, in %s; run disco upgrade %s to replace it", ErrInstalled, key, version, p.folderOf(key), key)
+	// An upgrade stays with the publisher.
+	mend := "run disco upgrade " + key + " to replace it"
+	if strings.Contains(name, "/") && name != source {
+		mend = "run disco uninstall " + key + " and then disco install " + name + " to replace it by that one"
+	}
+	return fmt.Errorf("%w: %s, %s, in %s; %s", ErrInstalled, key, version, p.folderOf(key), mend)
 }
 
 // offer is a release that has passed every check but that of its archive.
@@ -310,13 +320,33 @@ func (p Plugins) takeIn(ctx context.Context, key string, source origin, wanted f
 	if err != nil {
 		return "", fmt.Errorf("install %s: %w", source, err)
 	}
-	if from, is := source.(download); is && !strings.HasPrefix(string(from.repository), firstPartyPrefix) {
-		err = os.WriteFile(filepath.Join(folder, sourceFile), []byte(from.repository+"\n"), 0o600)
-	}
-	if err != nil {
+	if err = p.recordSource(folder, found, source); err != nil {
 		return "", fmt.Errorf("record where the plugin is from: %w", err)
 	}
 	return folder, nil
+}
+
+// recordSource writes the repository of another publisher's plugin into its new folder. A
+// release that the project signed is the project's, wherever it came from. A file does not
+// say where it is from, so the publisher of the installed plugin stays.
+func (p Plugins) recordSource(folder string, found offer, source origin) error {
+	if found.unsigned == nil {
+		return nil
+	}
+	var repository release.Repository
+	if from, is := source.(download); is {
+		repository = from.repository
+	} else {
+		installed, err := p.repositoryOf(found.manifest.Name)
+		if err != nil {
+			return err
+		}
+		repository = installed
+	}
+	if strings.HasPrefix(string(repository), firstPartyPrefix) {
+		return nil
+	}
+	return os.WriteFile(filepath.Join(folder, sourceFile), []byte(repository+"\n"), 0o600) //nolint:wrapcheck // the caller says what was written
 }
 
 // examine checks everything of a release but its archive.

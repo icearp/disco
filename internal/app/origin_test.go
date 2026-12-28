@@ -93,11 +93,19 @@ func TestAnotherPublishersPlugin(t *testing.T) {
 	if done, failed := f.Plugins.Upgrade(t.Context(), "zoo", app.From{}, false); failed != nil || done.Is.Version != "1.1.0" || done.Is.Source != "acme/Zoo.plugin" {
 		t.Errorf("Upgrade gave %+v and the error %v", done, failed)
 	}
+	// A release from a file does not say where it is from, and the publisher stays.
+	archive := releasetest.Release(t, "zoo", "1.2.0", "program 1.2.0", nil)
+	if done, failed := f.Upgrade(t.Context(), "zoo", archive, false); failed != nil || done.Is.Source != "acme/Zoo.plugin" {
+		t.Errorf("Upgrade from a file gave %+v and the error %v", done, failed)
+	}
 	// One plugin per key, also where only the manifest has the key.
 	if _, err = f.Plugins.Install(t.Context(), "acme/Zoo.plugin", app.From{}); !errors.Is(err, app.ErrInstalled) {
 		t.Errorf("Install of a key that is there gave the error %v, want app.ErrInstalled", err)
 	}
 	before := len(site.Requests())
+	if _, err = f.Plugins.Install(t.Context(), "zoo", app.From{}); !errors.Is(err, app.ErrInstalled) {
+		t.Errorf("Install of a key that is there gave the error %v, want app.ErrInstalled", err)
+	}
 	f.AllowUnverified = false
 	if _, err = f.Plugins.Upgrade(t.Context(), "zoo", app.From{}, false); !errors.Is(err, app.ErrOtherPublisher) {
 		t.Errorf("Upgrade with unverified plugins refused gave the error %v, want app.ErrOtherPublisher", err)
@@ -109,6 +117,100 @@ func TestAnotherPublishersPlugin(t *testing.T) {
 		t.Errorf("Uninstall gave the error %v", err)
 	}
 	f.holds(t, "", "")
+}
+
+// What is signed by the project is the project's, wherever it was downloaded from: its next
+// release comes from the project's repository.
+func TestASignedReleaseInAnotherRepository(t *testing.T) {
+	t.Parallel()
+
+	f, site := online(t)
+	publish(t, site, "acme/mirror", "1.0.0", f.key)
+	publish(t, site, "icearp/disco-zoo", "1.1.0", f.key)
+	f.AllowUnverified = true
+	made, err := f.Plugins.Install(t.Context(), "acme/mirror", app.From{})
+	if err != nil || made.Unverified != nil || made.Source != "icearp/disco-zoo" {
+		t.Errorf("Install gave %+v and the error %v", made, err)
+	}
+	f.AllowUnverified = false
+	if _, err = f.Plugins.Upgrade(t.Context(), "zoo", app.From{}, false); err != nil {
+		t.Errorf("Upgrade gave the error %v", err)
+	}
+	f.holds(t, "1.1.0", "program 1.1.0")
+}
+
+// docs/architecture.md, "Installing and verifying a plugin", at Downgrade: the user names
+// the release too.
+func TestADowngradeNamesTheRelease(t *testing.T) {
+	t.Parallel()
+
+	f, site := online(t)
+	publish(t, site, "icearp/disco-zoo", "2.0.0", f.key)
+	if _, err := f.Plugins.Install(t.Context(), "zoo", app.From{}); err != nil {
+		t.Fatal(err)
+	}
+	publish(t, site, "icearp/disco-zoo", "1.0.0", f.key)
+	if _, err := f.Plugins.Upgrade(t.Context(), "zoo", app.From{}, true); !errors.Is(err, app.ErrDowngradeOfWhat) {
+		t.Errorf("Upgrade gave the error %v, want app.ErrDowngradeOfWhat", err)
+	}
+	f.holds(t, "2.0.0", "program 2.0.0")
+}
+
+// A plugin with no signature and no recorded source may be anyone's, so the project's does
+// not take its place.
+func TestAPluginOfAnUnknownPublisher(t *testing.T) {
+	t.Parallel()
+
+	f, site := online(t)
+	f.AllowUnverified = true
+	publish(t, site, "icearp/disco-zoo", "5.0.0", f.key)
+	if _, err := f.Install(t.Context(), "zoo", releasetest.Release(t, "zoo", "1.0.0", "a program", nil)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Plugins.Upgrade(t.Context(), "zoo", app.From{}, false); !errors.Is(err, app.ErrUnknownSource) {
+		t.Errorf("Upgrade gave the error %v, want app.ErrUnknownSource", err)
+	}
+	if asked := site.Requests(); len(asked) > 0 {
+		t.Errorf("it asked for %q", asked)
+	}
+	f.holds(t, "1.0.0", "a program")
+	if _, err := f.Upgrade(t.Context(), "zoo", releasetest.Release(t, "zoo", "1.1.0", "newer", nil), false); err != nil {
+		t.Errorf("Upgrade from a file gave the error %v", err)
+	}
+	f.holds(t, "1.1.0", "newer")
+
+	// One with a signature that does not verify may be the project's, of a retired key.
+	if err := f.Uninstall("zoo"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Install(t.Context(), "zoo", releasetest.Release(t, "zoo", "1.0.0", "a program", releasetest.Key(t))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Plugins.Upgrade(t.Context(), "zoo", app.From{}, false); err != nil {
+		t.Errorf("Upgrade of a plugin with a retired key gave the error %v", err)
+	}
+	f.holds(t, "5.0.0", "program 5.0.0")
+}
+
+// A source that cannot be read must not send an upgrade to another publisher.
+func TestASourceThatCannotBeRead(t *testing.T) {
+	t.Parallel()
+
+	f, site := online(t)
+	f.AllowUnverified = true
+	publish(t, site, "acme/zoo", "1.0.0", nil)
+	publish(t, site, "icearp/disco-zoo", "5.0.0", f.key)
+	if _, err := f.Plugins.Install(t.Context(), "acme/zoo", app.From{}); err != nil {
+		t.Fatal(err)
+	}
+	releasetest.Write(t, filepath.Join(f.Folder, "disco-zoo", "source"), []byte("nonsense"))
+	if there, err := f.Inspect("zoo"); err != nil || there.Source != "" || !strings.Contains(f.log.String(), "nonsense") {
+		t.Errorf("Inspect gave %+v and the error %v, and logged\n%s", there, err, f.log.String())
+	}
+	if _, err := f.Plugins.Upgrade(t.Context(), "zoo", app.From{}, false); !errors.Is(err, release.ErrRepository) {
+		t.Errorf("Upgrade gave the error %v, want release.ErrRepository", err)
+	}
+	f.holds(t, "1.0.0", "program 1.0.0")
 }
 
 // The project's own repository is the plugin's key by another name.
@@ -198,7 +300,7 @@ func TestADownloadThatIsNotInstalled(t *testing.T) {
 		}},
 		"AnEndlessManifest": {release.ErrTooLarge, app.From{}, func(site *releasetest.Site) { site.Answer(latest, send(strings.Repeat(" ", 1<<20+1))) }},
 		"NoManifest":        {release.ErrManifest, app.From{}, func(site *releasetest.Site) { site.Answer(latest, send("<html>")) }},
-		"NotAVersion":       {app.ErrOtherVersion, app.From{Version: "v1.0.0"}, func(*releasetest.Site) {}},
+		"NotAVersion":       {app.ErrVersionForm, app.From{Version: "v1.0.0"}, func(*releasetest.Site) {}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

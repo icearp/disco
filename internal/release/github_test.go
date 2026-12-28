@@ -169,6 +169,28 @@ func TestAnErrorHoldsNoToken(t *testing.T) {
 	}
 }
 
+// Each answer on the way counts as a sign of life, not only the last one.
+func TestSlowRedirects(t *testing.T) {
+	t.Parallel()
+
+	const start = "/icearp/disco-zoo/releases/download/v1.0.0/a.txt"
+	site := published(t)
+	site.Answer(start, func(w http.ResponseWriter, r *http.Request) {
+		pace := time.NewTimer(400 * time.Millisecond)
+		defer pace.Stop()
+		<-pace.C
+		if next := r.URL.RawQuery + "x"; len(next) < 5 {
+			http.Redirect(w, r, start+"?"+next, http.StatusFound) //nolint:gosec // the test asks for this path
+			return
+		}
+		write(w, "the file")
+	})
+	var got bytes.Buffer
+	if err := release.NewGitHub(site.Transport(t), time.Second).Fetch(t.Context(), zoo, "1.0.0", "a.txt", 17, &got); err != nil {
+		t.Errorf("Fetch gave the error %v", err)
+	}
+}
+
 func TestADownloadThatIsInterrupted(t *testing.T) {
 	t.Parallel()
 

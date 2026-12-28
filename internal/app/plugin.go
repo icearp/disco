@@ -124,10 +124,7 @@ func (p Plugins) Start(ctx context.Context, key string) (*Plugin, error) {
 	if there.Unverified != nil {
 		if !p.AllowUnverified {
 			mend := ""
-			switch {
-			case errors.Is(there.Unverified, release.ErrManifest):
-				mend = "; run disco upgrade " + key + " --allow-downgrade to install it afresh"
-			case errors.Is(there.Unverified, release.ErrSignature), errors.Is(there.Unverified, ErrReplaced):
+			if errors.Is(there.Unverified, release.ErrManifest) || errors.Is(there.Unverified, release.ErrSignature) || errors.Is(there.Unverified, ErrReplaced) {
 				mend = "; run disco upgrade " + key + " to install it afresh"
 			}
 			return nil, refusal(key, executable, there.Unverified, mend)

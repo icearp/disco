@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 
@@ -74,14 +75,30 @@ func whatUpgradeDid(done app.Upgraded) string {
 // release holds the flags that say which release to install.
 type release struct {
 	file    path
-	version string
+	version version
 }
 
-func (r *release) from() app.From { return app.From{File: string(r.file), Version: r.version} }
+// version is the value of a flag that names a version. Empty text is refused, because it
+// would mean the latest release, and a shell gives it for a variable that is not set.
+type version string
+
+func (v *version) String() string { return string(*v) }
+
+func (v *version) Set(value string) error {
+	if value == "" {
+		return errors.New("it takes a version, and this one is empty")
+	}
+	*v = version(value)
+	return nil
+}
+
+func (v *version) Type() string { return "string" }
+
+func (r *release) from() app.From { return app.From{File: string(r.file), Version: string(r.version)} }
 
 func (r *release) addFlags(command *cobra.Command) {
 	command.Flags().Var(&r.file, "from", "install from the archive at `FILE`, with the manifest.json and manifest.json.sig of its release in the same folder, and download nothing")
-	command.Flags().StringVar(&r.version, "version", "", "download the release `VERSION`, such as 1.2.3, in place of the latest one")
+	command.Flags().Var(&r.version, "version", "download the release `VERSION`, such as 1.2.3, in place of the latest one")
 	command.MarkFlagsMutuallyExclusive("from", "version")
 }
 

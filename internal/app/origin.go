@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +29,20 @@ var (
 	// ErrOtherPublisher is why a plugin from another publisher's repository is not verified.
 	ErrOtherPublisher = errors.New("it is another publisher's, and disco can verify only the plugins of its own project")
 
+	// ErrVersionForm is the error for a text that names no version.
+	ErrVersionForm = errors.New("not a version")
+
+	// ErrDowngradeOfWhat is the error for a downgrade to a release that the user does not
+	// name.
+	ErrDowngradeOfWhat = errors.New("a downgrade needs the release to be named")
+
+	// ErrUnknownSource is the error for an upgrade by download of a plugin that disco does
+	// not know the publisher of.
+	ErrUnknownSource = errors.New("disco does not know where the installed plugin is from")
+
+	// ErrProxy is the error for a proxy in the environment that cannot be read.
+	ErrProxy = errors.New("the proxy in the environment is not an address")
+
 	// ErrOtherVersion is the error for a release that is not of the version asked for.
 	ErrOtherVersion = errors.New("the release is of another version than the one asked for")
 )
@@ -47,6 +62,9 @@ type From struct {
 type origin interface {
 	fmt.Stringer
 
+	// flag returns the flag that names the release with the version.
+	flag(version string) string
+
 	// papers returns the manifest and its signature.
 	papers(ctx context.Context) (papers, error)
 
@@ -59,6 +77,8 @@ type origin interface {
 type localFile string
 
 func (l localFile) String() string { return string(l) }
+
+func (l localFile) flag(string) string { return "--from " + shellWord(string(l)) }
 
 func (l localFile) papers(context.Context) (papers, error) {
 	folder := filepath.Dir(string(l))
@@ -91,6 +111,8 @@ func (d download) String() string {
 	}
 	return "the release " + d.version + " of " + string(d.repository)
 }
+
+func (d download) flag(version string) string { return "--version " + version }
 
 // papers asks for the signature under the version that the manifest states: the latest
 // release may change between two requests.
@@ -154,7 +176,9 @@ func (p Plugins) repositoryOf(key string) (release.Repository, error) {
 	return repository, nil
 }
 
-// originOf returns where a release of an installed plugin comes from.
+// originOf returns where a release of an installed plugin comes from. One with no recorded
+// repository is the project's only where it has a signature, also one of a retired key.
+// Any other gives ErrUnknownSource: the project's plugin must not take its place unasked.
 func (p Plugins) originOf(key string, from From) (origin, error) {
 	if from.File != "" {
 		return localFile(from.File), nil
@@ -162,6 +186,11 @@ func (p Plugins) originOf(key string, from From) (origin, error) {
 	repository, err := p.repositoryOf(key)
 	if err != nil {
 		return nil, err
+	}
+	ofTheProject := strings.HasPrefix(string(repository), firstPartyPrefix)
+	_, err = os.Lstat(filepath.Join(p.folderOf(key), signatureFile))
+	if ofTheProject && errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %s has no %s, so it may be another publisher's; give --from with the archive of a release, or run disco uninstall %s and then disco install %s for the plugin of disco's own project", ErrUnknownSource, key, signatureFile, key, key)
 	}
 	return p.origin(from, repository)
 }
@@ -174,14 +203,36 @@ func (p Plugins) origin(from From, repository release.Repository) (origin, error
 		return localFile(from.File), nil
 	}
 	if from.Version != "" && !release.IsVersion(from.Version) {
-		return nil, fmt.Errorf("%w: %q; give it as MAJOR.MINOR.PATCH, such as 1.2.3", ErrOtherVersion, Printable(from.Version))
+		return nil, fmt.Errorf("%w: %q; give it as MAJOR.MINOR.PATCH, such as 1.2.3", ErrVersionForm, Printable(from.Version))
 	}
 	if !strings.HasPrefix(string(repository), firstPartyPrefix) && !p.AllowUnverified {
 		return nil, refusal(string(repository), "https://github.com/"+string(repository), ErrOtherPublisher, "")
 	}
 	transport := p.Transport
 	if transport == nil {
+		if err := checkProxy(); err != nil {
+			return nil, err
+		}
 		transport = http.DefaultTransport
 	}
 	return download{release.NewGitHub(transport, silence), repository, from.Version, p.Folder, p.Downloading}, nil
+}
+
+// checkProxy gives ErrProxy where the environment names a proxy for HTTPS that net/http
+// cannot read. It would leave that one out and connect directly, with no word of it. The
+// error does not hold the text, which may have a password in it.
+func checkProxy() error {
+	for _, name := range []string{"HTTPS_PROXY", "https_proxy"} {
+		text := os.Getenv(name)
+		if text == "" {
+			continue
+		}
+		_, whole := url.Parse(text)
+		_, withScheme := url.Parse("http://" + text)
+		if whole != nil && withScheme != nil {
+			return fmt.Errorf("%w: %s; a password in it must have its special characters percent-encoded", ErrProxy, name)
+		}
+		return nil
+	}
+	return nil
 }

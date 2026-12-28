@@ -47,7 +47,7 @@ type GitHub struct {
 // NewGitHub returns a GitHub that sends its requests over the transport. A download ends
 // with ErrDownload when nothing has come for as long as silence says.
 func NewGitHub(transport http.RoundTripper, silence time.Duration) GitHub {
-	return GitHub{&http.Client{Transport: transport, CheckRedirect: onlyHTTPS}, silence}
+	return GitHub{&http.Client{Transport: transport}, silence}
 }
 
 // onlyHTTPS follows a redirect as net/http does by default, and only to HTTPS.
@@ -81,7 +81,12 @@ func (g GitHub) Fetch(ctx context.Context, from Repository, version, file string
 		return fmt.Errorf("%w: %s: %w", ErrDownload, address, err)
 	}
 	request.Header.Set("User-Agent", "disco")
-	answer, err := g.client.Do(request)
+	client := *g.client
+	client.CheckRedirect = func(next *http.Request, before []*http.Request) error {
+		alarm.Reset(g.silence)
+		return onlyHTTPS(next, before)
+	}
+	answer, err := client.Do(request)
 	if err != nil {
 		return failed(address, err)
 	}

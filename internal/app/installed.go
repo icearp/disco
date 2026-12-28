@@ -89,6 +89,9 @@ func (p Plugins) Inspect(key string) (Installed, error) {
 	version, unverified := p.verify(key, filepath.Dir(executable), sum)
 	there := Installed{Key: key, Version: version, Executable: executable, SHA256: sum, Unverified: unverified}
 	repository, err := p.repositoryOf(key)
+	if err != nil {
+		p.Log.Warn("could not tell where a plugin is from", "error", err)
+	}
 	// Of a plugin that is not verified, the first-party repository would be a guess.
 	if err == nil && (unverified == nil || !strings.HasPrefix(string(repository), firstPartyPrefix)) {
 		there.Source = string(repository)

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -186,8 +187,10 @@ func TestAReplacedPlugin(t *testing.T) {
 	wantMatch(t, "the refusal", i.want(exitError, "scan", "start", "fake").stderr, `run disco upgrade fake`)
 	i.want(0, "upgrade", "fake", "--from", self(t, "1.2.3", key))
 	releasetest.Write(t, filepath.Join(filepath.Dir(executable), "manifest.json"), []byte("{"))
-	wantMatch(t, "the refusal", i.want(exitError, "scan", "start", "fake").stderr, `run disco upgrade fake --allow-downgrade`)
-	i.want(0, "upgrade", "fake", "--allow-downgrade", "--from", self(t, "1.2.3", key))
+	wantMatch(t, "the refusal", i.want(exitError, "scan", "start", "fake").stderr, `run disco upgrade fake`)
+	archive := self(t, "1.2.3", key)
+	wantMatch(t, "disco upgrade", i.want(exitError, "upgrade", "fake", "--from", archive).stderr, `run disco upgrade fake --allow-downgrade --from `+regexp.QuoteMeta(archive))
+	i.want(0, "upgrade", "fake", "--allow-downgrade", "--from", archive)
 	if err := os.Remove(executable); err != nil {
 		t.Fatal(err)
 	}
@@ -214,5 +217,38 @@ func TestInstallOverAProxy(t *testing.T) {
 	wantMatch(t, "service-provider list", i.want(0, "service-provider", "list").stdout, `(?m)^fake +1\.0\.1 +yes +icearp/disco-fake$`)
 	wantMatch(t, "disco upgrade", i.want(0, "upgrade", "fake").stderr, `^The plugin fake 1\.0\.1 is already installed`)
 	i.want(exitError, "upgrade", "fake", "--version", "1.0.0", "--from", "x")
+	i.want(exitError, "upgrade", "fake", "--version", "")
+	wantMatch(t, "disco upgrade", i.want(exitError, "upgrade", "fake", "--version", "1.0.0").stderr, `run disco upgrade fake --allow-downgrade --version 1\.0\.0`)
+
+	// Another publisher's plugin does not take the key, and what the message says works.
+	i.env = append(i.env, "DISCO_ALLOW_UNVERIFIED_PLUGINS=true")
+	site.Publish(t, "acme/fake", "3.0.0", self(t, "3.0.0", nil))
+	wantMatch(t, "disco install", i.want(exitError, "install", "acme/fake").stderr, `run disco uninstall fake and then disco install acme/fake`)
+	i.want(0, "uninstall", "fake")
+	i.want(0, "install", "acme/fake")
+	wantMatch(t, "service-provider list", i.want(0, "service-provider", "list").stdout, `(?m)^fake +3\.0\.0 +no +acme/fake$`)
+	i.want(0, "uninstall", "fake")
+	i.want(0, "install", "fake", "--version", "1.0.1")
 	i.want(0, "upgrade", "fake", "--version", "1.0.0", "--allow-downgrade")
+}
+
+// docs/architecture.md, "Operations", at Network: disco uses the proxy that the
+// environment names, and does not go around one that it cannot read or reach.
+func TestInstallWithNoWayOut(t *testing.T) {
+	t.Parallel()
+
+	i, _ := firstParty(t)
+	i.env = append(i.env, "NO_PROXY=", "https_proxy=")
+	env := i.env
+	i.env = append(env, "HTTPS_PROXY=http://127.0.0.1:1") //nolint:gocritic // each run has its own proxy
+	wantMatch(t, "disco install", i.want(exitError, "install", "fake").stderr, `the download failed`)
+	i.env = append(env, "HTTPS_PROXY=http://user:s3cr%et@proxy") //nolint:gocritic // as above
+	refused := i.want(exitError, "install", "fake").stderr
+	wantMatch(t, "disco install", refused, `HTTPS_PROXY`)
+	if strings.Contains(refused, "s3cr") {
+		t.Errorf("the message holds the password:\n%s", refused)
+	}
+	if len(i.list()) != 0 {
+		t.Error("a plugin was installed")
+	}
 }
