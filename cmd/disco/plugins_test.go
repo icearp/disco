@@ -197,3 +197,22 @@ func TestAReplacedPlugin(t *testing.T) {
 	wantMatch(t, "the refusal", i.want(exitError, "scan", "start", "fake").stderr, `run disco install fake`)
 	i.want(0, "install", "fake", "--from", self(t, "1.2.3", key))
 }
+
+// docs/architecture.md, "Operations", at Network: disco installs over the proxy that the
+// environment names.
+func TestInstallOverAProxy(t *testing.T) {
+	t.Parallel()
+
+	i, key := firstParty(t)
+	site := releasetest.NewSite(t)
+	i.env = append(i.env, "HTTPS_PROXY="+site.Proxy, "NO_PROXY=", "SSL_CERT_FILE="+site.Certificate)
+	site.Publish(t, "icearp/disco-fake", "1.0.0", self(t, "1.0.0", key))
+	wantMatch(t, "disco install", i.want(0, "install", "fake").stderr, `^Downloading 1\.0\.0 from https://github\.com/icearp/disco-fake\nThe plugin fake 1\.0\.0 is installed\.\n$`)
+	i.want(0, "scan", "start", "fake", "--regions", "1")
+	site.Publish(t, "icearp/disco-fake", "1.0.1", self(t, "1.0.1", key))
+	i.want(0, "upgrade", "fake")
+	wantMatch(t, "service-provider list", i.want(0, "service-provider", "list").stdout, `(?m)^fake +1\.0\.1 +yes +icearp/disco-fake$`)
+	wantMatch(t, "disco upgrade", i.want(0, "upgrade", "fake").stderr, `^The plugin fake 1\.0\.1 is already installed`)
+	i.want(exitError, "upgrade", "fake", "--version", "1.0.0", "--from", "x")
+	i.want(0, "upgrade", "fake", "--version", "1.0.0", "--allow-downgrade")
+}

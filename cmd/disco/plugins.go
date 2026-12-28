@@ -10,86 +10,96 @@ import (
 )
 
 func (p *program) install() *cobra.Command {
-	var from path
+	var from release
 	install := &cobra.Command{
-		Use: "install <key>", Short: "Install the plugin that scans a service provider",
+		Use: "install <key>|<OWNER/REPO>", Short: "Install the plugin that scans a service provider",
 		Long: "Install the plugin that scans a service provider.\n\n" +
-			"The key names the plugin, such as aws. The files manifest.json and manifest.json.sig of the release must be in the folder of the archive.",
-		RunE: p.changesPlugin(&from, func(command *cobra.Command, plugins app.Plugins, key string) error {
-			made, err := plugins.Install(command.Context(), key, string(from))
+			"A key, such as aws, names a plugin of disco's own project. OWNER/REPO names the GitHub repository of another publisher's plugin, which disco cannot verify.",
+		RunE: func(command *cobra.Command, args []string) error {
+			plugins, name, err := p.pluginsAndKey(command, args)
+			if err != nil {
+				return err
+			}
+			made, err := plugins.Install(command.Context(), name, from.from())
 			if err != nil {
 				return err //nolint:wrapcheck // it names the plugin
 			}
 			p.say("The plugin %s %s is installed.", made.Key, made.Version)
 			return nil
-		}),
+		},
 	}
-	addFrom(install, &from)
+	from.addFlags(install)
 	return install
 }
 
 func (p *program) upgrade() *cobra.Command {
-	var from path
+	var from release
 	var downgrade bool
 	upgrade := &cobra.Command{
 		Use: "upgrade <key>", Short: "Replace an installed plugin by another release of it",
 		Long: "Replace an installed plugin by another release of it.\n\n" +
-			"The key names the plugin, such as aws. The files manifest.json and manifest.json.sig of the release must be in the folder of the archive. This command does not upgrade disco itself.",
-		RunE: p.changesPlugin(&from, func(command *cobra.Command, plugins app.Plugins, key string) error {
-			done, err := plugins.Upgrade(command.Context(), key, string(from), downgrade)
+			"The key names the plugin, such as aws. This command does not upgrade disco itself.",
+		RunE: func(command *cobra.Command, args []string) error {
+			plugins, key, err := p.pluginsAndKey(command, args)
+			if err != nil && len(args) == 0 {
+				return fmt.Errorf("%w; to upgrade disco itself, install its newer version as you installed this one", err)
+			}
+			if err != nil {
+				return err
+			}
+			done, err := plugins.Upgrade(command.Context(), key, from.from(), downgrade)
 			if err != nil {
 				return err //nolint:wrapcheck // it names the plugin
 			}
-			if done.Already {
-				p.say("The plugin %s %s is already installed and verified, so nothing was changed.", key, done.Is.Version)
-				return nil
-			}
-			if done.Was == "" {
-				done.Was = "one with no version that disco knows"
-			}
-			p.say("The plugin %s %s is installed, in place of %s.", key, done.Is.Version, done.Was)
+			p.say("%s", whatUpgradeDid(done))
 			return nil
-		}),
+		},
 	}
-	addFrom(upgrade, &from)
+	from.addFlags(upgrade)
 	upgrade.Flags().BoolVar(&downgrade, "allow-downgrade", false, "install the release also where it is older than the installed plugin")
 	return upgrade
 }
 
-func addFrom(command *cobra.Command, from *path) {
-	command.Flags().Var(from, "from", "the `FILE` that is the archive of the release")
+func whatUpgradeDid(done app.Upgraded) string {
+	switch {
+	case done.Already:
+		return fmt.Sprintf("The plugin %s %s is already installed and verified, so nothing was changed.", done.Is.Key, done.Is.Version)
+	case done.Was == "":
+		return fmt.Sprintf("The plugin %s %s is installed, in place of one with no version that disco knows.", done.Is.Key, done.Is.Version)
+	default:
+		return fmt.Sprintf("The plugin %s %s is installed, in place of %s.", done.Is.Key, done.Is.Version, done.Was)
+	}
 }
 
-// changesPlugin returns the run of a command that installs a plugin from an archive.
-func (p *program) changesPlugin(from *path, change func(*cobra.Command, app.Plugins, string) error) func(*cobra.Command, []string) error {
-	return func(command *cobra.Command, args []string) error {
-		plugins, err := p.plugins(command)
-		if err != nil {
-			return err
-		}
-		key, err := oneKey(command, args)
-		if err != nil && command.Name() == "upgrade" {
-			return fmt.Errorf("%w; to upgrade disco itself, install its newer version as you installed this one", err)
-		}
-		if err != nil {
-			return err
-		}
-		if *from == "" {
-			return fmt.Errorf("give --from with the path of the archive of a release, as in %s %s --from disco-%s.tar.gz; disco does not download one", command.CommandPath(), app.Printable(key), app.Printable(key))
-		}
-		return change(command, plugins, key)
+// release holds the flags that say which release to install.
+type release struct {
+	file    path
+	version string
+}
+
+func (r *release) from() app.From { return app.From{File: string(r.file), Version: r.version} }
+
+func (r *release) addFlags(command *cobra.Command) {
+	command.Flags().Var(&r.file, "from", "install from the archive at `FILE`, with the manifest.json and manifest.json.sig of its release in the same folder, and download nothing")
+	command.Flags().StringVar(&r.version, "version", "", "download the release `VERSION`, such as 1.2.3, in place of the latest one")
+	command.MarkFlagsMutuallyExclusive("from", "version")
+}
+
+// pluginsAndKey returns the plugins for a command, and its one argument.
+func (p *program) pluginsAndKey(command *cobra.Command, args []string) (app.Plugins, string, error) {
+	plugins, err := p.plugins(command)
+	if err != nil {
+		return app.Plugins{}, "", err
 	}
+	key, err := oneKey(command, args)
+	return plugins, key, err
 }
 
 func (p *program) uninstall() *cobra.Command {
 	return &cobra.Command{
 		Use: "uninstall <key>", Short: "Remove an installed plugin, and nothing that it scanned",
 		RunE: func(command *cobra.Command, args []string) error {
-			plugins, err := p.plugins(command)
-			if err != nil {
-				return err
-			}
-			key, err := oneKey(command, args)
+			plugins, key, err := p.pluginsAndKey(command, args)
 			if err != nil {
 				return err
 			}
@@ -116,7 +126,7 @@ type pluginRow struct {
 func rowOf(one app.Installed) pluginRow {
 	row := pluginRow{
 		Key: one.Key, Version: orNull(one.Version), Verified: one.Unverified == nil,
-		Source: orNull(one.Source()), SHA256: orNull(one.SHA256), Executable: one.Executable,
+		Source: orNull(one.Source), SHA256: orNull(one.SHA256), Executable: one.Executable,
 	}
 	if one.Unverified != nil {
 		row.Reason = orNull(app.Plain(one.Unverified))
@@ -237,6 +247,9 @@ func (p *program) pluginsWith(redactor app.Redactor) (app.Plugins, error) {
 	}
 	return app.Plugins{
 		Folder: filepath.Join(data, "plugins"), AllowUnverified: p.globals.allowUnverified, Keys: p.keys, Redact: redactor.Text, Log: log,
+		Downloading: func(repository, version string) {
+			p.say("Downloading %s from https://github.com/%s", version, repository)
+		},
 		Warn: func(key, path string, reason error) {
 			p.say("warning: the plugin %s is not verified as first-party: %s: %s", key, path, app.Plain(reason))
 		},

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -80,6 +81,13 @@ type Plugins struct {
 	// Redact is the redactor that what a plugin says passes: a line that it writes to
 	// stderr, and what an error shows of its description.
 	Redact func(name, text string) string
+
+	// Transport carries the downloads. Where it is nil it is that of net/http, which uses
+	// the proxy that the environment names.
+	Transport http.RoundTripper
+
+	// Downloading is told of an archive before its download. It must not be nil.
+	Downloading func(repository, version string)
 
 	// Log gets each line that a plugin writes to stderr, and what an install, an upgrade or
 	// an uninstall could not clear away. It must not be nil.

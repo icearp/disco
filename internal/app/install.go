@@ -40,17 +40,33 @@ var (
 // in. It is no name of a plugin.
 const unfinished = ".unfinished-"
 
-// Install installs the plugin with the key from the archive at a path. The manifest of the
-// release and its signature are the files manifest.json and manifest.json.sig beside it.
+// Install installs a plugin that is not there yet: the first-party one with the key, or
+// the one in the GitHub repository where the name is OWNER/REPO.
 //
 // A plugin that cannot be verified as first-party gives ErrUnverifiedPlugin, unless
 // unverified plugins are allowed. An install that ends early leaves no plugin.
-func (p Plugins) Install(ctx context.Context, key, archive string) (made Installed, err error) {
-	err = p.change(key, func() error {
-		if there := p.notInstalled(key); there != nil {
-			return there
+func (p Plugins) Install(ctx context.Context, name string, from From) (made Installed, err error) {
+	key, repository, err := named(name)
+	if err != nil {
+		return Installed{}, err
+	}
+	if key == "" && from.File != "" {
+		return Installed{}, fmt.Errorf("%w: %s; a release in a file is installed by the plugin's key, and not from a repository", ErrPluginKey, name)
+	}
+	source, err := p.origin(from, repository)
+	if err != nil {
+		return Installed{}, err
+	}
+	err = p.change(func() error {
+		if key != "" {
+			if there := p.notInstalled(key); there != nil {
+				return there
+			}
 		}
-		folder, failed := p.takeIn(ctx, key, archive, func(offer) (bool, error) { return true, nil })
+		folder, failed := p.takeIn(ctx, key, source, func(found offer) (bool, error) {
+			key = found.manifest.Name
+			return true, p.notInstalled(key)
+		})
 		if failed != nil {
 			return failed
 		}
@@ -61,6 +77,23 @@ func (p Plugins) Install(ctx context.Context, key, archive string) (made Install
 		return failed
 	})
 	return made, err
+}
+
+// named returns what a name to install says: the key of a first-party plugin with its
+// repository, or a repository of another publisher, whose manifest has the key.
+func named(name string) (key string, repository release.Repository, err error) {
+	if !strings.Contains(name, "/") {
+		return name, release.Repository(firstPartyPrefix + name), checkKey(name)
+	}
+	repository, err = release.ParseRepository(name)
+	if err != nil {
+		return "", "", err //nolint:wrapcheck // it names the text
+	}
+	key, firstParty := strings.CutPrefix(name, firstPartyPrefix)
+	if firstParty {
+		return key, repository, checkKey(key)
+	}
+	return "", repository, nil
 }
 
 // Upgraded is what an upgrade did.
@@ -77,17 +110,21 @@ type Upgraded struct {
 	Already bool
 }
 
-// Upgrade replaces the installed plugin with the key by the one in the archive at a path,
-// in one step: an upgrade that ends early leaves the plugin that was there. What it asks
-// of a release is what Install does. A verified plugin that is that of the release already
+// Upgrade replaces the installed plugin with the key by another release of it, in one
+// step: an upgrade that ends early leaves the plugin that was there. A release that is
+// downloaded comes from the repository that the installed one came from. What it asks of a
+// release is what Install does. A verified plugin that is that of the release already
 // stays as it is.
 //
 // Unless downgrade is set, an older version gives ErrOlderVersion, also where the
 // installed executable is not the one of its manifest, and ErrVersionUnknown says that
 // no manifest of the plugin can be read. A folder with a file in it that disco did not put there
 // gives ErrNotDisco, and is left as it is.
-func (p Plugins) Upgrade(ctx context.Context, key, archive string, downgrade bool) (done Upgraded, err error) {
-	err = p.change(key, func() error {
+func (p Plugins) Upgrade(ctx context.Context, key string, from From, downgrade bool) (done Upgraded, err error) {
+	if err = checkKey(key); err != nil {
+		return Upgraded{}, err
+	}
+	err = p.change(func() error {
 		failed := p.onlyDiscos(key)
 		if errors.Is(failed, ErrNoPlugin) {
 			return fmt.Errorf("%w; run disco install %s", failed, key)
@@ -95,7 +132,11 @@ func (p Plugins) Upgrade(ctx context.Context, key, archive string, downgrade boo
 		if failed != nil {
 			return failed
 		}
-		folder, failed := p.takeIn(ctx, key, archive, func(found offer) (bool, error) {
+		source, failed := p.originOf(key, from)
+		if failed != nil {
+			return failed
+		}
+		folder, failed := p.takeIn(ctx, key, source, func(found offer) (bool, error) {
 			var compared error
 			done, compared = p.compare(key, found, downgrade)
 			return !done.Already, compared
@@ -131,7 +172,10 @@ func (p Plugins) compare(key string, found offer, downgrade bool) (Upgraded, err
 // Uninstall removes the plugin with the key, and nothing else. A folder with a file in it
 // that disco did not put there gives ErrNotDisco, and is left as it is.
 func (p Plugins) Uninstall(key string) error {
-	return p.change(key, func() error {
+	if err := checkKey(key); err != nil {
+		return err
+	}
+	return p.change(func() error {
 		err := p.onlyDiscos(key)
 		if errors.Is(err, ErrNoPlugin) {
 			return fmt.Errorf("%w; disco service-provider list has those that are", err)
@@ -168,19 +212,16 @@ func (p Plugins) onlyDiscos(key string) error {
 		return fmt.Errorf("look at the plugin %s: %w", key, err)
 	}
 	for _, entry := range entries {
-		if entry.IsDir() || !slices.Contains([]string{"disco-" + key, manifestFile, signatureFile}, entry.Name()) {
+		if entry.IsDir() || !slices.Contains([]string{"disco-" + key, manifestFile, signatureFile, sourceFile}, entry.Name()) {
 			return fmt.Errorf("%w: %s; move it to another place first", ErrNotDisco, filepath.Join(folder, Printable(entry.Name())))
 		}
 	}
 	return nil
 }
 
-// change makes a change to the plugin with the key, while no other process makes one. It
+// change makes a change to the installed plugins, while no other process makes one. It
 // then clears away what is left of this change and of earlier ones.
-func (p Plugins) change(key string, do func() error) (err error) {
-	if !pluginKey.MatchString(key) {
-		return fmt.Errorf("%w: %q; a key has lower-case letters, digits and single hyphens, as in aws", ErrPluginKey, Printable(key))
-	}
+func (p Plugins) change(do func() error) (err error) {
 	if err = os.MkdirAll(p.Folder, 0o700); err != nil {
 		return fmt.Errorf("make the plugin folder: %w", err)
 	}
@@ -247,53 +288,60 @@ type offer struct {
 }
 
 // takeIn makes a folder in the plugin folder with everything in it that an installed
-// plugin has, from the release of the archive at a path. It asks first whether the
-// release is wanted, and makes nothing for one that is not.
-func (p Plugins) takeIn(ctx context.Context, key, archive string, wanted func(offer) (bool, error)) (folder string, err error) {
-	file, err := openRegular(archive)
-	if err != nil {
-		return "", fmt.Errorf("open the archive: %w", err)
-	}
-	defer func() { err = errors.Join(err, file.Close()) }()
-	found, err := p.examine(key, archive)
+// plugin has. The key is empty where only the manifest has it. It asks before it takes
+// the archive whether the release is wanted, and makes nothing for one that is not.
+func (p Plugins) takeIn(ctx context.Context, key string, source origin, wanted func(offer) (bool, error)) (folder string, err error) {
+	found, err := p.examine(ctx, key, source)
 	if err != nil {
 		return "", err
 	}
-	if yes, err := wanted(found); err != nil || !yes {
-		return "", err
+	if yes, refused := wanted(found); refused != nil || !yes {
+		return "", refused
 	}
 	if found.unsigned != nil {
-		p.Warn(key, archive, found.unsigned)
+		p.Warn(found.manifest.Name, source.String(), found.unsigned)
 	}
-	return p.unpack(ctx, key, found, file)
-}
-
-// examine checks the manifest beside an archive.
-func (p Plugins) examine(key, archive string) (offer, error) {
-	beside := filepath.Dir(archive)
-	read, err := readPapers(beside)
-	if errors.Is(err, ErrNoManifest) {
-		return offer{}, fmt.Errorf("the release in %s cannot be installed: %w; put the %s of the release beside the archive, and its %s", beside, err, manifestFile, signatureFile)
+	archive, err := source.archive(ctx, found)
+	if err != nil {
+		return "", fmt.Errorf("get the archive of %s: %w", source, err)
+	}
+	defer func() { err = errors.Join(err, archive.Close()) }()
+	folder, err = p.unpack(ctx, found, archive)
+	if err != nil {
+		return "", fmt.Errorf("install %s: %w", source, err)
+	}
+	if from, is := source.(download); is && !strings.HasPrefix(string(from.repository), firstPartyPrefix) {
+		err = os.WriteFile(filepath.Join(folder, sourceFile), []byte(from.repository+"\n"), 0o600)
 	}
 	if err != nil {
-		return offer{}, fmt.Errorf("the release in %s cannot be installed: %w", beside, err)
+		return "", fmt.Errorf("record where the plugin is from: %w", err)
+	}
+	return folder, nil
+}
+
+// examine checks everything of a release but its archive.
+func (p Plugins) examine(ctx context.Context, key string, source origin) (offer, error) {
+	read, err := source.papers(ctx)
+	if err != nil {
+		return offer{}, fmt.Errorf("%s cannot be installed: %w", source, err)
 	}
 	unsigned := read.signedBy(p.Keys)
 	if unsigned != nil && !p.AllowUnverified {
-		return offer{}, refusal(key, archive, unsigned, "; get the files of the release again")
+		return offer{}, refusal(key, source.String(), unsigned, "; get the files of the release again")
 	}
 	manifest, packed, err := read.forPlugin(key)
 	if err != nil {
-		return offer{}, fmt.Errorf("the release in %s cannot be installed as %s: %w", beside, key, err)
+		return offer{}, fmt.Errorf("%s cannot be installed: %w", source, err)
 	}
-	if err = p.checkContract(key, manifest.ContractVersion, contractMajor); err != nil {
+	if err = p.checkContract(manifest.Name, manifest.ContractVersion, contractMajor); err != nil {
 		return offer{}, err
 	}
 	return offer{read, manifest, packed, unsigned}, nil
 }
 
 // unpack makes the folder that takeIn returns.
-func (p Plugins) unpack(ctx context.Context, key string, from offer, archive *os.File) (folder string, err error) {
+func (p Plugins) unpack(ctx context.Context, from offer, archive *os.File) (folder string, err error) {
+	key := from.manifest.Name
 	folder, err = os.MkdirTemp(p.Folder, unfinished)
 	if err != nil {
 		return "", fmt.Errorf("make a folder for the plugin: %w", err)
@@ -311,7 +359,7 @@ func (p Plugins) unpack(ctx context.Context, key string, from offer, archive *os
 		return "", fmt.Errorf("write the plugin's executable: %w", err)
 	}
 	if err := errors.Join(from.archive.Unpack(ctx, key, archive, executable), executable.Close()); err != nil {
-		return "", fmt.Errorf("install %s: %w", archive.Name(), err)
+		return "", err
 	}
 	return folder, nil
 }

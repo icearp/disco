@@ -17,7 +17,7 @@ GO_LICENSES_VERSION := v2.0.1
 # The most bytes that the core's executable may have. Binary size, in docs/architecture.md,
 # says which measured size this is plus 10%.
 # Digits only: `size` fails for anything else.
-CORE_SIZE_BUDGET := 11083952
+CORE_SIZE_BUDGET := 14242377
 
 # The licences a dependency may carry, each by the name go-licenses gives it. That is
 # the SPDX name, except BSD-0-Clause: SPDX calls that licence 0BSD.

@@ -27,14 +27,26 @@ type folder struct {
 	key    *ecdsa.PrivateKey
 	log    bytes.Buffer
 	warned []error
+
+	downloads []string
+}
+
+// Install and Upgrade take the release from the archive at a path.
+func (f *folder) Install(ctx context.Context, key, archive string) (app.Installed, error) {
+	return f.Plugins.Install(ctx, key, app.From{File: archive})
+}
+
+func (f *folder) Upgrade(ctx context.Context, key, archive string, downgrade bool) (app.Upgraded, error) {
+	return f.Plugins.Upgrade(ctx, key, app.From{File: archive}, downgrade)
 }
 
 func emptyFolder(t *testing.T) *folder {
 	t.Helper()
 	made := &folder{key: releasetest.Key(t)}
 	made.Plugins = app.Plugins{
-		Log:    slog.New(slog.NewTextHandler(&made.log, nil)),
-		Folder: filepath.Join(t.TempDir(), "the plugins"), Keys: app.Keys{&made.key.PublicKey},
+		Downloading: func(repository, version string) { made.downloads = append(made.downloads, repository+" "+version) },
+		Log:         slog.New(slog.NewTextHandler(&made.log, nil)),
+		Folder:      filepath.Join(t.TempDir(), "the plugins"), Keys: app.Keys{&made.key.PublicKey},
 		Warn:   func(_, _ string, reason error) { made.warned = append(made.warned, reason) },
 		Redact: func(_, text string) string { return text },
 	}
@@ -82,8 +94,8 @@ func TestInstallFromAFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Install gave the error %v", err)
 	}
-	if made.Key != "zoo" || made.Version != "1.2.3" || made.Unverified != nil || made.Source() != "icearp/disco-zoo" || len(f.warned) > 0 {
-		t.Errorf("Install gave %+v with the source %q, and warned %v", made, made.Source(), f.warned)
+	if made.Key != "zoo" || made.Version != "1.2.3" || made.Unverified != nil || made.Source != "icearp/disco-zoo" || len(f.warned) > 0 {
+		t.Errorf("Install gave %+v with the source %q, and warned %v", made, made.Source, f.warned)
 	}
 	f.holds(t, "1.2.3", "a program")
 	about, err := os.Stat(made.Executable)
@@ -193,8 +205,8 @@ func TestAnUnverifiedReleaseIsInstalledWhenAllowed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Install gave the error %v", err)
 	}
-	if !errors.Is(made.Unverified, app.ErrNotSigned) || made.Source() != "" || len(f.warned) != 1 || !errors.Is(f.warned[0], app.ErrNotSigned) {
-		t.Errorf("Install gave %+v with the source %q, and warned %v", made, made.Source(), f.warned)
+	if !errors.Is(made.Unverified, app.ErrNotSigned) || made.Source != "" || len(f.warned) != 1 || !errors.Is(f.warned[0], app.ErrNotSigned) {
+		t.Errorf("Install gave %+v with the source %q, and warned %v", made, made.Source, f.warned)
 	}
 	f.holds(t, "1.2.3", "a program")
 }
@@ -574,10 +586,12 @@ func TestAChangeOfWhatIsNoKey(t *testing.T) {
 	f := emptyFolder(t)
 	archive := releasetest.Release(t, "zoo", "1.0.0", "a program", f.key)
 	for _, key := range []string{"", ".", "..", "../x", "zoo/", "Zoo"} {
-		_, installing := f.Install(t.Context(), key, archive)
+		if _, err := f.Install(t.Context(), key, archive); !errors.Is(err, app.ErrPluginKey) && !errors.Is(err, release.ErrRepository) {
+			t.Errorf("Install of %q gave the error %v, want app.ErrPluginKey or release.ErrRepository", key, err)
+		}
 		_, upgrading := f.Upgrade(t.Context(), key, archive, false)
 		_, inspecting := f.Inspect(key)
-		for _, err := range []error{installing, upgrading, inspecting, f.Uninstall(key)} {
+		for _, err := range []error{upgrading, inspecting, f.Uninstall(key)} {
 			if !errors.Is(err, app.ErrPluginKey) {
 				t.Errorf("the key %q gave the error %v, want app.ErrPluginKey", key, err)
 			}
@@ -606,7 +620,7 @@ func TestList(t *testing.T) {
 	if err != nil || len(all) != 2 {
 		t.Fatalf("List gave %+v and the error %v, want two plugins", all, err)
 	}
-	if all[0].Key != "farm" || !errors.Is(all[0].Unverified, app.ErrNoPlugin) || all[0].Source() != "" {
+	if all[0].Key != "farm" || !errors.Is(all[0].Unverified, app.ErrNoPlugin) || all[0].Source != "" {
 		t.Errorf("the first is %+v, want farm, with nothing in it", all[0])
 	}
 	if all[1].Key != "zoo" || all[1].Version != "1.0.0" || all[1].Unverified != nil {
