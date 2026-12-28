@@ -41,7 +41,8 @@ func (p *program) doctor() *cobra.Command {
 type checkedPlugin struct {
 	pluginRow
 
-	// Runs says whether it starts and speaks disco's version of the contract.
+	// Runs says whether it starts, speaks disco's version of the contract, and has no flag that
+	// scan start refuses.
 	Runs bool
 }
 
@@ -74,13 +75,16 @@ func (p *program) checkAll(command *cobra.Command, args []string) error {
 	}
 	rows, failed := []checkedPlugin{}, error(nil)
 	for _, one := range all {
+		runs := false
 		err = p.withPlugin(command.Context(), one.Key, func(_ *app.Plugin, _ app.Redactor, options []plugin.Option) error {
-			return fitsScan(one.Key, options)
+			refused := fitsScan(one.Key, options)
+			runs = refused == nil
+			return refused
 		})
 		if ended := command.Context().Err(); ended != nil {
 			return errors.Join(err, ended)
 		}
-		rows = append(rows, checkedPlugin{rowOf(one), err == nil})
+		rows = append(rows, checkedPlugin{rowOf(one), runs})
 		failed = errors.Join(failed, err)
 	}
 	if err = printList(p, rows, checkedColumns()); err != nil {
@@ -97,6 +101,7 @@ func fitsScan(key string, options []plugin.Option) error {
 	flags := pflag.NewFlagSet("scan", pflag.ContinueOnError)
 	new(globals).add(flags)
 	new(asked).add(flags)
+	flags.Bool("help", false, "")
 	_, err := addOptions(flags, key, options, "")
 	return err
 }
@@ -142,6 +147,10 @@ func (p *program) checkOne(command *cobra.Command, key string, args []string) er
 	if printed := p.printChecked(found); printed != nil {
 		return errors.Join(err, printed)
 	}
+	// Only here, so that an interrupt has given its own exit code before.
+	if found.Permissions != nil && found.Permissions.Count(app.PermissionMissing) > 0 {
+		p.code = exitError
+	}
 	p.sayPermissions(found.Permissions)
 	p.sayBuildCheck(there)
 	return err
@@ -172,17 +181,13 @@ func chooseIdentity(flags *pflag.FlagSet, key string, args []string, options []p
 	return chosen, nil
 }
 
-// askPermissions fills in the permissions, and settles the exit code.
+// askPermissions fills in the permissions, as far as they could be checked.
 func (p *program) askPermissions(ctx context.Context, running *app.Plugin, chosen map[string]string, found *oneChecked) error {
 	permissions, err := running.CheckPermissions(ctx, chosen)
-	if err != nil {
-		return err //nolint:wrapcheck // it says what was asked
+	if permissions != nil {
+		found.Permissions = &shownPermissions{*permissions, running.Provider.Descriptor().ServiceProviderName}
 	}
-	if permissions.Count(app.PermissionMissing) > 0 {
-		p.code = exitError
-	}
-	found.Permissions = &shownPermissions{permissions, running.Provider.Descriptor().ServiceProviderName}
-	return nil
+	return err //nolint:wrapcheck // it says what was asked
 }
 
 // oneChecked is what doctor finds about one plugin, as JSON. Permissions is null where they
@@ -234,13 +239,17 @@ func (p *program) sayPermissions(checked *shownPermissions) {
 		return
 	}
 	who := app.Printable(checked.PrincipalId)
-	for _, subAccountId := range checked.NotAsked {
-		p.say("warning: the permissions of %s in the Sub Account %s could not be checked, because the plugin cannot ask for them", who, app.Printable(subAccountId))
+	for _, subAccountId := range checked.NotChecked {
+		p.say("warning: the permissions of %s in the Sub Account %s could not be checked", who, app.Printable(subAccountId))
 	}
 	switch {
 	case len(checked.NotHeld) > 0:
-		p.say("Permissions of %s. Missing: %s. Could not check: %s.", who, grouped(checked.Count(app.PermissionMissing)), grouped(checked.Count(app.PermissionUnknown)))
-	case len(checked.NotAsked) == 0:
+		without := ""
+		if count := len(checked.NotChecked); count > 0 {
+			without = " Sub Accounts not checked: " + grouped(count) + "."
+		}
+		p.say("Permissions of %s. Missing: %s. Could not check: %s.%s", who, grouped(checked.Count(app.PermissionMissing)), grouped(checked.Count(app.PermissionUnknown)), without)
+	case len(checked.NotChecked) == 0:
 		p.say("%s reports no missing permission of %s.", app.Printable(checked.provider), who)
 	}
 	for _, limit := range checked.Limits {

@@ -668,7 +668,7 @@ func TestACommandLineThatIsWrong(t *testing.T) {
 	// The log has the text of the database that the message leaves out.
 	run := i.want(exitError, "scan", "start", "fake", "--db", i.data, "--log-level", "info")
 	wantMatch(t, "stderr", run.stderr, `(?m)^time=\S+ level=INFO .*disk I/O error`)
-	i.env = append(i.env, clashVariable+"=yes")
+	i.env = append(i.env, clashVariable+"=db")
 	i.want(exitError, "scan", "start", "fake")
 	i.env = append(i.env, clashVariable+"=")
 	if run := i.want(0, "scan", "start", "fake"); !strings.HasPrefix(run.stdout, "Scan 1 ") {

@@ -103,7 +103,7 @@ func TestDoctorAsJSON(t *testing.T) {
 			PrincipalId string
 			NotHeld     []permission
 			Limits      []string
-			NotAsked    []string
+			NotChecked  []string
 		}
 	}
 	run := i.want(0, "doctor", "fake", "--profile", profileUnsure, "--output", asJSON)
@@ -116,8 +116,8 @@ func TestDoctorAsJSON(t *testing.T) {
 	if len(got.Permissions.NotHeld) != 1 || got.Permissions.NotHeld[0].Reason == nil || got.Permissions.NotHeld[0].Answer != "Unknown" {
 		t.Errorf("the permissions are %+v, want one unknown with its reason", got.Permissions.NotHeld)
 	}
-	if len(got.Permissions.NotAsked) != 0 {
-		t.Errorf("the Sub Accounts %q were not asked about, want none", got.Permissions.NotAsked)
+	if len(got.Permissions.NotChecked) != 0 {
+		t.Errorf("the Sub Accounts %q were not checked, want none", got.Permissions.NotChecked)
 	}
 }
 
@@ -128,14 +128,68 @@ func TestDoctorOfAPluginThatCannotAsk(t *testing.T) {
 
 	i := install(t)
 	run := i.want(0, "doctor", "fake", "--output", asJSON)
-	wantMatch(t, "stdout", run.stdout, `"NotAsked":\["123456789012"\]`)
+	wantMatch(t, "stdout", run.stdout, `"NotChecked":\["123456789012"\]`)
 	wantMatch(t, "stderr", run.stderr, `(?m)^warning: .* 123456789012 .*not be checked`)
 	if strings.Contains(run.stderr, "no missing permission") {
 		t.Errorf("doctor says that nothing is missing:\n%s", run.stderr)
 	}
-	run = i.want(exitError, "doctor", "fake", "--profile", profileMixed, "--sub-accounts", "2")
+}
+
+// What is missing in one Sub Account is shown whatever becomes of the others, and of the
+// session's end.
+func TestDoctorShowsWhatItFoundBesideAFailure(t *testing.T) {
+	t.Parallel()
+
+	i := install(t)
+	for _, profile := range []string{profileMixed, profileFailing} {
+		run := i.want(exitError, "doctor", "fake", "--profile", profile, "--sub-accounts", "3")
+		wantMatch(t, "stdout", run.stdout, `(?m)^123456789012 +things:List +Missing `)
+		wantMatch(t, "stderr", run.stderr, `(?m)^warning: .* 111122223333 .*not be checked`)
+		wantMatch(t, "stderr", run.stderr, `(?m)^Permissions of .*\. Missing: 1\. Could not check: 0\. Sub Accounts not checked: 2\.$`)
+		if failed := strings.Contains(run.stderr, "error: "); failed != (profile == profileFailing) {
+			t.Errorf("with the profile %s disco said\n%s", profile, run.stderr)
+		}
+	}
+	run := i.want(exitError, "doctor", "fake", "--profile", profileLate)
 	wantMatch(t, "stdout", run.stdout, `(?m)^123456789012 +things:List +Missing `)
-	wantMatch(t, "stderr", run.stderr, `(?m)^warning: .* 111122223333 .*not be checked`)
+	wantMatch(t, "stderr", run.stderr, `(?m)^error: `)
+}
+
+// A plugin that ends badly did run, and doctor says the same of it with and without its key.
+func TestDoctorOfAPluginThatEndsBadly(t *testing.T) {
+	t.Parallel()
+
+	i := install(t)
+	i.env = append(i.env, crashVariable+"=1")
+	wantMatch(t, "stdout", i.want(exitError, "doctor").stdout, `(?m)^fake .* yes$`)
+	wantMatch(t, "stdout", i.want(exitError, "doctor", "fake", "--profile", profileAllowed).stdout, `(?m)^Runs +yes$`)
+}
+
+// Text from a plugin or an account cannot move the cursor or change colours.
+func TestTheChecksPrintNoControlCharacter(t *testing.T) {
+	t.Parallel()
+
+	i := install(t)
+	i.env = append(i.env, controlVariable+"=1")
+	for code, args := range map[int][][]string{
+		0: {
+			{"doctor", "fake", "--profile", profileAllowed},
+			{"doctor", "fake", "--profile", "\x1b[31m"},
+			{"doctor", "fake", "--profile", profileUnsure},
+			{"coverage"},
+		},
+		exitError: {{"doctor", "fake", "--profile", profileRefused}},
+	} {
+		for _, one := range args {
+			if run := i.want(code, one...); strings.Contains(run.stdout+run.stderr, "\x1b") {
+				t.Errorf("%q printed %q and %q", one, run.stdout, run.stderr)
+			}
+		}
+	}
+	i.want(0, "scan", "start", "fake")
+	if run := i.want(0, "coverage"); strings.Contains(run.stdout+run.stderr, "\x1b") {
+		t.Errorf("coverage after a scan printed %q and %q", run.stdout, run.stderr)
+	}
 }
 
 // Where the sign-in fails, the state of the plugin is still shown.
@@ -201,16 +255,21 @@ func TestDoctorOfAPluginWithAClash(t *testing.T) {
 	t.Parallel()
 
 	i := install(t)
-	i.env = append(i.env, clashVariable+"=1")
-	wantMatch(t, "stdout", i.want(exitError, "doctor").stdout, `(?m)^fake .* no$`)
-	wantMatch(t, "stdout", i.want(exitError, "doctor", "fake", "--profile", profileAllowed).stdout, `(?m)^Runs +no$`)
+	env := i.env
+	// One flag of every command, one of scan start alone, and the one that cobra adds.
+	for _, flag := range []string{"db", "wait", "help"} {
+		i.env = append(env, clashVariable+"="+flag) //nolint:gocritic // each run has its own clash
+		i.want(exitError, "scan", "start", "fake")
+		wantMatch(t, "stdout", i.want(exitError, "doctor").stdout, `(?m)^fake .* no$`)
+		wantMatch(t, "stdout", i.want(exitError, "doctor", "fake", "--profile", profileAllowed).stdout, `(?m)^Runs +no$`)
+	}
 }
 
 // An interrupt counts also where the plugin has answered and is only ending.
 func TestAnInterruptWhileThePluginEnds(t *testing.T) {
 	t.Parallel()
 
-	for _, args := range [][]string{{"doctor"}, {"doctor", "fake", "--profile", profileAllowed}, {"coverage"}} {
+	for _, args := range [][]string{{"doctor"}, {"doctor", "fake", "--profile", profileAllowed}, {"doctor", "fake", "--profile", profileLacking}, {"coverage"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			t.Parallel()
 

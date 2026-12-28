@@ -39,13 +39,13 @@ type Permissions struct {
 	PrincipalId string
 
 	// NotHeld are the permissions that are missing or not known, by Sub Account. In a Sub
-	// Account that is not in NotAsked, the provider says that the identity has every other
+	// Account that is not in NotChecked, the provider says that the identity has every other
 	// permission of a scan.
 	NotHeld []PermissionRow
 
-	// NotAsked are the Sub Accounts in which the plugin cannot ask, so that nothing is known
-	// of the permissions there.
-	NotAsked []string
+	// NotChecked are the Sub Accounts of which nothing is known, because the plugin cannot ask
+	// there or the question failed.
+	NotChecked []string
 
 	// Limits says what the provider's answer leaves out.
 	Limits []string
@@ -63,27 +63,30 @@ func (p Permissions) Count(answer string) int {
 }
 
 // CheckPermissions signs in with the plugin's options and asks which permissions of a scan
-// the identity lacks in each Sub Account that it sees.
-func (p *Plugin) CheckPermissions(ctx context.Context, options map[string]string) (checked Permissions, err error) {
+// the identity lacks in each Sub Account that it sees. A Sub Account in which that fails
+// does not keep the others from being checked: what was found comes beside the error. It is
+// nil where the sign-in or the list of Sub Accounts failed.
+func (p *Plugin) CheckPermissions(ctx context.Context, options map[string]string) (checked *Permissions, err error) {
 	descriptor := p.Provider.Descriptor()
 	session, err := p.Provider.Open(ctx, options)
 	if err != nil {
-		return Permissions{}, fmt.Errorf("open a session of %s: %w", descriptor.ServiceProviderName, err)
+		return nil, fmt.Errorf("open a session of %s: %w", descriptor.ServiceProviderName, err)
 	}
 	defer func() { err = errors.Join(err, closeSession(session, descriptor)) }()
-	checked.PrincipalId = session.Identity().PrincipalId
 	subAccounts, err := everySubAccount(ctx, session)
 	if err != nil {
-		return Permissions{}, err
+		return nil, err
 	}
+	checked = &Permissions{PrincipalId: session.Identity().PrincipalId}
+	var failed error
 	for _, subAccount := range subAccounts {
 		answer, err := session.CheckPermissions(ctx, subAccount)
-		if errors.Is(err, plugin.ErrUnsupported) {
-			checked.NotAsked = append(checked.NotAsked, subAccount.SubAccountId)
-			continue
-		}
 		if err != nil {
-			return Permissions{}, fmt.Errorf("check the permissions in the Sub Account %s: %w", subAccount.SubAccountId, err)
+			checked.NotChecked = append(checked.NotChecked, subAccount.SubAccountId)
+			if !errors.Is(err, plugin.ErrUnsupported) {
+				failed = errors.Join(failed, fmt.Errorf("check the permissions in the Sub Account %s: %w", subAccount.SubAccountId, err))
+			}
+			continue
 		}
 		checked.NotHeld = append(checked.NotHeld, notHeld(subAccount.SubAccountId, answer)...)
 		for _, limit := range answer.Limits {
@@ -92,7 +95,7 @@ func (p *Plugin) CheckPermissions(ctx context.Context, options map[string]string
 			}
 		}
 	}
-	return checked, nil
+	return checked, failed
 }
 
 func everySubAccount(ctx context.Context, session plugin.Session) ([]plugin.SubAccount, error) {
