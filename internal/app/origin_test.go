@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -93,11 +94,6 @@ func TestAnotherPublishersPlugin(t *testing.T) {
 	if done, failed := f.Plugins.Upgrade(t.Context(), "zoo", app.From{}, false); failed != nil || done.Is.Version != "1.1.0" || done.Is.Source != "acme/Zoo.plugin" {
 		t.Errorf("Upgrade gave %+v and the error %v", done, failed)
 	}
-	// A release from a file does not say where it is from, and the publisher stays.
-	archive := releasetest.Release(t, "zoo", "1.2.0", "program 1.2.0", nil)
-	if done, failed := f.Upgrade(t.Context(), "zoo", archive, false); failed != nil || done.Is.Source != "acme/Zoo.plugin" {
-		t.Errorf("Upgrade from a file gave %+v and the error %v", done, failed)
-	}
 	// One plugin per key, also where only the manifest has the key.
 	if _, err = f.Plugins.Install(t.Context(), "acme/Zoo.plugin", app.From{}); !errors.Is(err, app.ErrInstalled) {
 		t.Errorf("Install of a key that is there gave the error %v, want app.ErrInstalled", err)
@@ -179,17 +175,41 @@ func TestAPluginOfAnUnknownPublisher(t *testing.T) {
 	}
 	f.holds(t, "1.1.0", "newer")
 
-	// One with a signature that does not verify may be the project's, of a retired key.
-	if err := f.Uninstall("zoo"); err != nil {
+	// Nor where a verified plugin made way for a file, whoever signed that.
+	verified := releasetest.Release(t, "zoo", "2.0.0", "the project's", f.key)
+	stranger := releasetest.Release(t, "zoo", "3.0.0", "a stranger's", releasetest.Key(t))
+	for _, archive := range []string{verified, stranger} {
+		if _, err := f.Upgrade(t.Context(), "zoo", archive, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.AllowUnverified = false
+	if _, err := f.Plugins.Upgrade(t.Context(), "zoo", app.From{}, false); !errors.Is(err, app.ErrUnknownSource) {
+		t.Errorf("Upgrade of a stranger's plugin gave the error %v, want app.ErrUnknownSource", err)
+	}
+	f.holds(t, "3.0.0", "a stranger's")
+}
+
+// docs/architecture.md, "Signing key", at After a rotation: a plugin whose key was retired
+// since is refused at start until it is upgraded.
+func TestAnUpgradeAfterAKeyWasRetired(t *testing.T) {
+	t.Parallel()
+
+	f, site := online(t)
+	publish(t, site, "icearp/disco-zoo", "1.0.0", f.key)
+	if _, err := f.Plugins.Install(t.Context(), "zoo", app.From{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.Install(t.Context(), "zoo", releasetest.Release(t, "zoo", "1.0.0", "a program", releasetest.Key(t))); err != nil {
-		t.Fatal(err)
+	next := releasetest.Key(t)
+	f.Keys = app.Keys{&next.PublicKey}
+	publish(t, site, "icearp/disco-zoo", "1.1.0", next)
+	if there, err := f.Inspect("zoo"); err != nil || !errors.Is(there.Unverified, release.ErrSignature) {
+		t.Errorf("Inspect gave %+v and the error %v", there, err)
 	}
-	if _, err := f.Plugins.Upgrade(t.Context(), "zoo", app.From{}, false); err != nil {
-		t.Errorf("Upgrade of a plugin with a retired key gave the error %v", err)
+	if done, err := f.Plugins.Upgrade(t.Context(), "zoo", app.From{}, false); err != nil || done.Is.Unverified != nil {
+		t.Errorf("Upgrade gave %+v and the error %v", done, err)
 	}
-	f.holds(t, "5.0.0", "program 5.0.0")
+	f.holds(t, "1.1.0", "program 1.1.0")
 }
 
 // A source that cannot be read must not send an upgrade to another publisher.
@@ -203,6 +223,20 @@ func TestASourceThatCannotBeRead(t *testing.T) {
 	if _, err := f.Plugins.Install(t.Context(), "acme/zoo", app.From{}); err != nil {
 		t.Fatal(err)
 	}
+	// One whose manifest is broken is installed afresh from its own publisher.
+	manifest := filepath.Join(f.Folder, "disco-zoo", "manifest.json")
+	whole, err := os.ReadFile(manifest) //nolint:gosec // the test installed it
+	if err != nil {
+		t.Fatal(err)
+	}
+	releasetest.Write(t, manifest, []byte("{"))
+	f.AllowUnverified = false
+	if _, err = f.Start(t.Context(), "zoo"); !errors.Is(err, app.ErrUnverifiedPlugin) || !strings.Contains(err.Error(), "disco install acme/zoo") {
+		t.Errorf("Start gave the error %v, want app.ErrUnverifiedPlugin with the publisher", err)
+	}
+	f.AllowUnverified = true
+	releasetest.Write(t, manifest, whole)
+
 	releasetest.Write(t, filepath.Join(f.Folder, "disco-zoo", "source"), []byte("nonsense"))
 	if there, err := f.Inspect("zoo"); err != nil || there.Source != "" || !strings.Contains(f.log.String(), "nonsense") {
 		t.Errorf("Inspect gave %+v and the error %v, and logged\n%s", there, err, f.log.String())

@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 
 	"golang.org/x/sys/unix"
@@ -123,11 +124,7 @@ func (p Plugins) Start(ctx context.Context, key string) (*Plugin, error) {
 	executable := there.Executable
 	if there.Unverified != nil {
 		if !p.AllowUnverified {
-			mend := ""
-			if errors.Is(there.Unverified, release.ErrManifest) || errors.Is(there.Unverified, release.ErrSignature) || errors.Is(there.Unverified, ErrReplaced) {
-				mend = "; run disco upgrade " + key + " to install it afresh"
-			}
-			return nil, refusal(key, executable, there.Unverified, mend)
+			return nil, refusal(key, executable, there.Unverified, p.mend(there))
 		}
 		p.Warn(key, executable, there.Unverified)
 	}
@@ -145,6 +142,22 @@ func (p Plugins) Start(ctx context.Context, key string) (*Plugin, error) {
 		return nil, errors.Join(err, started.Close(ctx))
 	}
 	return started, nil
+}
+
+// mend says how to make an installed plugin a verified one, where that was one before.
+func (p Plugins) mend(there Installed) string {
+	switch {
+	case errors.Is(there.Unverified, release.ErrManifest):
+		// An upgrade cannot tell which version it would replace.
+		name := there.Key
+		if there.Source != "" && !strings.HasPrefix(there.Source, firstPartyPrefix) {
+			name = there.Source
+		}
+		return "; run disco uninstall " + there.Key + " and then disco install " + name + " to install it afresh"
+	case errors.Is(there.Unverified, release.ErrSignature), errors.Is(there.Unverified, ErrReplaced):
+		return "; run disco upgrade " + there.Key + " to install it afresh"
+	}
+	return ""
 }
 
 // refusal is the error for a plugin that is not verified, at a path, and is not allowed.

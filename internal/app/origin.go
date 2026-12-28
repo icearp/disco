@@ -18,8 +18,8 @@ import (
 // firstPartyPrefix is what the repository of a first-party plugin has before the key.
 const firstPartyPrefix = "icearp/disco-"
 
-// sourceFile is the file beside an installed plugin that holds the repository of another
-// publisher, from which it was downloaded.
+// sourceFile is the file beside an installed plugin that holds the repository that it is
+// from, where disco knows that.
 const sourceFile = "source"
 
 // silence is how long a download may bring nothing before it ends as failed.
@@ -36,8 +36,8 @@ var (
 	// name.
 	ErrDowngradeOfWhat = errors.New("a downgrade needs the release to be named")
 
-	// ErrUnknownSource is the error for an upgrade by download of a plugin that disco does
-	// not know the publisher of.
+	// ErrUnknownSource is the error for an upgrade by download of a plugin with no record of
+	// the repository that it is from.
 	ErrUnknownSource = errors.New("disco does not know where the installed plugin is from")
 
 	// ErrProxy is the error for a proxy in the environment that cannot be read.
@@ -159,40 +159,48 @@ func (d download) archive(ctx context.Context, found offer) (*os.File, error) {
 	return file, nil
 }
 
-// repositoryOf returns the repository that the installed plugin with the key was
-// downloaded from, or that of the first-party plugin where none is recorded.
-func (p Plugins) repositoryOf(key string) (release.Repository, error) {
+// sourceOf returns the repository that is recorded beside the installed plugin with the
+// key. It gives ErrUnknownSource where none is.
+func (p Plugins) sourceOf(key string) (release.Repository, error) {
 	text, err := readSmall(filepath.Join(p.folderOf(key), sourceFile))
 	if errors.Is(err, fs.ErrNotExist) {
-		return release.Repository(firstPartyPrefix + key), nil
+		return "", fmt.Errorf("%w: %s", ErrUnknownSource, key)
 	}
 	if err != nil {
 		return "", fmt.Errorf("read which repository the plugin %s is from: %w", key, err)
 	}
 	repository, err := release.ParseRepository(strings.TrimSpace(string(text)))
 	if err != nil {
-		return "", fmt.Errorf("read which repository the plugin %s is from, in its file %s: %w; run disco uninstall %s, and then disco install with the repository", key, sourceFile, err, key)
+		return "", fmt.Errorf("read which repository the plugin %s is from, in its file %s: %w", key, sourceFile, err)
 	}
 	return repository, nil
 }
 
-// originOf returns where a release of an installed plugin comes from. One with no recorded
-// repository is the project's only where it has a signature, also one of a retired key.
-// Any other gives ErrUnknownSource: the project's plugin must not take its place unasked.
+// originOf returns where a release of an installed plugin comes from. One that disco does
+// not know the source of gives ErrUnknownSource: it may be anyone's, and nobody else's may
+// take its place unasked.
 func (p Plugins) originOf(key string, from From) (origin, error) {
 	if from.File != "" {
 		return localFile(from.File), nil
 	}
-	repository, err := p.repositoryOf(key)
+	repository, err := p.sourceOf(key)
 	if err != nil {
-		return nil, err
-	}
-	ofTheProject := strings.HasPrefix(string(repository), firstPartyPrefix)
-	_, err = os.Lstat(filepath.Join(p.folderOf(key), signatureFile))
-	if ofTheProject && errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("%w: %s has no %s, so it may be another publisher's; give --from with the archive of a release, or run disco uninstall %s and then disco install %s for the plugin of disco's own project", ErrUnknownSource, key, signatureFile, key, key)
+		return nil, fmt.Errorf("%w; give --from with the archive of a release, or run disco uninstall %s and then disco install %s for the plugin of disco's own project", err, key, key)
 	}
 	return p.origin(from, repository)
+}
+
+// sourceIn returns the repository to record beside a plugin. A release that the project
+// signed is the project's, wherever it came from. It is empty for any other in a file,
+// which does not say where it is from.
+func sourceIn(found offer, source origin) release.Repository {
+	if found.unsigned == nil {
+		return release.Repository(firstPartyPrefix + found.manifest.Name)
+	}
+	if from, is := source.(download); is {
+		return from.repository
+	}
+	return ""
 }
 
 // origin returns where a release comes from. One of another publisher gives

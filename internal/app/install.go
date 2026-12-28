@@ -59,13 +59,13 @@ func (p Plugins) Install(ctx context.Context, name string, from From) (made Inst
 	}
 	err = p.change(func() error {
 		if key != "" {
-			if there := p.notInstalled(key, name); there != nil {
+			if there := p.notInstalled(key, name, source); there != nil {
 				return there
 			}
 		}
 		folder, failed := p.takeIn(ctx, key, source, func(found offer) (bool, error) {
 			key = found.manifest.Name
-			return true, p.notInstalled(key, name)
+			return true, p.notInstalled(key, name, source)
 		})
 		if failed != nil {
 			return failed
@@ -159,7 +159,11 @@ func (p Plugins) Upgrade(ctx context.Context, key string, from From, downgrade b
 // compare holds a release against the plugin that is installed.
 func (p Plugins) compare(key string, found offer, source origin, downgrade bool) (Upgraded, error) {
 	version := found.manifest.Version
-	all := "run disco upgrade " + key + " --allow-downgrade " + source.flag(version) + " to install it all the same"
+	all := "run disco upgrade " + key + " --allow-downgrade " + source.flag(version)
+	if found.unsigned != nil {
+		all += " --allow-unverified-plugins"
+	}
+	all += " to install it all the same"
 	was, err := p.statedVersion(key)
 	if err != nil && !downgrade {
 		return Upgraded{}, fmt.Errorf("%w: %s: %w; the release is %s; %s", ErrVersionUnknown, key, err, version, all)
@@ -264,9 +268,9 @@ func (p Plugins) clear() {
 	}
 }
 
-// notInstalled gives ErrInstalled where anything is in the place of the plugin that is to be
-// installed under the name.
-func (p Plugins) notInstalled(key, name string) error {
+// notInstalled gives ErrInstalled where anything is in the place of the plugin with the
+// key, which is to be installed from the origin. The name is that of the command line.
+func (p Plugins) notInstalled(key, name string, source origin) error {
 	_, err := os.Lstat(p.folderOf(key))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -274,14 +278,15 @@ func (p Plugins) notInstalled(key, name string) error {
 	if err != nil {
 		return fmt.Errorf("look for the plugin %s: %w", key, err)
 	}
-	version, source := "with no version that disco knows", ""
-	if there, err := p.Inspect(key); err == nil && there.Version != "" {
-		version, source = there.Version, there.Source
+	version := "with no version that disco knows"
+	if stated, unknown := p.statedVersion(key); unknown == nil {
+		version = stated
 	}
-	// An upgrade stays with the publisher.
-	mend := "run disco upgrade " + key + " to replace it"
-	if strings.Contains(name, "/") && name != source {
-		mend = "run disco uninstall " + key + " and then disco install " + name + " to replace it by that one"
+	// An upgrade stays with the publisher, so it does not bring the plugin of another.
+	mend := "run disco uninstall " + key + " and then disco install " + name + " to replace it"
+	installed, err := p.sourceOf(key)
+	if from, is := source.(download); !is || err == nil && installed == from.repository {
+		mend = "run disco upgrade " + key + " to replace it"
 	}
 	return fmt.Errorf("%w: %s, %s, in %s; %s", ErrInstalled, key, version, p.folderOf(key), mend)
 }
@@ -320,33 +325,13 @@ func (p Plugins) takeIn(ctx context.Context, key string, source origin, wanted f
 	if err != nil {
 		return "", fmt.Errorf("install %s: %w", source, err)
 	}
-	if err = p.recordSource(folder, found, source); err != nil {
+	if repository := sourceIn(found, source); repository != "" {
+		err = os.WriteFile(filepath.Join(folder, sourceFile), []byte(repository+"\n"), 0o600)
+	}
+	if err != nil {
 		return "", fmt.Errorf("record where the plugin is from: %w", err)
 	}
 	return folder, nil
-}
-
-// recordSource writes the repository of another publisher's plugin into its new folder. A
-// release that the project signed is the project's, wherever it came from. A file does not
-// say where it is from, so the publisher of the installed plugin stays.
-func (p Plugins) recordSource(folder string, found offer, source origin) error {
-	if found.unsigned == nil {
-		return nil
-	}
-	var repository release.Repository
-	if from, is := source.(download); is {
-		repository = from.repository
-	} else {
-		installed, err := p.repositoryOf(found.manifest.Name)
-		if err != nil {
-			return err
-		}
-		repository = installed
-	}
-	if strings.HasPrefix(string(repository), firstPartyPrefix) {
-		return nil
-	}
-	return os.WriteFile(filepath.Join(folder, sourceFile), []byte(repository+"\n"), 0o600) //nolint:wrapcheck // the caller says what was written
 }
 
 // examine checks everything of a release but its archive.
