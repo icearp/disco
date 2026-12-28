@@ -1,10 +1,12 @@
 package app_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,6 +24,7 @@ type folder struct {
 	app.Plugins
 
 	key    *ecdsa.PrivateKey
+	log    bytes.Buffer
 	warned []error
 }
 
@@ -29,6 +32,7 @@ func emptyFolder(t *testing.T) *folder {
 	t.Helper()
 	made := &folder{key: releasetest.Key(t)}
 	made.Plugins = app.Plugins{
+		Log:    slog.New(slog.NewTextHandler(&made.log, nil)),
 		Folder: filepath.Join(t.TempDir(), "the plugins"), Keys: app.Keys{&made.key.PublicKey},
 		Warn:   func(_, _ string, reason error) { made.warned = append(made.warned, reason) },
 		Redact: func(_, text string) string { return text },
@@ -248,6 +252,105 @@ func TestUpgrade(t *testing.T) {
 		t.Errorf("Upgrade to an older version gave the error %v, want app.ErrOlderVersion", err)
 	}
 	f.holds(t, "1.9.0", "program 1.9.0")
+}
+
+// The same, where the executable that is there was altered or cannot run. disco names an
+// upgrade as what mends that, and it must not become a downgrade unseen.
+func TestAnUpgradeOfABrokenPluginIsNoDowngrade(t *testing.T) {
+	t.Parallel()
+
+	for name, spoil := range map[string]func(path string) error{
+		"Altered":   func(path string) error { return os.WriteFile(path, []byte("altered"), 0o600) },
+		"CannotRun": func(path string) error { return os.Chmod(path, 0o600) },
+		"Gone":      os.Remove,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := emptyFolder(t)
+			made, err := f.Install(t.Context(), "zoo", releasetest.Release(t, "zoo", "2.0.0", "a program", f.key))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = spoil(made.Executable); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err = f.Upgrade(t.Context(), "zoo", releasetest.Release(t, "zoo", "1.0.0", "older", f.key), false); !errors.Is(err, app.ErrOlderVersion) {
+				t.Errorf("Upgrade gave the error %v, want app.ErrOlderVersion", err)
+			}
+			if _, _, err = f.Upgrade(t.Context(), "zoo", releasetest.Release(t, "zoo", "2.0.0", "a program", f.key), false); err != nil {
+				t.Errorf("Upgrade to the same version gave the error %v", err)
+			}
+			f.holds(t, "2.0.0", "a program")
+		})
+	}
+}
+
+// What cannot be cleared away is said, and neither hides a change that was made nor stops
+// the next one.
+func TestALeftoverThatCannotBeRemoved(t *testing.T) {
+	t.Parallel()
+
+	if os.Getuid() == 0 {
+		t.Skip("root may remove what a mode forbids")
+	}
+	f := emptyFolder(t)
+	of := func(version string) string { return releasetest.Release(t, "zoo", version, "program "+version, f.key) }
+	stuck := func() {
+		t.Helper()
+		if err := os.Chmod(filepath.Join(f.Folder, "disco-zoo"), 0o500); err != nil { //nolint:gosec // a folder must be entered
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		left, err := filepath.Glob(filepath.Join(f.Folder, ".unfinished-*"))
+		for _, folder := range left {
+			err = errors.Join(err, os.Chmod(folder, 0o700)) //nolint:gosec // as above
+		}
+		if err != nil || len(left) != 2 {
+			t.Errorf("%q were left, error %v, want two", left, err)
+		}
+	})
+	if _, err := f.Install(t.Context(), "zoo", of("1.0.0")); err != nil {
+		t.Fatal(err)
+	}
+	stuck()
+	if _, is, err := f.Upgrade(t.Context(), "zoo", of("2.0.0"), false); err != nil || is.Version != "2.0.0" {
+		t.Errorf("Upgrade gave %+v and the error %v", is, err)
+	}
+	if !strings.Contains(f.log.String(), ".unfinished-") {
+		t.Errorf("the log does not name what is left:\n%s", f.log.String())
+	}
+	stuck()
+	if err := f.Uninstall("zoo"); err != nil {
+		t.Errorf("Uninstall gave the error %v", err)
+	}
+	if _, err := f.Install(t.Context(), "zoo", of("1.0.0")); err != nil {
+		t.Errorf("Install gave the error %v", err)
+	}
+}
+
+// Whatever stands in the plugin's place, following what the messages say must end. A link
+// is the user's, and is left as it is.
+func TestALinkInThePlaceOfAPlugin(t *testing.T) {
+	t.Parallel()
+
+	f := emptyFolder(t)
+	if err := os.Mkdir(f.Folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(f.Folder, "disco-zoo")
+	if err := os.Symlink("nowhere", link); err != nil {
+		t.Fatal(err)
+	}
+	archive := releasetest.Release(t, "zoo", "1.0.0", "a program", f.key)
+	_, installing := f.Install(t.Context(), "zoo", archive)
+	_, _, upgrading := f.Upgrade(t.Context(), "zoo", archive, false)
+	if !errors.Is(installing, app.ErrInstalled) || !errors.Is(upgrading, app.ErrNotDisco) || !errors.Is(f.Uninstall("zoo"), app.ErrNotDisco) {
+		t.Errorf("Install gave the error %v and Upgrade %v", installing, upgrading)
+	}
+	if to, err := os.Readlink(link); err != nil || to != "nowhere" {
+		t.Errorf("the link leads to %q, error %v", to, err)
+	}
 }
 
 // An interrupt while the archive is unpacked leaves the plugin that was there, and what a

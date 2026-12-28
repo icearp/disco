@@ -204,6 +204,9 @@ func TestAPluginThatIsNotFirstParty(t *testing.T) {
 			if err := running.Close(t.Context()); err != nil {
 				t.Errorf("Close gave the error %v", err)
 			}
+			if strings.Contains(plugins.reasons[0].Error(), "\n") {
+				t.Errorf("the warning takes more than one line:\n%v", plugins.reasons[0])
+			}
 			if running.Version != wrong.version || len(plugins.reasons) != 1 || !errors.Is(plugins.reasons[0], wrong.want) {
 				t.Errorf("the plugin has the version %q, want %q, and the warnings give %v", running.Version, wrong.version, plugins.reasons)
 			}

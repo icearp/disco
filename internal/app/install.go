@@ -27,9 +27,9 @@ var (
 	// process does one.
 	ErrInstallBusy = errors.New("another disco is changing the installed plugins")
 
-	// ErrNotDisco is the error for a plugin's folder with files in it that disco did not
-	// put there.
-	ErrNotDisco = errors.New("the plugin's folder has other files in it")
+	// ErrNotDisco is the error for what is in the place of a plugin, or in its folder, and
+	// was not put there by disco.
+	ErrNotDisco = errors.New("disco did not put this there, and does not remove it")
 )
 
 // unfinished starts the names of the folders in the plugin folder that an install works
@@ -62,7 +62,8 @@ func (p Plugins) Install(ctx context.Context, key, archive string) (made Install
 // Upgrade replaces the installed plugin with the key by the one in the archive at a path,
 // in one step: an upgrade that ends early leaves the plugin that was there. What it asks
 // of a release is what Install does. An older version gives ErrOlderVersion unless
-// downgrade is set. The same version is installed again. A folder with a file in it that
+// downgrade is set, also where the installed executable is not the one of its manifest.
+// The same version is installed again. A folder with a file in it that
 // disco did not put there gives ErrNotDisco, and is left as it is.
 //
 // It returns the plugin that was there and the one that is.
@@ -83,8 +84,8 @@ func (p Plugins) Upgrade(ctx context.Context, key, archive string, downgrade boo
 		if failed != nil {
 			return failed
 		}
-		if was.Version != "" && release.Older(manifest.Version, was.Version) && !downgrade {
-			return fmt.Errorf("%w: %s %s is installed, and the release is %s; give --allow-downgrade to install it all the same", ErrOlderVersion, key, was.Version, manifest.Version)
+		if stated := p.statedVersion(key); release.Older(manifest.Version, stated) && !downgrade {
+			return fmt.Errorf("%w: %s %s is installed, and the release is %s; give --allow-downgrade to install it all the same", ErrOlderVersion, key, stated, manifest.Version)
 		}
 		if failed = exchange(folder, p.folderOf(key)); failed != nil {
 			return fmt.Errorf("put the plugin %s in its place: %w", key, failed)
@@ -106,22 +107,31 @@ func (p Plugins) Uninstall(key string) error {
 		if err != nil {
 			return err
 		}
-		// Renamed first, so that a plugin is there whole or not at all.
-		if err = os.Rename(p.folderOf(key), filepath.Join(p.Folder, unfinished+key)); err != nil {
+		// Renamed over an empty folder, so that a plugin is there whole or not at all. Change
+		// then clears it away.
+		empty, err := os.MkdirTemp(p.Folder, unfinished)
+		if err != nil {
 			return fmt.Errorf("remove the plugin %s: %w", key, err)
+		}
+		if err = unix.Rename(p.folderOf(key), empty); err != nil {
+			return fmt.Errorf("remove the plugin %s, at %s: %w", key, p.folderOf(key), err)
 		}
 		return nil
 	})
 }
 
-// onlyDiscos gives ErrNotDisco where the plugin's folder has a file in it that disco did
-// not put there, because the folder is about to be removed.
+// onlyDiscos gives ErrNotDisco where the plugin's folder is none, or has a file in it that
+// disco did not put there, because the folder is about to be removed.
 func (p Plugins) onlyDiscos(key string) error {
 	folder := p.folderOf(key)
-	entries, err := os.ReadDir(folder)
+	about, err := os.Lstat(folder)
 	if errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("%w: %s", ErrNoPlugin, key)
 	}
+	if err == nil && !about.IsDir() {
+		return fmt.Errorf("%w: %s is a link or a file, and not a folder; move it to another place first", ErrNotDisco, folder)
+	}
+	entries, err := os.ReadDir(folder)
 	if err != nil {
 		return fmt.Errorf("look at the plugin %s: %w", key, err)
 	}
@@ -134,7 +144,7 @@ func (p Plugins) onlyDiscos(key string) error {
 }
 
 // change makes a change to the plugin with the key, while no other process makes one. It
-// clears away what an earlier change left, and what this one leaves.
+// then clears away what is left of this change and of earlier ones.
 func (p Plugins) change(key string, do func() error) (err error) {
 	if !pluginKey.MatchString(key) {
 		return fmt.Errorf("%w: %q; a key has lower-case letters, digits and single hyphens, as in aws", ErrPluginKey, Printable(key))
@@ -155,28 +165,24 @@ func (p Plugins) change(key string, do func() error) (err error) {
 	if err != nil {
 		return fmt.Errorf("lock the plugin folder %s: %w", p.Folder, err)
 	}
-	if err = p.clear(); err != nil {
-		return err
-	}
-	return errors.Join(do(), p.clear())
+	defer p.clear()
+	return do()
 }
 
 // clear removes the folders of changes that did not come to their end, and of those that
-// did. The caller holds the lock, so no other process works in one.
-func (p Plugins) clear() error {
+// did. The caller holds the lock, so no other process works in one. One that cannot be
+// removed is logged and is no error: it says nothing of the change, and is in the way of
+// none.
+func (p Plugins) clear() {
 	entries, err := os.ReadDir(p.Folder)
-	if err != nil {
-		return fmt.Errorf("look at the plugin folder: %w", err)
-	}
 	for _, entry := range entries {
 		if strings.HasPrefix(entry.Name(), unfinished) {
 			err = errors.Join(err, os.RemoveAll(filepath.Join(p.Folder, entry.Name())))
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("clear the plugin folder: %w", err)
+		p.Log.Warn("could not remove what is left of a plugin; remove it by hand", "error", err)
 	}
-	return nil
 }
 
 // notInstalled gives ErrInstalled where anything is in the place of the plugin.

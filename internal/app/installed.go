@@ -135,12 +135,30 @@ func (p Plugins) verify(key, folder, sum string) (version string, unverified err
 	unsigned := read.signedBy(p.Keys)
 	manifest, archive, err := read.forPlugin(key)
 	if err != nil {
-		return "", errors.Join(unsigned, err)
+		if unsigned != nil {
+			err = fmt.Errorf("%w, and %w", unsigned, err)
+		}
+		return "", err
 	}
 	if archive.ExecutableSHA256 != sum {
 		return "", ErrReplaced
 	}
 	return manifest.Version, unsigned
+}
+
+// statedVersion returns the version that the manifest of an installed plugin gives, also
+// where the executable is not the one that it names. It is empty where no manifest of the
+// plugin can be read.
+func (p Plugins) statedVersion(key string) string {
+	read, err := readPapers(p.folderOf(key))
+	if err != nil {
+		return ""
+	}
+	manifest, _, err := read.forPlugin(key)
+	if err != nil {
+		return ""
+	}
+	return manifest.Version
 }
 
 // papers are a manifest and its signature, as they were read.

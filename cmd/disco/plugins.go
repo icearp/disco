@@ -41,9 +41,9 @@ func (p *program) upgrade() *cobra.Command {
 				return err //nolint:wrapcheck // it names the plugin
 			}
 			if was.Version == "" {
-				was.Version = "with no version that disco knows"
+				was.Version = "one with no version that disco knows"
 			}
-			p.say("The plugin %s %s is installed. Before, it was %s.", is.Key, is.Version, was.Version)
+			p.say("The plugin %s %s is installed, in place of %s.", is.Key, is.Version, was.Version)
 			return nil
 		}),
 	}

@@ -178,4 +178,14 @@ func TestAReplacedPlugin(t *testing.T) {
 
 	i.want(0, "upgrade", "fake", "--from", self(t, "1.2.3", key))
 	i.want(0, "scan", "start", "fake", "--regions", "1")
+
+	// Each message names the command that then works.
+	if err := os.Remove(executable); err != nil {
+		t.Fatal(err)
+	}
+	wantMatch(t, "the refusal", i.want(exitError, "scan", "start", "fake").stderr, `run disco upgrade fake`)
+	i.want(0, "upgrade", "fake", "--from", self(t, "1.2.3", key))
+	i.want(0, "uninstall", "fake")
+	wantMatch(t, "the refusal", i.want(exitError, "scan", "start", "fake").stderr, `run disco install fake`)
+	i.want(0, "install", "fake", "--from", self(t, "1.2.3", key))
 }
