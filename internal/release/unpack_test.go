@@ -9,6 +9,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/icearp/disco/internal/release"
@@ -50,6 +52,17 @@ func pack(t *testing.T, executable string, files ...file) ([]byte, release.Archi
 	return packed.Bytes(), release.Archive{SHA256: sumOf(packed.Bytes()), ExecutableSHA256: sumOf([]byte(executable))}
 }
 
+func zip(t *testing.T, content []byte) []byte {
+	t.Helper()
+	var zipped bytes.Buffer
+	writer := gzip.NewWriter(&zipped)
+	_, err := writer.Write(content)
+	if err = errors.Join(err, writer.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return zipped.Bytes()
+}
+
 const program = "the program"
 
 // docs/architecture.md, "Installing and verifying a plugin": the core checks the
@@ -59,10 +72,14 @@ func TestUnpackTheExecutable(t *testing.T) {
 
 	for _, name := range []string{"disco-zoo", "./disco-zoo"} {
 		packed, archive := pack(t, program,
-			file{"LICENSE", "a licence", tar.TypeReg}, file{"../../outside", "x", tar.TypeReg}, file{"licences/disco-zoo", "y", tar.TypeReg},
+			file{"LICENSE", "a licence", tar.TypeReg}, file{"licences/", "", tar.TypeDir}, file{"licences/disco-zoo", "y", tar.TypeReg},
 			file{name, program, tar.TypeReg}, file{"NOTICE", "a notice", tar.TypeReg})
 		var got bytes.Buffer
-		if err := archive.Unpack(t.Context(), "zoo", bytes.NewReader(packed), &got); err != nil {
+		read := bytes.NewReader(packed)
+		if _, err := read.Seek(0, io.SeekEnd); err != nil {
+			t.Fatal(err)
+		}
+		if err := archive.Unpack(t.Context(), "zoo", read, &got); err != nil {
 			t.Fatalf("Unpack of %s gave the error %v", name, err)
 		}
 		if got.String() != program {
@@ -85,6 +102,10 @@ func TestAnArchiveThatIsRefused(t *testing.T) {
 		"ALink":             {{"disco-zoo", "", tar.TypeSymlink}},
 		"AHardLink":         {{"disco-zoo", "", tar.TypeLink}},
 		"AFolder":           {{"disco-zoo", "", tar.TypeDir}},
+		"ALinkBeside":       {executable, {"evil", "", tar.TypeSymlink}},
+		"AHardLinkBeside":   {executable, {"evil", "", tar.TypeLink}},
+		"APathOutside":      {executable, {"../evil", "x", tar.TypeReg}},
+		"AnAbsolutePath":    {executable, {"/evil", "x", tar.TypeReg}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -98,13 +119,18 @@ func TestAnArchiveThatIsRefused(t *testing.T) {
 			}
 		})
 	}
-	t.Run("NotGzip", func(t *testing.T) {
-		t.Parallel()
-		archive := release.Archive{SHA256: sumOf([]byte(program)), ExecutableSHA256: sumOf([]byte(program))}
-		if err := archive.Unpack(t.Context(), "zoo", bytes.NewReader([]byte(program)), &bytes.Buffer{}); !errors.Is(err, release.ErrArchive) {
-			t.Errorf("Unpack gave the error %v, want release.ErrArchive", err)
-		}
-	})
+	whole, _ := pack(t, program, executable)
+	for name, content := range map[string][]byte{
+		"NotGzip": []byte(program), "CutOff": whole[:len(whole)/4], "NotTar": zip(t, []byte(strings.Repeat("text", 1000))),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			archive := release.Archive{SHA256: sumOf(content), ExecutableSHA256: sumOf([]byte(program))}
+			if err := archive.Unpack(t.Context(), "zoo", bytes.NewReader(content), &bytes.Buffer{}); !errors.Is(err, release.ErrArchive) {
+				t.Errorf("Unpack gave the error %v, want release.ErrArchive", err)
+			}
+		})
+	}
 }
 
 // An archive that is not the one of the manifest is refused before a byte of it is
@@ -163,6 +189,59 @@ func TestTheSizeOfAnArchive(t *testing.T) {
 	}
 }
 
+// sparse makes an archive whose executable has a size and no content: a tar file can say
+// that a file is one hole, and the reader fills it with zeros.
+func sparse(t *testing.T, size string) ([]byte, release.Archive) {
+	t.Helper()
+	var made bytes.Buffer
+	archive := tar.NewWriter(&made)
+	// The writer of the standard library leaves out the records of a sparse file, so they
+	// are written with one letter changed, and that is changed back.
+	records := map[string]string{"GNX.sparse.major": "1", "GNX.sparse.minor": "0", "GNX.sparse.name": "disco-zoo", "GNX.sparse.realsize": size}
+	content := make([]byte, 512)
+	copy(content, "0\n")
+	err := archive.WriteHeader(&tar.Header{Name: "disco-zoo", Typeflag: tar.TypeReg, Mode: 0o755, Size: int64(len(content)), PAXRecords: records, Format: tar.FormatPAX})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = archive.Write(content)
+	if err = errors.Join(err, archive.Close()); err != nil {
+		t.Fatal(err)
+	}
+	packed := zip(t, bytes.ReplaceAll(made.Bytes(), []byte("GNX.sparse"), []byte("GNU.sparse")))
+	return packed, release.Archive{SHA256: sumOf(packed), ExecutableSHA256: sumA}
+}
+
+// The size of a sparse file is none of the bytes in the archive, and is limited too.
+func TestASparseExecutable(t *testing.T) {
+	t.Parallel()
+
+	packed, archive := sparse(t, strconv.Itoa(release.MaxArchiveBytes+1))
+	if err := archive.Unpack(t.Context(), "zoo", bytes.NewReader(packed), io.Discard); !errors.Is(err, release.ErrTooLarge) {
+		t.Errorf("a file of a byte over the limit gave the error %v, want release.ErrTooLarge", err)
+	}
+
+	packed, archive = sparse(t, strconv.Itoa(1<<30))
+	ctx, cancel := context.WithCancel(t.Context())
+	writer := &cancels{cancel: cancel}
+	err := archive.UnpackAtMost(ctx, "zoo", bytes.NewReader(packed), writer, 1<<30)
+	if !errors.Is(err, context.Canceled) || writer.count > 1<<20 {
+		t.Errorf("a context that ended while the file was unpacked gave the error %v after %d bytes, want context.Canceled soon", err, writer.count)
+	}
+}
+
+// cancels calls its function when something is written, and counts the bytes.
+type cancels struct {
+	cancel func()
+	count  int
+}
+
+func (c *cancels) Write(text []byte) (int, error) {
+	c.cancel()
+	c.count += len(text)
+	return len(text), nil
+}
+
 func TestUnpackStopsWithItsContext(t *testing.T) {
 	t.Parallel()
 
@@ -172,4 +251,26 @@ func TestUnpackStopsWithItsContext(t *testing.T) {
 	if err := archive.Unpack(ctx, "zoo", bytes.NewReader(packed), &bytes.Buffer{}); !errors.Is(err, context.Canceled) {
 		t.Errorf("Unpack gave the error %v, want context.Canceled", err)
 	}
+
+	// An interrupt says nothing of the archive.
+	ctx, cancel = context.WithCancel(t.Context())
+	again := &readTwice{Reader: bytes.NewReader(packed), second: cancel}
+	if err := archive.Unpack(ctx, "zoo", again, &bytes.Buffer{}); !errors.Is(err, context.Canceled) || errors.Is(err, release.ErrArchive) {
+		t.Errorf("a context that ended once the archive was checked gave the error %v, want context.Canceled alone", err)
+	}
+}
+
+// readTwice calls its function when it is put back to its start for the second time.
+type readTwice struct {
+	*bytes.Reader
+
+	seeks  int
+	second func()
+}
+
+func (r *readTwice) Seek(offset int64, whence int) (int64, error) {
+	if r.seeks++; r.seeks == 2 {
+		r.second()
+	}
+	return r.Reader.Seek(offset, whence)
 }

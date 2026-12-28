@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"path/filepath"
 )
 
 var (
@@ -21,9 +22,9 @@ var (
 	ErrTooLarge = errors.New("the archive is too large")
 )
 
-// MaxArchiveBytes is the most bytes that an archive may have, and also the most that it
-// may unpack to. Another publisher writes its own manifest, so without a limit a small
-// archive could fill the disk.
+// MaxArchiveBytes is the most bytes that an archive may have, the most that it may unpack
+// to, and the most that the executable in it may have. Another publisher writes its own
+// manifest, so without a limit a small archive could fill the disk.
 const MaxArchiveBytes = 512 << 20
 
 // Unpack writes the executable of the plugin with the key to a writer. It reads the
@@ -31,12 +32,16 @@ const MaxArchiveBytes = 512 << 20
 // archive is the one of the manifest.
 //
 // The executable is the file disco-<key> at the top of the archive. Nothing else in the
-// archive is unpacked. After an error the caller throws away what was written.
+// archive is unpacked, and an archive with a link or with a path that points outside is
+// refused. After an error the caller throws away what was written.
 func (a Archive) Unpack(ctx context.Context, key string, archive io.ReadSeeker, to io.Writer) error {
 	return a.unpack(ctx, key, archive, to, MaxArchiveBytes)
 }
 
 func (a Archive) unpack(ctx context.Context, key string, archive io.ReadSeeker, to io.Writer, most int64) error {
+	if _, err := archive.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("read the archive: %w", err)
+	}
 	sum, err := copyHashed(io.Discard, &limited{ctx: ctx, from: archive, left: most})
 	if err != nil {
 		return fmt.Errorf("read the archive: %w", err)
@@ -51,7 +56,10 @@ func (a Archive) unpack(ctx context.Context, key string, archive io.ReadSeeker, 
 	if err != nil {
 		return fmt.Errorf("%w: it is not a gzip file: %w", ErrArchive, err)
 	}
-	sum, err = copyExecutable("disco-"+key, tar.NewReader(&limited{ctx: ctx, from: unpacked, left: most}), to)
+	files := tar.NewReader(&limited{ctx: ctx, from: unpacked, left: most})
+	// The holes of a sparse file are not in the archive: the tar reader makes them, so what
+	// comes out of it needs the limit as well.
+	sum, err = copyExecutable("disco-"+key, files, &limited{ctx: ctx, from: files, left: most}, to)
 	if err != nil {
 		return err
 	}
@@ -61,8 +69,9 @@ func (a Archive) unpack(ctx context.Context, key string, archive io.ReadSeeker, 
 	return nil
 }
 
-// copyExecutable copies the one file with the name, and returns its SHA-256.
-func copyExecutable(name string, files *tar.Reader, to io.Writer) (sum string, err error) {
+// copyExecutable copies the one file with the name from content, which reads the file that
+// files is at, and returns its SHA-256.
+func copyExecutable(name string, files *tar.Reader, content io.Reader, to io.Writer) (sum string, err error) {
 	for {
 		file, err := files.Next()
 		switch {
@@ -70,8 +79,12 @@ func copyExecutable(name string, files *tar.Reader, to io.Writer) (sum string, e
 			return "", fmt.Errorf("%w: it has no file %s at its top", ErrArchive, name)
 		case errors.Is(err, io.EOF):
 			return sum, nil
-		case err != nil:
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 			return "", fmt.Errorf("unpack the archive: %w", err)
+		case err != nil:
+			return "", fmt.Errorf("%w: it cannot be unpacked: %w", ErrArchive, err)
+		case file.Typeflag == tar.TypeSymlink, file.Typeflag == tar.TypeLink, !filepath.IsLocal(file.Name):
+			return "", fmt.Errorf("%w: it has the link or the path outside %q", ErrArchive, file.Name)
 		case path.Clean(file.Name) != name:
 			continue
 		case file.Typeflag != tar.TypeReg:
@@ -79,7 +92,7 @@ func copyExecutable(name string, files *tar.Reader, to io.Writer) (sum string, e
 		case sum != "":
 			return "", fmt.Errorf("%w: it has the file %s twice", ErrArchive, name)
 		}
-		if sum, err = copyHashed(to, files); err != nil {
+		if sum, err = copyHashed(to, content); err != nil {
 			return "", fmt.Errorf("unpack %s: %w", name, err)
 		}
 	}
