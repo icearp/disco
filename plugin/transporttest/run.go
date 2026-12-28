@@ -44,6 +44,7 @@ func Run(t *testing.T, connect Connect) {
 	}{
 		{"the descriptor and the opening of a session", checkDescriptorAndOpen},
 		{"what a session lists", checkSessionAnswers},
+		{"the check of the permissions", checkPermissionCheck},
 		{"errors of a request with one answer", checkAnswerErrors},
 		{"records arrive in order", checkOrder},
 		{"eight streams at once", checkConcurrentStreams},
@@ -93,6 +94,7 @@ type session struct {
 	partitions  func(context.Context) ([]plugin.Partition, error)
 	subAccounts func(context.Context, plugin.Partition) ([]plugin.SubAccount, error)
 	regions     func(context.Context, plugin.SubAccount) ([]plugin.Region, error)
+	permissions func(context.Context, plugin.SubAccount) (plugin.PermissionCheck, error)
 	collect     func(context.Context, plugin.Unit) iter.Seq2[plugin.Record, error]
 	closed      func() error
 }
@@ -109,6 +111,10 @@ func (s session) SubAccounts(ctx context.Context, p plugin.Partition) ([]plugin.
 
 func (s session) Regions(ctx context.Context, a plugin.SubAccount) ([]plugin.Region, error) {
 	return s.regions(ctx, a)
+}
+
+func (s session) CheckPermissions(ctx context.Context, a plugin.SubAccount) (plugin.PermissionCheck, error) {
+	return s.permissions(ctx, a)
 }
 
 func (s session) Collect(ctx context.Context, u plugin.Unit) iter.Seq2[plugin.Record, error] {
@@ -287,6 +293,14 @@ func checkDescriptorAndOpen(t *testing.T, connect Connect) {
 		}},
 		Transports: []string{"jsonl"},
 		Policies:   []string{`{"Allow":["compute:ListInstances"]}`, `{"Allow":["compute:ListRegions"]}`},
+		Coverage: &plugin.Coverage{
+			List:    "Fake Cloud resource types, 2026-12-01",
+			Types:   []string{"Fake::Compute::Address", "Fake::Compute::Instance", "Fake::Compute::Lease"},
+			FoundIn: map[string]string{"Fake::Compute::Address": "Fake::Compute::Instance"},
+			Gaps:    map[string]string{"Fake::Compute::Lease": "no call lists it"},
+			Hints:   3,
+			LeftOut: []string{"compute:GetPassword"},
+		},
 	}
 	identity := plugin.Identity{
 		PrincipalId:  "arn:aws:iam::123456789012:role/audit",
@@ -368,6 +382,30 @@ func checkSessionAnswers(t *testing.T, connect Connect) {
 	}
 }
 
+// checkPermissionCheck covers what the provider says about the permissions in one Sub
+// Account: it reaches the core whole, and the Sub Account reaches the provider whole.
+func checkPermissionCheck(t *testing.T, connect Connect) {
+	t.Helper()
+
+	want := plugin.PermissionCheck{
+		Missing: []string{"compute:ListInstances"},
+		Unknown: map[string]string{"compute:ListRegions": "a policy has a condition"},
+		Limits:  []string{"policies on a resource are not looked at"},
+	}
+	subAccount := plugin.SubAccount{SubAccountId: "123456789012", PartitionId: "aws"}
+	var asked plugin.SubAccount
+	opened := open(t, connect, session{
+		permissions: func(_ context.Context, a plugin.SubAccount) (plugin.PermissionCheck, error) {
+			asked = a
+			return want, nil
+		},
+	})
+
+	got, err := opened.CheckPermissions(t.Context(), subAccount)
+	wantAnswer(t, "the check of the permissions", got, err, want)
+	wantEqual(t, "the Sub Account the provider was asked about", asked, subAccount)
+}
+
 func wantEqual(t *testing.T, what string, got, want any) {
 	t.Helper()
 
@@ -408,7 +446,10 @@ func checkAnswerErrors(t *testing.T, connect Connect) {
 				partitions:  func(context.Context) ([]plugin.Partition, error) { return nil, failure },
 				subAccounts: func(context.Context, plugin.Partition) ([]plugin.SubAccount, error) { return nil, failure },
 				regions:     func(context.Context, plugin.SubAccount) ([]plugin.Region, error) { return nil, failure },
-				closed:      func() error { return failure },
+				permissions: func(context.Context, plugin.SubAccount) (plugin.PermissionCheck, error) {
+					return plugin.PermissionCheck{Missing: []string{"compute:ListInstances"}}, failure
+				},
+				closed: func() error { return failure },
 			}, nil
 		},
 	})
@@ -435,6 +476,9 @@ func checkAnswerErrors(t *testing.T, connect Connect) {
 		want("SubAccounts", err)
 		_, err = opened.Regions(t.Context(), plugin.SubAccount{})
 		want("Regions", err)
+		check, err := opened.CheckPermissions(t.Context(), plugin.SubAccount{})
+		want("CheckPermissions", err)
+		wantEqual(t, "the check that came with an error", check, plugin.PermissionCheck{})
 		want("Close", opened.Close())
 	}
 }
@@ -1111,6 +1155,9 @@ func checkCallsAfterHangUp(t *testing.T, connect Connect) {
 	served.partitions = func(context.Context) ([]plugin.Partition, error) { return nil, nil }
 	served.subAccounts = func(context.Context, plugin.Partition) ([]plugin.SubAccount, error) { return nil, nil }
 	served.regions = func(context.Context, plugin.SubAccount) ([]plugin.Region, error) { return nil, nil }
+	served.permissions = func(context.Context, plugin.SubAccount) (plugin.PermissionCheck, error) {
+		return plugin.PermissionCheck{}, nil
+	}
 	served.closed = func() error { return nil }
 	core, hangUp := connectOnce(t, connect, provider{
 		open: func(context.Context, map[string]string) (plugin.Session, error) { return served, nil },
@@ -1134,6 +1181,9 @@ func checkCallsAfterHangUp(t *testing.T, connect Connect) {
 	}
 	if _, failure := opened.Regions(t.Context(), plugin.SubAccount{}); failure == nil {
 		t.Error("Regions after the hang-up gave no error")
+	}
+	if _, failure := opened.CheckPermissions(t.Context(), plugin.SubAccount{}); failure == nil {
+		t.Error("CheckPermissions after the hang-up gave no error")
 	}
 	got, err := drain(opened.Collect(t.Context(), plugin.Unit{CollectorId: "c"}))
 	if err == nil || len(got) != 0 {

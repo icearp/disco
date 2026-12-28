@@ -297,6 +297,14 @@ func (s *jsonlSession) Regions(ctx context.Context, a SubAccount) ([]Region, err
 	return listed.Regions, answeredWith(opRegions, listed.Regions != nil, err)
 }
 
+func (s *jsonlSession) CheckPermissions(ctx context.Context, a SubAccount) (PermissionCheck, error) {
+	checked, err := s.ask(ctx, request{Op: opCheckPermissions, SubAccount: a})
+	if err = answeredWith(opCheckPermissions, checked.PermissionCheck != nil, err); err != nil {
+		return PermissionCheck{}, err
+	}
+	return *checked.PermissionCheck, nil
+}
+
 func (s *jsonlSession) Close() error {
 	if s.closed.Swap(true) {
 		return errSessionClosed

@@ -365,6 +365,17 @@ type Descriptor struct {
 	Transports          []string    // wire transports this build speaks; "jsonl" is always among them
 	Theme               Theme       // colors, shapes, group styles and an optional icon set
 	Policies            []string    // the read-only policy a scan needs, as finished documents in the provider's own form
+	Coverage            *Coverage   // the catalog against a published list of types; nil where the plugin has no such list
+}
+
+// Coverage compares a catalog with a published list of the provider's resource types.
+type Coverage struct {
+	List    string            // the list's name, with its date or version
+	Types   []string          // the resource types of the list
+	FoundIn map[string]string // a type the catalog does not name: the catalog's type that has it, as a part or under another name; one of them where several do
+	Gaps    map[string]string // why a type is not collected, where that is known
+	Hints   int32             // hand-written exceptions the collectors were generated with
+	LeftOut []string          // read operations never called, because their answer holds a secret or because they change the account
 }
 
 // Option is one provider flag on scan start.
@@ -407,6 +418,12 @@ type Session interface {
 	Partitions(ctx context.Context) ([]Partition, error)
 	SubAccounts(ctx context.Context, p Partition) ([]SubAccount, error)
 	Regions(ctx context.Context, a SubAccount) ([]Region, error)
+
+	// CheckPermissions asks the provider which permissions of a scan of the whole catalog the identity lacks
+	// in one Sub Account. Each permission of such a scan is one that the provider says the identity has, or is
+	// in Missing or in Unknown. The error is ErrUnsupported where the provider has no such question.
+	CheckPermissions(ctx context.Context, a SubAccount) (PermissionCheck, error)
+
 	Collect(ctx context.Context, u Unit) iter.Seq2[Record, error]
 	Close() error
 }
@@ -441,6 +458,13 @@ type Region struct {
 	RegionId          string
 	RegionName        string
 	AvailabilityZones []string
+}
+
+// PermissionCheck is what the provider says about the permissions of an identity.
+type PermissionCheck struct {
+	Missing []string          // permissions the identity does not have
+	Unknown map[string]string // permissions with no clear answer, and why
+	Limits  []string          // for a reader: what the provider's answer leaves out
 }
 
 type Unit struct {
@@ -568,8 +592,9 @@ plugin  {"id":7,"end":true,"complete":true,"records":1}
 - **Secrets cross the pipe, not the disk.** Properties arrive unredacted over a local pipe between two processes of the same user. They reach the disk as they are until redaction is built, as Secret redaction says.
 - **FOCUS import is an optional capability.** A plugin sets `FocusImport` only when its provider publishes a FOCUS export. It then parses that export and streams billed ResourceIds, already canonical, over the same wire. A provider with no official export leaves it unset.
 - **The catalog comes from the running plugin.** The catalog is the descriptor's list of everything a plugin build can collect. Help, the coverage report and the TUI pickers start the plugin and ask it. disco keeps no copy: starting `disco-aws` and reading its descriptor adds about 8 ms. That is the difference of two medians of 20 runs each, on December 27, 2026 on linux/amd64: `service-provider policy aws` took 26 ms, and `service-provider list`, which only hashes the executable, 18 ms. A copy could be out of date after an upgrade of either.
+- **Two parts for `coverage` and `doctor`.** `Descriptor.Coverage` carries the whole list of types and not totals, so the core counts by itself and can name each type that is missing. `CheckPermissions` is a call of a session, because the answer depends on the identity. A plugin built before `plugin/v0.1.2` has neither: its `Coverage` is nil, and it answers the call with `Unsupported`.
 - **The theme travels with the catalog.** The descriptor also carries the provider's diagram theme, with an icon manifest if it has icons, and a plugin that embeds them answers one more op, `icons`. Diagram export has the types.
-- **Contract version.** The core and each plugin are released separately, so the contract has a version of its own, and the core runs a plugin only when the major number matches. The contract version is two numbers, MAJOR.MINOR. A plugin reports the version it speaks in its first answer. The minor number tells the core which optional parts a plugin has.
+- **Contract version.** The core and each plugin are released separately, so the contract has a version of its own, and the core runs a plugin only when the major number matches. The contract version is two numbers, MAJOR.MINOR. A plugin reports the version it speaks in its first answer. The minor number tells the core which optional parts a plugin has, from the first release on: until then it stays 0.1.
 
 ### Transports
 
@@ -630,13 +655,15 @@ func Register(t Transport)
   plugin  {"id":4,"subAccounts":[{"SubAccountId":"123456789012","PartitionId":"aws"}]}
   core    {"id":5,"op":"regions","subAccount":{"SubAccountId":"123456789012"}}
   plugin  {"id":5,"end":true,"error":"AccessDenied","records":0}
+  core    {"id":6,"op":"checkPermissions","subAccount":{"SubAccountId":"123456789012"}}
+  plugin  {"id":6,"permissionCheck":{"Missing":["ec2:DescribeInstances"]}}
   core    {"id":7,"op":"cancel"}
   plugin  {"id":7,"end":true,"error":"Canceled","records":1}
   core    {"id":8,"op":"close"}
   plugin  {"id":8,"end":true,"records":0}
   ```
 
-  - A request with one answer gets one line, which carries the answer: `descriptor`, `identity`, or a list under the op's name. A list with nothing in it travels as an empty list. A request that fails gets an end line with the error code and no answer. `close` has nothing to answer with, so its answer is the end line alone. Every end line carries `records`: the end line of a stream also when it carries an error, and the end line of a request with one answer as 0, which the core does not check. To the core, a line that lacks what its op is answered with is an error of code `Internal`, and never an empty list.
+  - A request with one answer gets one line, which carries the answer: `descriptor`, `identity`, `permissionCheck`, or a list under the op's name. A list with nothing in it travels as an empty list. A request that fails gets an end line with the error code and no answer. `close` has nothing to answer with, so its answer is the end line alone. Every end line carries `records`: the end line of a stream also when it carries an error, and the end line of a request with one answer as 0, which the core does not check. To the core, a line that lacks what its op is answered with is an error of code `Internal`, and never an empty list.
   - `cancel` carries the id of the request to stop and gets no answer of its own. The stopped request ends as it would have, which for a provider that heeds its context is `Canceled`. A cancel for a request that has ended changes nothing, with the one exception at the end of this point. The core writes one when a call's context is cancelled, and when it stops reading a stream before its end. The lines that still come for that request reach nobody. A cancel for an `open` also closes the session that open made, while it opens or after it has answered: the core that cancelled never got that session, so nobody else could close it. The plugin takes that session away before it reads the next request and closes it apart from its reading, and a close that fails goes to the log. The plugin reads its requests without waiting for the provider, so a cancel and a hang-up are read while any call runs.
   - One plugin process holds one session at a time. `open` while a session is open or opening fails with `Internal`, and so does a request that needs a session when none is open. After `close`, `open` may come again. At a hang-up the plugin closes the session the core left open. The plugin closes a session only when the requests that use it have ended, so `close` after a cancelled stream waits for that stream's end line, and a provider never has its session closed under a stream that is still running. The wire names no session, so the plugin could not tell a call on a closed session from a call on one opened since: the core's side fails every call on a session it has closed, a second `Close` included, and writes no line for it.
   - The core makes no call from inside its loop over a stream. Inferred from "A slow reader on one stream: every stream waits": all answers come down one pipe in the plugin's order, so while the core holds a record of a stream and does not read on, that stream's next line blocks the pipe and no other call gets its answer. A call made inside the loop therefore may never return: it returns only if its answer comes before the plugin writes the stream's next line. A `close` there has no context to end it. The same holds for anything the loop waits for that needs another answer, such as a lock that the reader of another stream holds while it waits for its next record. The in-process transport does not behave so, so a test of the core that runs only in-process cannot show a break of this rule.
@@ -686,7 +713,7 @@ Collection runs in numbered stages:
 
 | Service provider | Index or uniform resource API | Quota source | Coverage denominator |
 | --- | --- | --- | --- |
-| AWS | Resource Explorer and Cloud Control API. Neither is a scan source | Service Quotas | CloudFormation registry types, AWS API models |
+| AWS | Resource Explorer and Cloud Control API. Neither is a scan source | Service Quotas | CloudFormation registry types |
 | Azure | Resource Graph. Whether the plugin scans from it is settled when the plugin starts | Quota API, per-provider usages | ARM provider metadata |
 | Google Cloud | Cloud Asset Inventory. Whether the plugin scans from it is settled when the plugin starts | Cloud Quotas API | Cloud Asset Inventory asset types |
 
@@ -1211,7 +1238,7 @@ This part says which generated files are committed, how CI proves that they are 
   Until the store exists, CI runs neither this check nor the test that every hint changes a plan. `make generated` runs both on the maintainer's computer, before each commit that touches the generator, its hints or its inputs.
   - Measured on December 11, 2026: one plan run of the Python spike takes 0.9 seconds on the six AWS services in scope (IAM, EC2 and VPC, S3, RDS, Lambda and KMS). Measured on December 26, 2026 on the same six services: a run of the Go generator takes 0.3 seconds.
 - **One command regenerates:** `go run ./gen`.
-- **The report.** The generator writes `gen/report.json`, sorted and with no date, so that its diff is the summary of a regeneration. It lists the types planned, each known gap and contained part with its reason, each hint in use, each call the two deny-lists leave out, each plan that is idle, every IAM action called, and each type's ResourceId rule. The `coverage` command takes its counts of the hints in use and of the calls the deny-lists leave out from this report.
+- **The report.** The generator writes `gen/report.json`, sorted and with no date, so that its diff is the summary of a regeneration. It lists the types planned, each known gap and contained part with its reason, each hint in use, each call the two deny-lists leave out, each plan that is idle, every IAM action called, and each type's ResourceId rule. The `coverage` command takes its counts of the hints in use and of the calls the deny-lists leave out from `Descriptor.Coverage`, which the generator writes from the same facts as this report.
 - **A model update is one pull request, read in three layers.**
   1. `inputs.lock` and `go.mod`: which SDK version, and which input files changed.
   2. `report.json` and the `plans.json` files: what the change means for types, calls and IDs. This is where a reviewer judges it, because a plan can be read and compared without building Go code (part 2).
@@ -2022,7 +2049,7 @@ Built so far: `disco scan start`, `scan list`, `scan show`, `scan units`, `resou
 - **`--fail-on` names unit outcomes.** It also accepts the outcome `NotRun` as a name, as part 6 of Provider plugin code structure says.
 - **A scan that was cut short is not continued.** There is no `scan resume`. Unit outcomes are stored as they finish, so what a stopped scan finished is kept, and a new scan follows it: the whole scan again, or one narrowed with `--sub-account`, `--region` or `--service` to what is still wanted. The message of a scan that was cut short says that the finished units are kept, and prints the `scan start` line of that scan, with the flags of `scan start` that it was given, ready to run again. Why no resume: it complicates the tool. Inferred, where: a resume is a new session of the plugin, which lists a child under the parents that it has listed itself, so complete parents would run again; a later scan may have written a Sub Account that the first then may not write; and two processes could continue one scan. Each needs rules. The outcome rows of units are kept, so a resume can be added later. Not measured: what a resume would save, which is the calls of the units that had finished, less those of the parents that it runs again.
 - **`--region` keeps the global resources.** `--region` narrows the collectors that run in each Region. A collector that runs once in a Sub Account still runs, so a scan of one Region also reads the Sub Account's global resources. A regional resource refers to global ones, as a function does to its role, and `--service` narrows a scan to the services named. Candidate (not confirmed): a Sub Account of the scan that has none of the Regions named keeps its global resources too.
-- **Permissions are inspectable.** `service-provider policy` prints the read-only policy that a scan needs, as the finished documents of the plugin's `Descriptor.Policies`. The plugin writes them, because each provider has its own form and its own limit on size, and the core knows neither. They cover the whole catalog, not a chosen service. The command prints them as the plugin wrote them, one after another with an empty line between two, and says on stderr how many there are and that a scan needs all of them. Candidate (not confirmed): a plugin with no policy is an error, `--output json` prints the same as `table`, and the other two forms are refused. Candidate (not confirmed): the policies also cover what a session calls to sign in and to find Sub Accounts and Regions. Measured on December 24, 2026: the 260 actions of the generator spike's plans make one IAM policy of 8,339 characters without white space, and a customer managed policy holds at most 6,144 ([AWS](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html), read on December 23, 2026). `doctor` probes the permissions before a long scan. Not designed: how, because the core cannot read the documents.
+- **Permissions are inspectable.** `service-provider policy` prints the read-only policy that a scan needs, as the finished documents of the plugin's `Descriptor.Policies`. The plugin writes them, because each provider has its own form and its own limit on size, and the core knows neither. They cover the whole catalog, not a chosen service. The command prints them as the plugin wrote them, one after another with an empty line between two, and says on stderr how many there are and that a scan needs all of them. Candidate (not confirmed): a plugin with no policy is an error, `--output json` prints the same as `table`, and the other two forms are refused. Candidate (not confirmed): the policies also cover what a session calls to sign in and to find Sub Accounts and Regions. Measured on December 24, 2026: the 260 actions of the generator spike's plans make one IAM policy of 8,339 characters without white space, and a customer managed policy holds at most 6,144 ([AWS](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html), read on December 23, 2026). `doctor` checks the permissions before a long scan, through the plugin's `CheckPermissions`, because the core cannot read the documents. On AWS the plugin asks the IAM policy simulator, `iam:SimulatePrincipalPolicy`, and the printed policy has that action too. Where AWS cannot answer, as for a root user or a policy with a condition, `doctor` says "could not check" and never that all is well. It also says that the simulator can differ from real calls and leaves out resource control policies.
 - **cobra 1.9 or later** carries the command tree, shell completions and generated reference docs. It completes in bash, zsh, fish and PowerShell with values found at run time, such as provider keys and scan IDs, and its own module writes Markdown and man reference pages. Measured on December 16, 2026, in a stripped binary that also links SQLite and Bubble Tea, cobra v1.10.2 with pflag v1.1.0 adds 462,848 bytes (`docs/research/cli-library.md`). Its reference-page generator, `cobra/doc`, adds 356,352 bytes more when linked. Inferred, not tested: the pages can be made by a separate program, so the core need not link it. The others weighed were the standard `flag` package, google/subcommands, ff, fang, and the parsers on [awesome-go's list](https://awesome-go.com/standard-cli/) with at least 1,000 GitHub stars and a commit in the year before that date.
   - The standard `flag` package (53,248 bytes), pflag, go-arg and go-flags are smaller, but complete in no shell or in bash alone, so completions would be written by hand.
   - urfave/cli v3 also completes in four shells, and reads environment variables itself. It adds 1,232,896 bytes, keeps the linker's pruning only in a build with the tag `urfave_cli_no_template`, and writes reference docs only through a second module.
@@ -2548,7 +2575,7 @@ The design decisions are settled and summarised under Decisions. This section li
 - [ ] **What the rules of the canonical form leave open.** The candidates at the end of Canonical form, paths and diffs: the members that are always written, `Properties` as an object, numbers that are never decoded, what a volatile path removes, what an ordered path names, the edges of the path grammar, the order of a diff's entries, whole values, that a diff refuses a document for three faults of the hash form and checks nothing else of it, a document without `Unread`, text beside `Properties`, and the limit of 1,000 entries on an edit script.
 - [ ] **Where the canonical JSON call runs.** Proposed: on `Properties` as the plugin sent it, before anything decodes it, and once more on the assembled document after redaction. The walk over a record's properties then takes them in stored form and returns them so. Canonical form has the measurements behind it.
 - [ ] **How the core ends the unit of a record it refuses.** Proposed: the core cancels the request, and its own error decides the outcome, not the `Canceled` that the plugin then answers with. The refused record and any after it are not stored, and the refused record does not count as arrived, so a refused first record gives `Failed` and a later one `Partial`.
-- [ ] **The JSON Lines lines the wire example does not show.** The candidate rules listed under Transports: the lines for `partitions`, `subAccounts`, `regions`, `close` and `cancel`, the end line of a failed request, one session for each plugin process, a call on a session the core has closed, `plugin.ErrRecordCount`, an unknown op, where the text of an error goes, no call from inside a stream's loop, how the core reads an end line, a line that breaks the protocol, where the record count is tested, `Serve`, `Lookup` and `Register`, and what a plugin's `main` does with the error of `Serve`.
+- [ ] **The JSON Lines lines the wire example does not show.** The candidate rules listed under Transports: the lines for `partitions`, `subAccounts`, `regions`, `checkPermissions`, `close` and `cancel`, the end line of a failed request, one session for each plugin process, a call on a session the core has closed, `plugin.ErrRecordCount`, an unknown op, where the text of an error goes, no call from inside a stream's loop, how the core reads an end line, a line that breaks the protocol, where the record count is tested, `Serve`, `Lookup` and `Register`, and what a plugin's `main` does with the error of `Serve`.
 - [ ] **What a stream means where the design was silent.** The candidate rules listed under Transports: how a record's size is measured, a record after the complete claim, a pointer to a record, a nil record and a record of another type, errors across a transport and `ErrorCode`, a hang-up, and the form of the in-process transport and of the conformance suite.
 - [ ] **A derived ID with an empty part.** Proposed: the encoder in the `plugin` module refuses an empty ResourceType and an empty parent ResourceId with an error, and the plugin ends that unit's stream. Inferred: with an empty parent, the children of two parents would get one ResourceId. An empty key, and an empty value of a key field, are allowed. Not decided: whether an empty or a repeated field name is refused, and whether the key fields are put in a fixed order; the encoder accepts such names and keeps the order it is given. Not designed: a part that is not valid UTF-8, which is part of the item "A record that cannot be stored".
 - [ ] **A changed ResourceId rule.** Proposed: the generator stops when the ResourceId rule of a type that already ships changes, until someone accepts the change by name. Left open until it first happens. Part 4 of Provider plugin code structure has the context.

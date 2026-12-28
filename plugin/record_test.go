@@ -104,6 +104,7 @@ func TestEveryMessageEncodesUnderItsFieldNames(t *testing.T) {
 		plugin.Partition{},
 		plugin.SubAccount{},
 		plugin.Region{},
+		plugin.PermissionCheck{},
 		plugin.Unit{},
 		plugin.Resource{},
 		plugin.Quota{},
@@ -190,6 +191,8 @@ func fill(t *testing.T, value reflect.Value) {
 		value.SetBool(true)
 	case reflect.Float64:
 		value.SetFloat(1.5)
+	case reflect.Int32:
+		value.SetInt(1)
 	case reflect.Pointer:
 		value.Set(reflect.New(value.Type().Elem()))
 		fill(t, value.Elem())

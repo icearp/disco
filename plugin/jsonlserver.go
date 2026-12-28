@@ -152,7 +152,7 @@ func (s *jsonlServer) handle(ctx context.Context, req request) {
 	case opOpen:
 		identity, err := s.open(ctx, req)
 		s.answer(ctx, req, answer{Identity: &identity}, err)
-	case opPartitions, opSubAccounts, opRegions, opCollect:
+	case opPartitions, opSubAccounts, opRegions, opCheckPermissions, opCollect:
 		s.onSession(ctx, req)
 	case opClose:
 		s.answer(ctx, req, answer{End: true}, s.closeSession())
@@ -273,13 +273,13 @@ func (s *jsonlServer) onSession(ctx context.Context, req request) {
 		s.collect(ctx, req, used.session)
 		return
 	}
-	listed, err := list(ctx, req, used.session)
-	s.answer(ctx, req, listed, err)
+	answered, err := ask(ctx, req, used.session)
+	s.answer(ctx, req, answered, err)
 }
 
-// list answers the three requests that list a part of the scope. A list with nothing in
+// ask answers the requests that have one answer from the session. A list with nothing in
 // it travels as an empty list.
-func list(ctx context.Context, req request, session Session) (answer, error) {
+func ask(ctx context.Context, req request, session Session) (answer, error) {
 	switch req.Op {
 	case opPartitions:
 		partitions, err := session.Partitions(ctx)
@@ -287,6 +287,9 @@ func list(ctx context.Context, req request, session Session) (answer, error) {
 	case opSubAccounts:
 		subAccounts, err := session.SubAccounts(ctx, req.Partition)
 		return answer{SubAccounts: orEmpty(subAccounts)}, err //nolint:wrapcheck // the provider's error keeps its code
+	case opCheckPermissions:
+		check, err := session.CheckPermissions(ctx, req.SubAccount)
+		return answer{PermissionCheck: &check}, err //nolint:wrapcheck // the provider's error keeps its code
 	default:
 		regions, err := session.Regions(ctx, req.SubAccount)
 		return answer{Regions: orEmpty(regions)}, err //nolint:wrapcheck // the provider's error keeps its code

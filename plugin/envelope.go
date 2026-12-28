@@ -14,6 +14,8 @@ const (
 	opCollect     = "collect"
 	opClose       = "close"
 
+	opCheckPermissions = "checkPermissions"
+
 	// opCancel stops the request that has the same id. It gets no answer of its own:
 	// the request it stops ends as it would have, usually with the code Canceled.
 	opCancel = "cancel"
@@ -47,6 +49,8 @@ type answer struct {
 	Regions     []Region     `json:"regions,omitzero"`
 	Resource    *Resource    `json:"resource,omitempty"`
 	Quota       *Quota       `json:"quota,omitempty"`
+
+	PermissionCheck *PermissionCheck `json:"permissionCheck,omitempty"`
 
 	// End marks the last line of a request. Complete is the complete claim, Error the
 	// code of the error that ended the request, and Records the number of record lines

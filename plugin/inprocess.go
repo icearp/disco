@@ -113,6 +113,17 @@ func (s *inProcessSession) Regions(ctx context.Context, a SubAccount) ([]Region,
 	return regions, acrossTransport(err)
 }
 
+func (s *inProcessSession) CheckPermissions(ctx context.Context, a SubAccount) (PermissionCheck, error) {
+	if s.link.isHungUp() {
+		return PermissionCheck{}, errHungUp
+	}
+	check, err := s.served.CheckPermissions(ctx, a)
+	if err != nil {
+		return PermissionCheck{}, acrossTransport(err)
+	}
+	return check, nil
+}
+
 func (s *inProcessSession) Close() error {
 	if s.link.isHungUp() {
 		return errHungUp
