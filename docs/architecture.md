@@ -296,6 +296,7 @@ icearp/disco                the core's repository; module github.com/icearp/disc
   internal/canon/canontest/ for tests: the stored form's golden vectors, a generator of documents, and applying a diff
   internal/host/            plugin start-up and transport selection
   internal/release/         a plugin release: its manifest, the signature and the archive
+  internal/release/releasetest/  for tests: releases, and keys that sign them
   internal/fakeprovider/    the fake provider that the core's tests scan
   internal/endtoend/        tests only: the crash test and the million-resource test, each core and plugin a process
   internal/redact/          the place for secret redaction, which is not built
@@ -1400,7 +1401,7 @@ Installed size is the core plus only the plugins the user installs. The core lin
   - The size budget of `disco-aws` is 28,398,972 bytes: 25,817,248, measured on December 26, 2026 with the six services and quotas for linux/amd64, plus 10%. `make size` in its repository checks it, as part of `make check`.
   - What a scanner would cost, measured with Betterleaks v1.10.1 on December 23, 2026 with Go 1.27.5 for linux/amd64, `CGO_ENABLED=0`, `-trimpath` and `-ldflags "-s -w"`: `cmd/disco` is 9,130,144 bytes without it, built in a Git repository, whose commit Go writes into the file. With it, it was 23,883,936 bytes, and linked 59 modules in place of 13, the core's own among them.
   - Pruning is on in the core without it. Measured the same day with `go tool nm`: `cmd/disco` holds no `reflect.Value.Method` and no `reflect.Value.MethodByName`. A command with Betterleaks linked held both on December 21, 2026, because its `report` package imports `text/template`. So a scanner that switches pruning off costs more than its own size, and that counts when one is chosen.
-  - The core's size budget is 10,043,158 bytes: the first measured size, above, plus 10%. `make size` builds `cmd/disco` with those flags, prints its size and fails over the budget. Built, and not decided: it builds for linux/amd64 on every machine, and `make check` runs it too, not CI alone. A scanner such as Betterleaks does not fit in it, so linking one means raising the budget on purpose. A limit: an executable for another system has another size, and is not checked.
+  - The core's size budget is 11,083,952 bytes: 10,076,320 bytes, measured on December 27, 2026 with `make size` once the core could install a plugin from a file, plus 10%. Decided: it is set again by the same rule once the core can download one. A trial build that could was 12,763,296 bytes on the same day. `make size` builds `cmd/disco` with those flags, prints its size and fails over the budget. Built, and not decided: it builds for linux/amd64 on every machine, and `make check` runs it too, not CI alone. A scanner such as Betterleaks does not fit in it, so linking one means raising the budget on purpose. A limit: an executable for another system has another size, and is not checked.
 - **Not used.** Executable packers such as UPX. They trade disk for start-up time. Not verified: they also cause antivirus false positives.
 
 ## Data model
@@ -1967,10 +1968,20 @@ disco tui
 
 Global flags: `--db PATH`, `--output table|json|jsonl|csv`, `--csv-raw`, `--no-color`, `--quiet`, `--log-level LEVEL`, `--log-format text|json`. Each also reads a `DISCO_` environment variable, such as `DISCO_DB`. There is also a config file. Operations describes it, with its flag `--config PATH`, the flag `--allow-unverified-plugins` and the precedence: a flag wins over an environment variable, which wins over the file.
 
-Built so far: `disco scan start`, `scan list`, `scan show`, `scan units`, `resource list`, `change list`, `quota list` and `service-provider policy`, with the global flags `--db`, `--config`, `--output`, `--csv-raw`, `--quiet`, `--log-level`, `--log-format` and `--allow-unverified-plugins`, and the config file. The points under Operations, at What the use cases leave open, say how `scan start` behaves.
+Built so far: `disco scan start`, `scan list`, `scan show`, `scan units`, `resource list`, `change list`, `quota list`, `service-provider list`, `show` and `policy`, and `install`, `upgrade` and `uninstall`, the first two from a file only, with the global flags `--db`, `--config`, `--output`, `--csv-raw`, `--quiet`, `--log-level`, `--log-format` and `--allow-unverified-plugins`, and the config file. The points under Operations, at What the use cases leave open, say how `scan start` behaves.
 
 - **Nouns are FOCUS display names in kebab case:** `service-provider`, `billing-account`, `sub-account`, `region`, `service`, `resource`. FOCUS is the billing specification whose terms disco reuses. One flag, `--sub-account`, selects an AWS account, an Azure subscription or a Google Cloud project.
 - **The commands that change which plugins are installed have no noun:** `install`, `upgrade` and `uninstall`. They are the first commands that a new user types, and there is no second spelling under `service-provider`, whose commands only read. `disco upgrade` with no key is an error that says how to upgrade a plugin and how to upgrade disco itself. `uninstall` is not called `remove`, which could be read as removing what was scanned. It leaves the database alone and says so.
+- **The commands for plugins.** Decided: `install` refuses a key that is installed, and `upgrade` does all replacing. `service-provider list` has four columns in a table, Key, Version, Verified and Source, and `service-provider show` says why a plugin is not verified. Built, and Candidate (not confirmed):
+  - JSON, JSON lines and CSV have the columns Reason, SHA256 and Executable too. A list with no plugin prints an empty list, says so on stderr and exits with 0.
+  - Version is that of the manifest, and only where the manifest names the executable that is there. A scan's row records it by the same rule. Source is empty for a plugin that is not verified.
+  - A plugin that cannot run, such as a folder with no executable in it, is in the list, with what is wrong as its Reason.
+  - What stands in the plugin's place counts as installed, also when it was put there by hand.
+  - `upgrade` and `uninstall` refuse a plugin whose folder has a file in it that disco did not put there, because both remove the folder.
+  - `upgrade` to the version that is installed installs it again, which mends a plugin whose files were changed. A plugin with no version that disco knows is replaced by any version.
+  - `install` and `upgrade` want `manifest.json` and `manifest.json.sig` in the folder of the archive.
+  - One process at a time changes the installed plugins, held by a lock on the plugin folder. A second one fails and does not wait.
+  - A release is unpacked beside its place and put there by one rename, and an upgrade swaps the two folders in one step. So an install that is killed leaves no plugin, and an upgrade that is killed leaves the old plugin or the new one. What is left over goes with the next change. The swap needs `renameat2` with `RENAME_EXCHANGE`; where a file system lacks it, the upgrade fails and names `disco uninstall` and `disco install`. Not tested: such a file system, and a loss of power.
 - **Other nouns are plain:** `partition`, `scan`, `relationship`, `quota`, `change`. FOCUS has no term for them.
 - **One identity per scan.** A scan uses whatever identity the SDK resolves. Repeating a provider option such as `--profile` runs one scan per identity, in sequence.
 - **JSON field names equal column IDs.** Scripts, exports and the TUI read one shape.
@@ -2283,7 +2294,7 @@ This section sets how a scan behaves while it runs, how the database is kept saf
   - `Start` opens a session with the provider's options, finds the places to scan and plans the units before it records the scan, so a request that cannot be scanned leaves no scan row. The row holds the provider, the principal, the plugin's version and SHA-256, and, as JSON, the request (the provider's options, what the scan was narrowed to, and its `--concurrency` and `--unit-timeout`). Not checked: that no provider option holds a secret, which the row would then keep.
   - The row ends `Ended` when the engine's `Run` gives no error, and `Interrupted` when it gives one. That includes a scan that got no scan lock and ran nothing, and a scan whose units all ended but whose locks could not be given up. Three errors leave another state: a session that fails to close gives its error after the row has ended, so does a count of the changes that fails, and an end that cannot be recorded leaves the row `Running` until the next scan marks it as dead.
   - Built: finding, checking and starting a plugin, with `app.Plugins`. `disco scan start` uses it.
-    - Decided: a plugin is the file `disco-<key>/disco-<key>` in the plugin folder, `$XDG_DATA_HOME/disco/plugins`. Before build step 4 the user puts it there by hand. No plugin can be verified as first-party until then, so each is refused unless unverified plugins are allowed, and then runs after a warning.
+    - Decided: a plugin is the file `disco-<key>/disco-<key>` in the plugin folder, `$XDG_DATA_HOME/disco/plugins`. `disco install` puts it there with its manifest and signature, and the core checks all three at each start. A file that was put there by hand has no manifest, so it is refused unless unverified plugins are allowed, and then runs after a warning. The core embeds no key before the first release of `disco-aws`, so until then no plugin is first-party.
     - A key has lower-case letters, digits and single hyphens, because it becomes a part of a path. A plugin that gives another key than the one it is installed under is refused.
     - The core reads the executable's SHA-256 and starts the plugin as two steps. It does not notice a file that is replaced between them.
     - A plugin that states no contract version, or one that is not of the form MAJOR.MINOR, is refused too. The message then names no side to upgrade, because the core cannot tell which is older.
@@ -2538,6 +2549,7 @@ The design decisions are settled and summarised under Decisions. This section li
 - [ ] **Build step 4's check for another publisher's plugin.** Proposed addition to the done-when check: an install from OWNER/REPO is refused with the setting for unverified plugins off, and a release with no manifest is refused.
 - [ ] **Diagrams.** The preferred layout engine (ELK through elk-go), the "Suggested for" column of the shape table, a key that switches the TUI diagram between boxes and tree, and the details of icon delivery. Diagram export marks each.
 - [ ] **What the core asks of a plugin release.** The candidates under Plugin verification, in Threat model and release integrity.
+- [ ] **How the commands for plugins behave.** The candidates under The commands for plugins, in CLI surface.
 - [ ] **Self-update.** The whole parked design under Self-update (parked).
 
 **Not designed.**

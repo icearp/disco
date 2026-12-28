@@ -142,7 +142,6 @@ func TestAManifestThatIsRefused(t *testing.T) {
 		"ATwoPartVersion":     {`"1.20.3"`, `"1.20"`},
 		"APreRelease":         {`"1.20.3"`, `"1.20.3-rc.1"`},
 		"ALeadingZero":        {`"1.20.3"`, `"1.020.3"`},
-		"ALargeNumber":        {`"1.20.3"`, `"1.20.1234567890"`},
 		"APathForAFile":       {`"b.tar.gz"`, `"../b.tar.gz"`},
 		"AnAddressForAFile":   {`"b.tar.gz"`, `"b.tar.gz?x=.tar.gz"`},
 		"AHiddenFile":         {`"b.tar.gz"`, `".tar.gz"`},
@@ -163,5 +162,19 @@ func TestAManifestThatIsRefused(t *testing.T) {
 				t.Errorf("Parse gave %+v and the error %v, want release.ErrManifest", manifest, err)
 			}
 		})
+	}
+}
+
+// docs/architecture.md, "Installing and verifying a plugin", at Downgrade.
+func TestWhichVersionIsOlder(t *testing.T) {
+	t.Parallel()
+
+	inOrder := []string{"0.0.0", "0.0.9", "0.0.10", "0.2.0", "0.10.0", "0.10.1", "1.0.0", "9.0.0", "10.0.0", "10.0.99999999999999999999", "10.0.100000000000000000000"}
+	for first, one := range inOrder {
+		for second, other := range inOrder {
+			if got := release.Older(one, other); got != (first < second) {
+				t.Errorf("Older(%s, %s) is %t", one, other, got)
+			}
+		}
 	}
 }

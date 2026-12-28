@@ -1,6 +1,7 @@
 package release
 
 import (
+	"cmp"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha512"
@@ -8,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
+	"strings"
 )
 
 var (
@@ -75,10 +78,9 @@ type Archive struct {
 }
 
 // The forms of the fields. A file name becomes a part of an address, so it has no
-// separator and does not start with a dot. The digits of a version are few enough for
-// its numbers to be compared as numbers.
+// separator and does not start with a dot.
 var (
-	versionForm  = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$`)
+	versionForm  = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 	fileNameForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*\.tar\.gz$`)
 	sha256Form   = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
@@ -125,4 +127,15 @@ func (m Manifest) For(goos, goarch string) (Archive, error) {
 		}
 	}
 	return Archive{}, fmt.Errorf("%w: %s %s, %s/%s", ErrPlatform, m.Name, m.Version, goos, goarch)
+}
+
+// Older reports whether a version comes before another. Both are of the form that Parse
+// asks for.
+func Older(version, than string) bool {
+	return slices.CompareFunc(strings.Split(version, "."), strings.Split(than, "."), compareNumbers) < 0
+}
+
+// compareNumbers compares two numbers that have no leading zero.
+func compareNumbers(one, other string) int {
+	return cmp.Or(cmp.Compare(len(one), len(other)), cmp.Compare(one, other))
 }

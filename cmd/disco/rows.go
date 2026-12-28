@@ -82,6 +82,15 @@ func printAligned(to io.Writer, lines [][]string) error {
 	return table.Flush() //nolint:wrapcheck // the caller says what was printed
 }
 
+// linesOf returns an item with each column on a line of its own.
+func linesOf[T any](item T, columns []column[T]) [][]string {
+	var lines [][]string
+	for _, one := range columns {
+		lines = append(lines, []string{one.name, one.text(item)})
+	}
+	return lines
+}
+
 func names[T any](columns []column[T]) []string {
 	var names []string
 	for _, one := range columns {

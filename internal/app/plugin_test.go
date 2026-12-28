@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	sha2 "crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +21,8 @@ import (
 	"time"
 
 	"github.com/icearp/disco/internal/app"
+	"github.com/icearp/disco/internal/release"
+	"github.com/icearp/disco/internal/release/releasetest"
 	"github.com/icearp/disco/plugin"
 )
 
@@ -26,9 +30,10 @@ import (
 type installed struct {
 	app.Plugins
 
-	log    *bytes.Buffer
-	ran    string
-	warned []string
+	log     *bytes.Buffer
+	ran     string
+	warned  []string
+	reasons []error
 }
 
 // install makes the folder. The plugin inherits the environment that the test sets, so
@@ -45,7 +50,10 @@ func install(t *testing.T) *installed {
 	made.Plugins = app.Plugins{
 		// A command that a message prints has to quote this path.
 		Folder: filepath.Join(t.TempDir(), "the plugins"), AllowUnverified: true,
-		Warn:   func(key, executable string) { made.warned = append(made.warned, key+" "+executable) },
+		Warn: func(key, executable string, reason error) {
+			made.warned = append(made.warned, key+" "+executable)
+			made.reasons = append(made.reasons, reason)
+		},
 		Redact: func(_, text string) string { return strings.ReplaceAll(text, "hunter2", "[gone]") },
 		Log:    slog.New(slog.NewTextHandler(made.log, nil)),
 	}
@@ -80,10 +88,10 @@ func TestAnUnverifiedPluginRunsWhenAllowed(t *testing.T) {
 	plugins := install(t)
 	warnedBefore := false
 	warn := plugins.Warn
-	plugins.Warn = func(key, executable string) {
+	plugins.Warn = func(key, executable string, reason error) {
 		_, err := os.Stat(plugins.ran)
 		warnedBefore = errors.Is(err, fs.ErrNotExist)
-		warn(key, executable)
+		warn(key, executable, reason)
 	}
 	running, err := plugins.Start(t.Context(), "fake")
 	if err != nil {
@@ -104,8 +112,102 @@ func TestAnUnverifiedPluginRunsWhenAllowed(t *testing.T) {
 	if err := running.Close(t.Context()); err != nil {
 		t.Errorf("Close gave the error %v", err)
 	}
-	if len(plugins.warned) != 1 || plugins.warned[0] != "fake "+executable || !warnedBefore {
+	if running.Version != "" {
+		t.Errorf("the plugin has the version %q, and nothing states one", running.Version)
+	}
+	if len(plugins.warned) != 1 || plugins.warned[0] != "fake "+executable || !errors.Is(plugins.reasons[0], app.ErrNoManifest) || !warnedBefore {
 		t.Errorf("the warnings are %q, the first before the start: %t", plugins.warned, warnedBefore)
+	}
+}
+
+// docs/architecture.md, "Installing and verifying a plugin", at Check at each start: a
+// plugin whose signed manifest names its executable runs with no setting and no warning.
+//
+//nolint:paralleltest // the plugin inherits the environment that the test sets
+func TestAFirstPartyPluginRuns(t *testing.T) {
+	plugins, key, manifest := signed(t)
+	releasetest.WriteManifest(t, filepath.Join(plugins.Folder, "disco-fake"), manifest, key)
+	running, err := plugins.Start(t.Context(), "fake")
+	if err != nil {
+		t.Fatalf("Start gave the error %v", err)
+	}
+	if err := running.Close(t.Context()); err != nil {
+		t.Errorf("Close gave the error %v", err)
+	}
+	if running.Version != "1.2.3" || len(plugins.warned) > 0 {
+		t.Errorf("the plugin has the version %q, and the warnings are %q", running.Version, plugins.warned)
+	}
+}
+
+// signed is install with unverified plugins refused, a key that is trusted, and the
+// manifest that names the executable of the plugin fake.
+func signed(t *testing.T) (*installed, *ecdsa.PrivateKey, release.Manifest) {
+	t.Helper()
+	plugins := install(t)
+	key := releasetest.Key(t)
+	plugins.AllowUnverified, plugins.Keys = false, app.Keys{&key.PublicKey}
+	executable, err := os.ReadFile(filepath.Join(plugins.Folder, "disco-fake", "disco-fake"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plugins, key, releasetest.Manifest("fake", "1.2.3", nil, executable)
+}
+
+// docs/architecture.md, "Build order", step 4: an installed plugin whose executable was
+// replaced, and a plugin with no signed manifest, are each refused at start by default,
+// and run after a warning when unverified plugins are allowed.
+//
+//nolint:paralleltest // the plugin inherits the environment that the test sets
+func TestAPluginThatIsNotFirstParty(t *testing.T) {
+	plugins, key, manifest := signed(t)
+	folder := filepath.Join(plugins.Folder, "disco-fake")
+	of := func(change func(*release.Manifest)) release.Manifest {
+		changed := manifest
+		changed.Archives = slices.Clone(manifest.Archives)
+		change(&changed)
+		return changed
+	}
+	replaced := of(func(m *release.Manifest) { m.Archives[0].ExecutableSHA256 = strings.Repeat("a", 64) })
+	for name, wrong := range map[string]struct {
+		manifest release.Manifest
+		key      *ecdsa.PrivateKey
+		want     error
+		version  string
+	}{
+		"Replaced":           {replaced, key, app.ErrReplaced, ""},
+		"ReplacedNotSigned":  {replaced, nil, app.ErrReplaced, ""},
+		"NotSigned":          {manifest, nil, app.ErrNotSigned, "1.2.3"},
+		"AnotherKey":         {manifest, releasetest.Key(t), release.ErrSignature, "1.2.3"},
+		"OfAnotherPlugin":    {of(func(m *release.Manifest) { m.Name = "other" }), key, app.ErrOtherName, ""},
+		"OfAnotherMachine":   {of(func(m *release.Manifest) { m.Archives[0].Arch = "z80" }), key, release.ErrPlatform, ""},
+		"NotAWholeManifest":  {of(func(m *release.Manifest) { m.Version = "new" }), key, release.ErrManifest, ""},
+		"OfAnotherAndNoSign": {of(func(m *release.Manifest) { m.Name = "other" }), nil, app.ErrOtherName, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.Remove(filepath.Join(folder, "manifest.json.sig")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				t.Fatal(err)
+			}
+			releasetest.WriteManifest(t, folder, wrong.manifest, wrong.key)
+			plugins.AllowUnverified, plugins.warned, plugins.reasons = false, nil, nil
+			if err := os.Remove(plugins.ran); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				t.Fatal(err)
+			}
+			if _, err := plugins.Start(t.Context(), "fake"); !errors.Is(err, app.ErrUnverifiedPlugin) || !errors.Is(err, wrong.want) {
+				t.Errorf("Start gave the error %v, want app.ErrUnverifiedPlugin and %v", err, wrong.want)
+			}
+			plugins.neverRan(t)
+			plugins.AllowUnverified = true
+			running, err := plugins.Start(t.Context(), "fake")
+			if err != nil {
+				t.Fatalf("Start with unverified plugins allowed gave the error %v", err)
+			}
+			if err := running.Close(t.Context()); err != nil {
+				t.Errorf("Close gave the error %v", err)
+			}
+			if running.Version != wrong.version || len(plugins.reasons) != 1 || !errors.Is(plugins.reasons[0], wrong.want) {
+				t.Errorf("the plugin has the version %q, want %q, and the warnings give %v", running.Version, wrong.version, plugins.reasons)
+			}
+		})
 	}
 }
 
@@ -273,11 +375,6 @@ func TestAFileThatIsNoPlugin(t *testing.T) {
 	}
 	if _, err := plugins.Start(t.Context(), "plain"); !errors.Is(err, fs.ErrPermission) {
 		t.Errorf("Start of a file that cannot be read gave the error %v, want fs.ErrPermission", err)
-	}
-	refused := plugins.Plugins
-	refused.AllowUnverified = false
-	if _, err := refused.Start(t.Context(), "plain"); !errors.Is(err, app.ErrUnverifiedPlugin) {
-		t.Errorf("Start of it with no unverified plugins allowed gave the error %v, want app.ErrUnverifiedPlugin", err)
 	}
 }
 
