@@ -447,7 +447,7 @@ func checkAnswerErrors(t *testing.T, connect Connect) {
 				subAccounts: func(context.Context, plugin.Partition) ([]plugin.SubAccount, error) { return nil, failure },
 				regions:     func(context.Context, plugin.SubAccount) ([]plugin.Region, error) { return nil, failure },
 				permissions: func(context.Context, plugin.SubAccount) (plugin.PermissionCheck, error) {
-					return plugin.PermissionCheck{}, failure
+					return plugin.PermissionCheck{Missing: []string{"compute:ListInstances"}}, failure
 				},
 				closed: func() error { return failure },
 			}, nil
@@ -476,8 +476,9 @@ func checkAnswerErrors(t *testing.T, connect Connect) {
 		want("SubAccounts", err)
 		_, err = opened.Regions(t.Context(), plugin.SubAccount{})
 		want("Regions", err)
-		_, err = opened.CheckPermissions(t.Context(), plugin.SubAccount{})
+		check, err := opened.CheckPermissions(t.Context(), plugin.SubAccount{})
 		want("CheckPermissions", err)
+		wantEqual(t, "the check that came with an error", check, plugin.PermissionCheck{})
 		want("Close", opened.Close())
 	}
 }

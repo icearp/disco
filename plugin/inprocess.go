@@ -118,7 +118,10 @@ func (s *inProcessSession) CheckPermissions(ctx context.Context, a SubAccount) (
 		return PermissionCheck{}, errHungUp
 	}
 	check, err := s.served.CheckPermissions(ctx, a)
-	return check, acrossTransport(err)
+	if err != nil {
+		return PermissionCheck{}, acrossTransport(err)
+	}
+	return check, nil
 }
 
 func (s *inProcessSession) Close() error {

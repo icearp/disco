@@ -58,7 +58,8 @@ type Coverage struct {
 	Types []string `json:"Types,omitempty"`
 
 	// FoundIn says, for a type of the list that the catalog does not name, which type of
-	// the catalog has it: as a part of its resources, or under another name.
+	// the catalog has it: as a part of its resources, or under another name. Where several
+	// types have it, it names one of them.
 	FoundIn map[string]string `json:"FoundIn,omitempty"`
 
 	// Gaps says why a type of the list is not collected, where that is known.
@@ -67,8 +68,8 @@ type Coverage struct {
 	// Hints is how many hand-written exceptions the collectors were generated with.
 	Hints int32 `json:"Hints,omitempty"`
 
-	// LeftOut are the read-only operations that the plugin never calls, because their
-	// answer holds a secret.
+	// LeftOut are the read operations that the plugin never calls, because their answer
+	// holds a secret or because they change the account.
 	LeftOut []string `json:"LeftOut,omitempty"`
 }
 
@@ -170,8 +171,9 @@ type Session interface {
 	Regions(ctx context.Context, a SubAccount) ([]Region, error)
 
 	// CheckPermissions asks the provider which permissions of a scan of the whole catalog
-	// the identity lacks in one Sub Account. The error is ErrUnsupported where the
-	// provider has no such question.
+	// the identity lacks in one Sub Account. Each permission of such a scan is one that the
+	// provider says the identity has, or is in Missing or in Unknown. The error is
+	// ErrUnsupported where the provider has no such question.
 	CheckPermissions(ctx context.Context, a SubAccount) (PermissionCheck, error)
 
 	// Collect runs one scan unit and yields its records in order. The last record of a
