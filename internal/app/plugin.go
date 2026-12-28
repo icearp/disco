@@ -2,11 +2,8 @@ package app
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -19,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/icearp/disco/internal/host"
+	"github.com/icearp/disco/internal/release"
 	"github.com/icearp/disco/plugin"
 )
 
@@ -72,15 +70,19 @@ type Plugins struct {
 	// AllowUnverified has a plugin run that disco cannot verify as first-party.
 	AllowUnverified bool
 
-	// Warn is given the path of an unverified plugin before it starts. It must not be
-	// nil.
-	Warn func(key, executable string)
+	// Keys are the keys whose signature makes a plugin first-party.
+	Keys Keys
+
+	// Warn is given the path of an unverified plugin before it starts or is installed, and
+	// why it is not verified. It must not be nil.
+	Warn func(key, path string, reason error)
 
 	// Redact is the redactor that what a plugin says passes: a line that it writes to
 	// stderr, and what an error shows of its description.
 	Redact func(name, text string) string
 
-	// Log gets each line that a plugin writes to stderr.
+	// Log gets each line that a plugin writes to stderr, and what an install, an upgrade or
+	// an uninstall could not clear away. It must not be nil.
 	Log *slog.Logger
 }
 
@@ -88,6 +90,10 @@ type Plugins struct {
 type Plugin struct {
 	// Provider is the plugin, through its transport.
 	Provider plugin.Provider
+
+	// Version is the version of the plugin's release, where its manifest names the
+	// executable. It is empty otherwise.
+	Version string
 
 	// SHA256 is the SHA-256 of the plugin's executable, in hexadecimal.
 	SHA256 string
@@ -97,29 +103,29 @@ type Plugin struct {
 	ended   sync.Once
 }
 
-// Start starts the plugin with the key. No plugin can be verified as first-party yet, so
-// it gives ErrUnverifiedPlugin unless unverified plugins are allowed.
+// Start starts the plugin with the key. One that cannot be verified as first-party gives
+// ErrUnverifiedPlugin, unless unverified plugins are allowed.
 //
 // The context bounds the start only. The caller closes the plugin.
 func (p Plugins) Start(ctx context.Context, key string) (*Plugin, error) {
-	if !pluginKey.MatchString(key) {
-		return nil, fmt.Errorf("%w: %q; a key has lower-case letters, digits and single hyphens, as in aws", ErrPluginKey, Printable(key))
-	}
-	executable := filepath.Join(p.Folder, "disco-"+key, "disco-"+key)
-	if err := canRun(key, executable); err != nil {
+	there, err := p.Inspect(key)
+	if err != nil {
 		return nil, err
 	}
-	if !p.AllowUnverified {
-		return nil, fmt.Errorf("%w: %s, at %s: this version of disco cannot verify any plugin; to run it anyway, give --allow-unverified-plugins, or set DISCO_ALLOW_UNVERIFIED_PLUGINS=true, or allow-unverified = true in the section [plugins] of config.toml; the first of the three that is given counts", ErrUnverifiedPlugin, key, executable)
+	executable := there.Executable
+	if there.Unverified != nil {
+		if !p.AllowUnverified {
+			mend := ""
+			switch {
+			case errors.Is(there.Unverified, release.ErrManifest):
+				mend = "; run disco upgrade " + key + " --allow-downgrade to install it afresh"
+			case errors.Is(there.Unverified, release.ErrSignature), errors.Is(there.Unverified, ErrReplaced):
+				mend = "; run disco upgrade " + key + " to install it afresh"
+			}
+			return nil, refusal(key, executable, there.Unverified, mend)
+		}
+		p.Warn(key, executable, there.Unverified)
 	}
-	sum, err := sha256OfFile(executable)
-	if errors.Is(err, fs.ErrPermission) {
-		return nil, fmt.Errorf("read the plugin %s, whose SHA-256 each scan records: %w; let your user read the file", key, err)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read the plugin %s, whose SHA-256 each scan records: %w", key, err)
-	}
-	p.Warn(key, executable)
 
 	stderr := &pluginLog{log: p.Log.With("plugin", key), redact: p.Redact}
 	running, err := host.Start(ctx, executable, stderr)
@@ -127,7 +133,7 @@ func (p Plugins) Start(ctx context.Context, key string) (*Plugin, error) {
 		stderr.end(err)
 		return nil, err //nolint:wrapcheck // host names the plugin's executable
 	}
-	started := &Plugin{Provider: running.Provider(), SHA256: sum, running: running, stderr: stderr}
+	started := &Plugin{Provider: running.Provider(), Version: there.Version, SHA256: there.SHA256, running: running, stderr: stderr}
 	if err := p.accept(key, started.Provider.Descriptor()); err != nil {
 		// Killed first, because a plugin that is only closed leaves what it started.
 		running.Kill()
@@ -136,17 +142,35 @@ func (p Plugins) Start(ctx context.Context, key string) (*Plugin, error) {
 	return started, nil
 }
 
+// refusal is the error for a plugin that is not verified, at a path, and is not allowed.
+// The text mend says what would make it a verified one, where disco knows that.
+func refusal(key, path string, reason error, mend string) error {
+	if errors.Is(reason, release.ErrSignature) {
+		mend = " (it was changed, or the key that signed it is not in use any more)" + mend
+	}
+	return fmt.Errorf("%w: %s, at %s: %w%s; to use it anyway, give --allow-unverified-plugins, or set DISCO_ALLOW_UNVERIFIED_PLUGINS=true, or allow-unverified = true in the section [plugins] of config.toml; the first of the three that is given counts", ErrUnverifiedPlugin, key, path, reason, mend)
+}
+
+// whatPuts returns the command that puts a plugin into the folder: install refuses one
+// that is there, also where it is empty.
+func whatPuts(folder string) string {
+	if _, err := os.Lstat(folder); errors.Is(err, fs.ErrNotExist) {
+		return "install"
+	}
+	return "upgrade"
+}
+
 // canRun gives an error for what the system would not run as a plugin. It looks before
 // anything opens the file: to open a named pipe is to wait for its writer.
 func canRun(key, executable string) error {
 	file, err := os.Stat(executable)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return fmt.Errorf("%w: %s has no file %s; put the plugin's executable there", ErrNoPlugin, key, executable)
+		return fmt.Errorf("%w: %s has no file %s; run disco %s %s", ErrNoPlugin, key, executable, whatPuts(filepath.Dir(executable)), key)
 	case err != nil:
 		return fmt.Errorf("look for the plugin %s: %w", key, err)
 	case !file.Mode().IsRegular():
-		return fmt.Errorf("%w: %s, for %s, is not a regular file; put the plugin's executable there", ErrNoPlugin, executable, key)
+		return fmt.Errorf("%w: %s, for %s, is not a regular file; move it to another place, and then run disco upgrade %s", ErrNoPlugin, executable, key, key)
 	}
 	err = unix.Access(executable, unix.X_OK)
 	switch {
@@ -219,18 +243,4 @@ func (p *Plugin) Options() ([]plugin.Option, error) {
 		options[index].Help = Printable(options[index].Help)
 	}
 	return options, nil
-}
-
-// sha256OfFile returns the SHA-256 of a file, in hexadecimal.
-func sha256OfFile(path string) (sum string, err error) {
-	file, err := os.Open(path) //nolint:gosec // the plugin that the user names, in the plugin folder
-	if err != nil {
-		return "", err //nolint:wrapcheck // the caller says which plugin, and the error has the path
-	}
-	defer func() { err = errors.Join(err, file.Close()) }()
-	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
-		return "", err //nolint:wrapcheck // as above
-	}
-	return hex.EncodeToString(hash.Sum(nil)), nil
 }

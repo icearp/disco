@@ -67,11 +67,9 @@ func (d *Database) Close() error {
 	return nil
 }
 
-// Scanner returns a scanner of a running plugin into the database. A plugin that cannot
-// be verified has no manifest, which is what would state its version, so the scanner has
-// none.
+// Scanner returns a scanner of a running plugin into the database.
 func (d *Database) Scanner(running *Plugin, redactor Redactor) Scanner {
-	return Scanner{Provider: running.Provider, PluginSHA256: running.SHA256, Redactor: redactor, Store: d.store, Now: time.Now}
+	return Scanner{Provider: running.Provider, PluginVersion: running.Version, PluginSHA256: running.SHA256, Redactor: redactor, Store: d.store, Now: time.Now}
 }
 
 // Plain returns the text of an error for a person, with nothing of the database's own

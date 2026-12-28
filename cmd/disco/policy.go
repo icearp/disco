@@ -21,11 +21,12 @@ func (p *program) policy() *cobra.Command {
 			if err := p.globals.settle(command.InheritedFlags()); err != nil {
 				return err
 			}
-			if len(args) != 1 {
-				return fmt.Errorf("give the key of one plugin, as in %s aws, and not %d words", command.CommandPath(), len(args))
+			key, err := oneKey(command, args)
+			if err != nil {
+				return err
 			}
-			return p.withPlugin(command.Context(), args[0], func(running *app.Plugin, _ app.Redactor, _ []plugin.Option) error {
-				return p.printPolicies(args[0], running.Provider.Descriptor().Policies)
+			return p.withPlugin(command.Context(), key, func(running *app.Plugin, _ app.Redactor, _ []plugin.Option) error {
+				return p.printPolicies(key, running.Provider.Descriptor().Policies)
 			})
 		},
 	}

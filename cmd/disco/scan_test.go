@@ -175,7 +175,7 @@ func TestTheSummaryOfAScan(t *testing.T) {
 	i := install(t)
 	run := i.want(0, "scan", "start", "fake", "--regions", "2")
 	wantMatch(t, "stdout", run.stdout, `^Scan 1 ended after \d+s\nUnits: 2 complete\nChanges: 6 discovered\n$`)
-	wantMatch(t, "stderr", run.stderr, `^warning: the plugin fake is not verified as first-party: \S+.*/disco-fake\nwarning: disco does not redact .*\n$`)
+	wantMatch(t, "stderr", run.stderr, `^warning: the plugin fake is not verified as first-party: \S+.*/disco-fake: \S.*\nwarning: disco does not redact .*\n$`)
 	run = i.want(0, "scan", "start", "fake", "--regions", "2")
 	wantMatch(t, "stdout", run.stdout, `^Scan 2 ended after \d+s\nUnits: 2 complete\nChanges: none\n$`)
 

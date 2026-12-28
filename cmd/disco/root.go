@@ -183,7 +183,8 @@ func (p *program) root() *cobra.Command {
 	root.AddCommand(group("resource", "Read the resources that scans found", p.resourceList()))
 	root.AddCommand(group("quota", "Read the limits of the accounts", p.quotaList()))
 	root.AddCommand(group("change", "Read what changed between scans", p.changeList()))
-	root.AddCommand(group("service-provider", "Look at the plugins that scan", p.policy()))
+	root.AddCommand(p.install(), p.upgrade(), p.uninstall())
+	root.AddCommand(group("service-provider", "Look at the plugins that scan", p.pluginList(), p.pluginShow(), p.policy()))
 	return root
 }
 
@@ -205,21 +206,11 @@ func group(name, short string, commands ...*cobra.Command) *cobra.Command {
 
 // startPlugin starts the plugin with the key. The caller closes it.
 func (p *program) startPlugin(ctx context.Context, key string, redactor app.Redactor) (*app.Plugin, error) {
-	log, err := p.newLog()
+	plugins, err := p.pluginsWith(redactor)
 	if err != nil {
 		return nil, err
 	}
-	p.log = log
-	data, err := app.DataFolder()
-	if err != nil {
-		return nil, err //nolint:wrapcheck // it says what to do
-	}
-	return app.Plugins{ //nolint:wrapcheck // it names the plugin
-		Folder: filepath.Join(data, "plugins"), AllowUnverified: p.globals.allowUnverified, Redact: redactor.Text, Log: log,
-		Warn: func(key, executable string) {
-			p.say("warning: the plugin %s is not verified as first-party: %s", key, executable)
-		},
-	}.Start(ctx, key)
+	return plugins.Start(ctx, key) //nolint:wrapcheck // it names the plugin
 }
 
 // databasePath returns the path that --db names, or that of the database in disco's data

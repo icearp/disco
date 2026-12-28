@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"encoding/base64"
 	"encoding/json/jsontext"
 	"fmt"
 	"iter"
@@ -12,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/icearp/disco/internal/app"
 	"github.com/icearp/disco/internal/fakeprovider"
 	"github.com/icearp/disco/plugin"
 )
@@ -19,6 +23,8 @@ import (
 // The test binary is also disco itself and the plugin that disco starts: a test links it
 // under the name of each.
 const (
+	// keyVariable has disco trust a key, in place of those that it embeds.
+	keyVariable = "DISCOTEST_KEY"
 	// runningVariable names a file that the plugin makes once it is where the test wants
 	// it, which is in its second Region for most. It holds the plugin's process ID.
 	runningVariable = "DISCOTEST_RUNNING"
@@ -52,7 +58,19 @@ const (
 func TestMain(m *testing.M) {
 	switch filepath.Base(os.Args[0]) {
 	case "disco":
-		main()
+		text, given := os.LookupEnv(keyVariable)
+		if !given {
+			main()
+		}
+		key, err := base64.StdEncoding.DecodeString(text)
+		if err != nil {
+			panic(err)
+		}
+		public, err := ecdsa.ParseUncompressedPublicKey(elliptic.P384(), key)
+		if err != nil {
+			panic(err)
+		}
+		os.Exit(start(app.Keys{public}))
 	case "disco-fake":
 		if os.Getenv(muteVariable) != "" {
 			if err := tellRunning(); err != nil {

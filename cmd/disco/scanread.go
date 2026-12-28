@@ -131,11 +131,7 @@ func (p *program) showScan(scan app.ScanRow, counts app.ScanCounts) error {
 		}
 		return nil
 	}
-	var lines [][]string
-	for _, one := range scanColumns() {
-		lines = append(lines, []string{one.name, one.text(scan)})
-	}
-	lines = append(lines, []string{"Units", listed(counts.Units)}, []string{"Changes", listed(counts.Changes)})
+	lines := append(linesOf(scan, scanColumns()), []string{"Units", listed(counts.Units)}, []string{"Changes", listed(counts.Changes)})
 	if err := printAligned(p.stdout, lines); err != nil {
 		return fmt.Errorf("print the scan: %w", err)
 	}

@@ -26,20 +26,26 @@ const (
 )
 
 func main() {
+	os.Exit(start(app.TrustedKeys()))
+}
+
+// start runs the command line of the process with the keys, and returns its exit code.
+func start(keys app.Keys) int {
 	// Room for both interrupts that mean something.
 	interrupts := make(chan os.Signal, 2)
 	signal.Notify(interrupts, os.Interrupt)
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, interrupts))
+	return run(os.Args[1:], keys, os.Stdout, os.Stderr, interrupts)
 }
 
-// run runs one command line and returns its exit code. The first interrupt cancels the
+// run runs one command line and returns its exit code. A plugin that one of the keys signed
+// is first-party. The first interrupt cancels the
 // command, which then ends in order. The second does not wait for that: it kills the
 // plugin and what the plugin started, and returns. It says nothing, because a write to a
 // stderr that nobody reads can wait for ever.
-func run(args []string, stdout, stderr io.Writer, interrupts <-chan os.Signal) int {
+func run(args []string, keys app.Keys, stdout, stderr io.Writer, interrupts <-chan os.Signal) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	p := &program{stdout: stdout, stderr: &wholeWrites{to: stderr}}
+	p := &program{keys: keys, stdout: stdout, stderr: &wholeWrites{to: stderr}}
 	ended := make(chan int, 1)
 	go func() { ended <- p.execute(ctx, args) }()
 	select {
@@ -63,6 +69,7 @@ func run(args []string, stdout, stderr io.Writer, interrupts <-chan os.Signal) i
 type program struct {
 	stdout, stderr io.Writer
 	globals        globals
+	keys           app.Keys
 
 	// log is the log, once a command has made it.
 	log *slog.Logger
