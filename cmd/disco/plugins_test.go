@@ -185,6 +185,9 @@ func TestAReplacedPlugin(t *testing.T) {
 	releasetest.Write(t, filepath.Join(filepath.Dir(executable), "manifest.json.sig"), []byte("of a retired key"))
 	wantMatch(t, "the refusal", i.want(exitError, "scan", "start", "fake").stderr, `run disco upgrade fake`)
 	i.want(0, "upgrade", "fake", "--from", self(t, "1.2.3", key))
+	releasetest.Write(t, filepath.Join(filepath.Dir(executable), "manifest.json"), []byte("{"))
+	wantMatch(t, "the refusal", i.want(exitError, "scan", "start", "fake").stderr, `run disco upgrade fake --allow-downgrade`)
+	i.want(0, "upgrade", "fake", "--allow-downgrade", "--from", self(t, "1.2.3", key))
 	if err := os.Remove(executable); err != nil {
 		t.Fatal(err)
 	}

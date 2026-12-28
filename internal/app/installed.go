@@ -147,12 +147,12 @@ func (p Plugins) verify(key, folder, sum string) (version string, unverified err
 }
 
 // statedVersion returns the version that the manifest of an installed plugin gives, also
-// where the executable is not the one that it names. It is empty where there is no
-// manifest, as for a plugin that was put there by hand.
+// where the executable is not the one that it names. An error is why the version cannot be
+// told, as for a plugin that was put there by hand and has no manifest.
 func (p Plugins) statedVersion(key string) (string, error) {
 	text, err := readSmall(filepath.Join(p.folderOf(key), manifestFile))
 	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
+		return "", ErrNoManifest
 	}
 	if err != nil {
 		return "", fmt.Errorf("read its manifest: %w", err)
@@ -160,6 +160,9 @@ func (p Plugins) statedVersion(key string) (string, error) {
 	manifest, err := release.Parse(text)
 	if err != nil {
 		return "", err //nolint:wrapcheck // the caller names the plugin
+	}
+	if manifest.Name != key {
+		return "", ErrOtherName
 	}
 	return manifest.Version, nil
 }

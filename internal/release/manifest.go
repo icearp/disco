@@ -91,7 +91,7 @@ var (
 func Parse(text []byte) (Manifest, error) {
 	var manifest Manifest
 	if err := json.Unmarshal(text, &manifest); err != nil {
-		return Manifest{}, fmt.Errorf("%w: %w", ErrManifest, err)
+		return Manifest{}, fmt.Errorf("%w: it is not JSON, or a field of it has another type than it must have", ErrManifest)
 	}
 	if !versionForm.MatchString(manifest.Version) {
 		return Manifest{}, fmt.Errorf("%w: its Version is %q, which is not of the form MAJOR.MINOR.PATCH", ErrManifest, manifest.Version)

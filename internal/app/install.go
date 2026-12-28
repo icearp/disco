@@ -23,8 +23,8 @@ var (
 	// not allowed one.
 	ErrOlderVersion = errors.New("the release is older than the installed plugin")
 
-	// ErrVersionUnknown is the error for an upgrade of a plugin whose manifest cannot be
-	// read, where the user has not allowed an older version.
+	// ErrVersionUnknown is the error for an upgrade of a plugin that has no manifest of its
+	// own that can be read, where the user has not allowed an older version.
 	ErrVersionUnknown = errors.New("disco cannot tell which version is installed")
 
 	// ErrInstallBusy is the error for an install, upgrade or uninstall while another
@@ -65,26 +65,26 @@ func (p Plugins) Install(ctx context.Context, key, archive string) (made Install
 
 // Upgraded is what an upgrade did.
 type Upgraded struct {
-	// Was is the version that the manifest of the plugin gave before. It is empty where the
-	// plugin had none.
+	// Was is the version that the manifest of the plugin gave before. It is empty where
+	// disco could not tell it.
 	Was string
 
 	// Is is the plugin that is installed now.
 	Is Installed
 
-	// Already is set where the plugin was verified and had the version of the release, so
-	// that nothing was changed.
+	// Already is set where the plugin was verified, and had the version and the executable
+	// of the release, so that nothing was changed.
 	Already bool
 }
 
 // Upgrade replaces the installed plugin with the key by the one in the archive at a path,
 // in one step: an upgrade that ends early leaves the plugin that was there. What it asks
-// of a release is what Install does. A verified plugin that has the version already stays
-// as it is.
+// of a release is what Install does. A verified plugin that is that of the release already
+// stays as it is.
 //
 // Unless downgrade is set, an older version gives ErrOlderVersion, also where the
 // installed executable is not the one of its manifest, and ErrVersionUnknown says that
-// the manifest cannot be read. A folder with a file in it that disco did not put there
+// no manifest of the plugin can be read. A folder with a file in it that disco did not put there
 // gives ErrNotDisco, and is left as it is.
 func (p Plugins) Upgrade(ctx context.Context, key, archive string, downgrade bool) (done Upgraded, err error) {
 	err = p.change(key, func() error {
@@ -95,9 +95,9 @@ func (p Plugins) Upgrade(ctx context.Context, key, archive string, downgrade boo
 		if failed != nil {
 			return failed
 		}
-		folder, failed := p.takeIn(ctx, key, archive, func(new offer) (bool, error) {
+		folder, failed := p.takeIn(ctx, key, archive, func(found offer) (bool, error) {
 			var compared error
-			done, compared = p.compare(key, new.manifest.Version, downgrade)
+			done, compared = p.compare(key, found, downgrade)
 			return !done.Already, compared
 		})
 		if failed != nil || done.Already {
@@ -112,18 +112,20 @@ func (p Plugins) Upgrade(ctx context.Context, key, archive string, downgrade boo
 	return done, err
 }
 
-// compare holds the version of a release against the plugin that is installed.
-func (p Plugins) compare(key, version string, downgrade bool) (Upgraded, error) {
+// compare holds a release against the plugin that is installed.
+func (p Plugins) compare(key string, found offer, downgrade bool) (Upgraded, error) {
+	version := found.manifest.Version
 	was, err := p.statedVersion(key)
 	if err != nil && !downgrade {
 		return Upgraded{}, fmt.Errorf("%w: %s: %w; the release is %s; give --allow-downgrade to install it whatever is there", ErrVersionUnknown, key, err, version)
 	}
-	if was != "" && release.Older(version, was) && !downgrade {
+	if err == nil && release.Older(version, was) && !downgrade {
 		return Upgraded{}, fmt.Errorf("%w: %s %s is installed, and the release is %s; give --allow-downgrade to install it all the same", ErrOlderVersion, key, was, version)
 	}
 	// An error is of a plugin that cannot run, which is one that an upgrade mends.
 	there, err := p.Inspect(key)
-	return Upgraded{Was: was, Is: there, Already: err == nil && there.Unverified == nil && was == version}, nil
+	same := err == nil && there.Unverified == nil && there.Version == version && there.SHA256 == found.archive.ExecutableSHA256
+	return Upgraded{Was: was, Is: there, Already: same}, nil
 }
 
 // Uninstall removes the plugin with the key, and nothing else. A folder with a file in it
@@ -186,7 +188,6 @@ func (p Plugins) change(key string, do func() error) (err error) {
 	if err != nil {
 		return fmt.Errorf("open the plugin folder: %w", err)
 	}
-	// The system gives the lock up when the file is closed, or when the process ends.
 	defer func() { err = errors.Join(err, folder.Close()) }()
 	err = unix.Flock(int(folder.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 	if errors.Is(err, unix.EWOULDBLOCK) {
@@ -195,6 +196,9 @@ func (p Plugins) change(key string, do func() error) (err error) {
 	if err != nil {
 		return fmt.Errorf("lock the plugin folder %s: %w", p.Folder, err)
 	}
+	// Given up here and not by the close: a program that this process starts meanwhile has
+	// the folder open too, until it runs. The system gives it up where disco is killed.
+	defer func() { err = errors.Join(err, unix.Flock(int(folder.Fd()), unix.LOCK_UN)) }()
 	defer p.clear()
 	return do()
 }

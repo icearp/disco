@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -217,7 +218,10 @@ func TestInstallReplacesNothing(t *testing.T) {
 	if content, err := os.ReadFile(byHand); err != nil || string(content) != "by hand" { //nolint:gosec // the test made it
 		t.Errorf("the file put there by hand holds %q, error %v", content, err)
 	}
-	done, err := f.Upgrade(t.Context(), "zoo", archive, false)
+	if _, err := f.Upgrade(t.Context(), "zoo", archive, false); !errors.Is(err, app.ErrVersionUnknown) {
+		t.Errorf("Upgrade gave the error %v, want app.ErrVersionUnknown", err)
+	}
+	done, err := f.Upgrade(t.Context(), "zoo", archive, true)
 	if err != nil || done.Was != "" || done.Is.Version != "1.2.3" {
 		t.Errorf("Upgrade gave %+v and the error %v", done, err)
 	}
@@ -254,8 +258,8 @@ func TestUpgrade(t *testing.T) {
 	f.holds(t, "1.9.0", "program 1.9.0")
 }
 
-// Decided on December 27, 2026: a plugin that is verified and has the version of the
-// release is left as it is, and its archive is not read.
+// docs/architecture.md, "CLI surface", at The commands for plugins: a plugin that is
+// verified and is that of the release is left as it is, and its archive is not read.
 func TestAnUpgradeToTheVersionThatIsThere(t *testing.T) {
 	t.Parallel()
 
@@ -272,13 +276,24 @@ func TestAnUpgradeToTheVersionThatIsThere(t *testing.T) {
 	}
 	f.holds(t, "1.0.0", "signed")
 	f.warned = nil
-	archive := of("1.0.0", "another", nil)
+	archive := of("1.0.0", "signed", nil)
 	releasetest.Write(t, archive, []byte("no archive"))
 	done, err := f.Upgrade(t.Context(), "zoo", archive, false)
 	if err != nil || !done.Already || done.Was != "1.0.0" || done.Is.Version != "1.0.0" || len(f.warned) > 0 {
 		t.Errorf("Upgrade gave %+v and the error %v, and warned %v", done, err, f.warned)
 	}
 	f.holds(t, "1.0.0", "signed")
+
+	// One version with two executables is not the same release.
+	if done, err = f.Upgrade(t.Context(), "zoo", of("1.0.0", "another", f.key), false); err != nil || done.Already {
+		t.Errorf("Upgrade to another executable of the version gave %+v and the error %v", done, err)
+	}
+	f.holds(t, "1.0.0", "another")
+	// Nor is one executable under two versions.
+	if done, err = f.Upgrade(t.Context(), "zoo", of("1.0.1", "another", f.key), false); err != nil || done.Already {
+		t.Errorf("Upgrade to a version with the same executable gave %+v and the error %v", done, err)
+	}
+	f.holds(t, "1.0.1", "another")
 }
 
 // The same, where the executable that is there was altered or cannot run. disco names an
@@ -293,8 +308,13 @@ func TestAnUpgradeOfABrokenPluginIsNoDowngrade(t *testing.T) {
 		"Gone":                 os.Remove,
 		"NoSignature":          func(path string) error { return os.Remove(manifest(path) + ".sig") },
 		"SignatureNotReadable": func(path string) error { return os.Chmod(manifest(path)+".sig", 0) },
-		"ManifestCutOff":       func(path string) error { return os.Truncate(manifest(path), 20) },
-		"ManifestNotReadable":  func(path string) error { return os.Chmod(manifest(path), 0) },
+		"ManifestGone":         func(path string) error { return os.Remove(manifest(path)) },
+		"ManifestOfAnother": func(path string) error {
+			text, err := os.ReadFile(manifest(path))
+			return errors.Join(err, os.WriteFile(manifest(path), bytes.Replace(text, []byte(`"zoo"`), []byte(`"farm"`), 1), 0o600)) //nolint:gosec // the test installed it
+		},
+		"ManifestCutOff":      func(path string) error { return os.Truncate(manifest(path), 20) },
+		"ManifestNotReadable": func(path string) error { return os.Chmod(manifest(path), 0) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -498,6 +518,53 @@ func TestOneChangeAtATime(t *testing.T) {
 	if _, err = f.Install(t.Context(), "zoo", archive); err != nil {
 		t.Errorf("Install once the other had ended gave the error %v", err)
 	}
+}
+
+// A program that is started while the folder is locked holds the open folder until it runs,
+// and must not hold the lock with it.
+func TestTheLockEndsWithTheChange(t *testing.T) {
+	t.Parallel()
+
+	f := emptyFolder(t)
+	archive := releasetest.Release(t, "zoo", "1.0.0", "a program", f.key)
+	var copied int
+	f.Warn = func(string, string, error) {
+		copied = copyOfTheFolder(t, f.Folder)
+	}
+	f.AllowUnverified, f.Keys = true, nil
+	if _, err := f.Install(t.Context(), "zoo", archive); err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(copied) //nolint:errcheck // the test is over
+	if err := f.Uninstall("zoo"); err != nil {
+		t.Errorf("Uninstall while a copy of the open folder is there gave the error %v", err)
+	}
+}
+
+// copyOfTheFolder returns another descriptor of the plugin folder that this process has
+// open, as a program that is just started has one.
+func copyOfTheFolder(t *testing.T, folder string) int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if to, err := os.Readlink("/proc/self/fd/" + entry.Name()); err != nil || to != folder {
+			continue
+		}
+		number, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		copied, err := syscall.Dup(number)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return copied
+	}
+	t.Fatal("the plugin folder is not open")
+	return 0
 }
 
 // A key becomes a part of a path that is removed.
