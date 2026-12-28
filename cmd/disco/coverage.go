@@ -27,6 +27,9 @@ func (p *program) coverage() *cobra.Command {
 				return err
 			}
 			covered, failed := p.coverageOf(command.Context(), keys)
+			if ended := command.Context().Err(); ended != nil {
+				return errors.Join(failed, ended)
+			}
 			if err = p.printCoverage(covered); err != nil {
 				return errors.Join(failed, err)
 			}
@@ -124,24 +127,30 @@ func (p *program) sayCoverage(ctx context.Context, covered []app.Coverage) (err 
 	if unread == nil {
 		defer func() { err = errors.Join(err, database.Close()) }()
 	}
-	if errors.Is(unread, app.ErrNoDatabase) {
+	noDatabase := errors.Is(unread, app.ErrNoDatabase)
+	if noDatabase {
 		unread = nil
 	}
 	for _, one := range covered {
 		p.say("%s", totalsOf(one))
-		if database == nil {
-			p.say("No scan of %s to show the outcomes of.", app.Printable(one.ServiceProviderName))
-			continue
+		switch {
+		case noDatabase:
+			p.sayNoScan(one.ServiceProviderName)
+		case database != nil:
+			unread = errors.Join(unread, p.sayLastScan(ctx, database, one.ServiceProviderName))
 		}
-		unread = errors.Join(unread, p.sayLastScan(ctx, database, one.ServiceProviderName))
 	}
 	return unread
+}
+
+func (p *program) sayNoScan(provider string) {
+	p.say("No scan of %s to show the outcomes of.", app.Printable(provider))
 }
 
 func (p *program) sayLastScan(ctx context.Context, database *app.Database, provider string) error {
 	scan, units, err := database.LastScan(ctx, provider)
 	if errors.Is(err, app.ErrNoScan) {
-		p.say("No scan of %s to show the outcomes of.", app.Printable(provider))
+		p.sayNoScan(provider)
 		return nil
 	}
 	if err != nil {

@@ -38,6 +38,9 @@ const (
 	noPolicyVariable = "DISCOTEST_NO_POLICY"
 	// noCoverageVariable has the plugin state no list of resource types.
 	noCoverageVariable = "DISCOTEST_NO_COVERAGE"
+	// lingerVariable has the plugin make the file once disco is done with it, and end a
+	// second later.
+	lingerVariable = "DISCOTEST_LINGER"
 	// quotasVariable has the plugin collect three quotas and no resource.
 	quotasVariable = "DISCOTEST_QUOTAS"
 )
@@ -55,6 +58,8 @@ const (
 	profileLate = "late"
 	// profileRefused opens no session.
 	profileRefused = "refused"
+	// profileUnsupported opens none either, because the plugin cannot sign in that way.
+	profileUnsupported = "unsupported"
 )
 
 // What the provider says of the permissions, by the value of --profile. With any other the
@@ -63,6 +68,9 @@ const (
 	profileAllowed = "allowed"
 	profileLacking = "lacking"
 	profileUnsure  = "unsure"
+	// profileMixed lacks a permission in the first Sub Account, and in the others the plugin
+	// cannot ask.
+	profileMixed = "mixed"
 )
 
 func TestMain(m *testing.M) {
@@ -96,6 +104,13 @@ func TestMain(m *testing.M) {
 		if err := plugin.Serve(served); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
+		}
+		if os.Getenv(lingerVariable) != "" {
+			if err := tellRunning(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			<-time.After(time.Second)
 		}
 		if os.Getenv(crashVariable) != "" {
 			os.Exit(1)
@@ -171,6 +186,9 @@ func (p profiled) Open(ctx context.Context, options map[string]string) (plugin.S
 	if options["profile"] == profileRefused {
 		return nil, plugin.ErrAccessDenied
 	}
+	if options["profile"] == profileUnsupported {
+		return nil, plugin.ErrUnsupported
+	}
 	session, err := p.Provider.Open(ctx, options)
 	if err != nil {
 		return nil, err
@@ -191,6 +209,11 @@ func (s profiledSession) Identity() plugin.Identity {
 func (s profiledSession) CheckPermissions(ctx context.Context, of plugin.SubAccount) (plugin.PermissionCheck, error) {
 	check := plugin.PermissionCheck{Limits: []string{"it is a test"}}
 	switch s.profile {
+	case profileMixed:
+		if of.SubAccountId != fakeprovider.SubAccountId {
+			return s.Session.CheckPermissions(ctx, of)
+		}
+		check.Missing = []string{"things:List"}
 	case profileAllowed:
 	case profileLacking:
 		check.Missing = []string{"things:List", "things:Count"}

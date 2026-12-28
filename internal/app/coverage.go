@@ -41,7 +41,7 @@ type TypeRow struct {
 	// FoundIn is the type that has it, where it is stored as a part of that or under that name.
 	FoundIn *string
 
-	// Reason says why it is not collected, where the plugin knows that.
+	// Reason says why it is not collected, where that is known.
 	Reason *string
 }
 
@@ -59,14 +59,20 @@ func (p *Plugin) Coverage() (Coverage, error) {
 	if said == nil || len(said.Types) == 0 {
 		return Coverage{}, fmt.Errorf("%w: %s; another version of the plugin can have one", ErrNoCoverage, Printable(descriptor.Key))
 	}
-	unlisted := collectedTypes(descriptor)
+	collected := collectedTypes(descriptor)
+	unlisted := maps.Clone(collected)
 	covered := Coverage{
 		ServiceProviderName: descriptor.ServiceProviderName, List: said.List, Hints: int(said.Hints), LeftOut: len(said.LeftOut),
 	}
 	for _, resourceType := range slices.Compact(slices.Sorted(slices.Values(said.Types))) {
-		row := TypeRow{ServiceProviderName: descriptor.ServiceProviderName, ResourceType: resourceType, Collected: unlisted[resourceType]}
-		if !row.Collected {
-			row.FoundIn, row.Reason = orNil(said.FoundIn[resourceType]), orNil(said.Gaps[resourceType])
+		row := TypeRow{ServiceProviderName: descriptor.ServiceProviderName, ResourceType: resourceType, Collected: collected[resourceType]}
+		other := said.FoundIn[resourceType]
+		switch {
+		case row.Collected:
+		case other != "" && !collected[other]:
+			row.Reason = new("the plugin says that it is found in " + other + ", which it does not collect")
+		default:
+			row.FoundIn, row.Reason = orNil(other), orNil(said.Gaps[resourceType])
 		}
 		delete(unlisted, resourceType)
 		covered.Types = append(covered.Types, row)

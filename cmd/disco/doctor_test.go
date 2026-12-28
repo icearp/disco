@@ -103,6 +103,7 @@ func TestDoctorAsJSON(t *testing.T) {
 			PrincipalId string
 			NotHeld     []permission
 			Limits      []string
+			NotAsked    []string
 		}
 	}
 	run := i.want(0, "doctor", "fake", "--profile", profileUnsure, "--output", asJSON)
@@ -115,24 +116,40 @@ func TestDoctorAsJSON(t *testing.T) {
 	if len(got.Permissions.NotHeld) != 1 || got.Permissions.NotHeld[0].Reason == nil || got.Permissions.NotHeld[0].Answer != "Unknown" {
 		t.Errorf("the permissions are %+v, want one unknown with its reason", got.Permissions.NotHeld)
 	}
-	// The plugin cannot ask with any other profile, and that must not read as nothing missing.
-	got.Permissions = nil
-	run = i.want(0, "doctor", "fake", "--output", asJSON)
-	if err := json.Unmarshal([]byte(run.stdout), &got); err != nil || got.Permissions != nil {
-		t.Errorf("printed %s, want no permissions: %v", run.stdout, err)
+	if len(got.Permissions.NotAsked) != 0 {
+		t.Errorf("the Sub Accounts %q were not asked about, want none", got.Permissions.NotAsked)
 	}
-	wantMatch(t, "stderr", run.stderr, `(?m)^warning: the permissions could not be checked`)
+}
+
+// Where the plugin cannot ask, that must not read as nothing missing, and it hides nothing
+// that is missing in another Sub Account.
+func TestDoctorOfAPluginThatCannotAsk(t *testing.T) {
+	t.Parallel()
+
+	i := install(t)
+	run := i.want(0, "doctor", "fake", "--output", asJSON)
+	wantMatch(t, "stdout", run.stdout, `"NotAsked":\["123456789012"\]`)
+	wantMatch(t, "stderr", run.stderr, `(?m)^warning: .* 123456789012 .*not be checked`)
+	if strings.Contains(run.stderr, "no missing permission") {
+		t.Errorf("doctor says that nothing is missing:\n%s", run.stderr)
+	}
+	run = i.want(exitError, "doctor", "fake", "--profile", profileMixed, "--sub-accounts", "2")
+	wantMatch(t, "stdout", run.stdout, `(?m)^123456789012 +things:List +Missing `)
+	wantMatch(t, "stderr", run.stderr, `(?m)^warning: .* 111122223333 .*not be checked`)
 }
 
 // Where the sign-in fails, the state of the plugin is still shown.
 func TestDoctorThatCannotSignIn(t *testing.T) {
 	t.Parallel()
 
-	run := install(t).want(exitError, "doctor", "fake", "--profile", profileRefused)
-	wantMatch(t, "stdout", run.stdout, `(?m)^Runs +yes$`)
-	wantMatch(t, "stderr", run.stderr, `(?m)^error: `)
-	if strings.Contains(run.stderr, "missing permission") {
-		t.Errorf("doctor speaks of permissions that it did not check:\n%s", run.stderr)
+	i := install(t)
+	for _, profile := range []string{profileRefused, profileUnsupported} {
+		run := i.want(exitError, "doctor", "fake", "--profile", profile)
+		wantMatch(t, "stdout", run.stdout, `(?m)^Runs +yes$`)
+		wantMatch(t, "stderr", run.stderr, `(?m)^error: `)
+		if strings.Contains(run.stderr, "missing permission") {
+			t.Errorf("doctor speaks of permissions that it did not check:\n%s", run.stderr)
+		}
 	}
 }
 
@@ -146,6 +163,9 @@ func TestDoctorCommandLinesThatAreWrong(t *testing.T) {
 		{"fake", "--profile", "a", "--profile", "b"},
 		{"fake", "--unknown", "a"},
 		{"--profile", "a"},
+		// What a script gives for a variable that is not set.
+		{""},
+		{"", "fake"},
 		{"fake", "--output", asCSV},
 	} {
 		if run := i.want(exitError, append([]string{"doctor"}, args...)...); run.stdout != "" || !strings.Contains(run.stderr, "error: ") {
@@ -173,6 +193,36 @@ func TestDoctorSaysHowToCheckTheBuild(t *testing.T) {
 		run := i.want(0, args...)
 		wantMatch(t, "stdout", run.stdout, `yes`)
 		wantMatch(t, "stderr", run.stderr, `(?m)^  gh attestation verify '.*/plugins/disco-fake/disco-fake' --repo icearp/disco-fake$`)
+	}
+}
+
+// A plugin that scan start refuses does not run.
+func TestDoctorOfAPluginWithAClash(t *testing.T) {
+	t.Parallel()
+
+	i := install(t)
+	i.env = append(i.env, clashVariable+"=1")
+	wantMatch(t, "stdout", i.want(exitError, "doctor").stdout, `(?m)^fake .* no$`)
+	wantMatch(t, "stdout", i.want(exitError, "doctor", "fake", "--profile", profileAllowed).stdout, `(?m)^Runs +no$`)
+}
+
+// An interrupt counts also where the plugin has answered and is only ending.
+func TestAnInterruptWhileThePluginEnds(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range [][]string{{"doctor"}, {"doctor", "fake", "--profile", profileAllowed}, {"coverage"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
+
+			i := install(t)
+			i.env = append(i.env, lingerVariable+"=1")
+			begun := i.begin(filepath.Join(i.bin, "disco"), args...)
+			i.awaitRunning()
+			interrupt(t, begun)
+			if run := begun.end(); run.code != exitInterrupted || run.stdout != "" {
+				t.Errorf("disco exited with %d and printed %q and\n%s", run.code, run.stdout, run.stderr)
+			}
+		})
 	}
 }
 

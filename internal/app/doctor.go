@@ -38,9 +38,14 @@ type PermissionRow struct {
 type Permissions struct {
 	PrincipalId string
 
-	// NotHeld are the permissions that are missing or not known, by Sub Account. Every other
-	// permission of a scan is one that the provider says the identity has.
+	// NotHeld are the permissions that are missing or not known, by Sub Account. In a Sub
+	// Account that is not in NotAsked, the provider says that the identity has every other
+	// permission of a scan.
 	NotHeld []PermissionRow
+
+	// NotAsked are the Sub Accounts in which the plugin cannot ask, so that nothing is known
+	// of the permissions there.
+	NotAsked []string
 
 	// Limits says what the provider's answer leaves out.
 	Limits []string
@@ -58,8 +63,7 @@ func (p Permissions) Count(answer string) int {
 }
 
 // CheckPermissions signs in with the plugin's options and asks which permissions of a scan
-// the identity lacks in each Sub Account that it sees. The error is plugin.ErrUnsupported
-// where the plugin cannot ask.
+// the identity lacks in each Sub Account that it sees.
 func (p *Plugin) CheckPermissions(ctx context.Context, options map[string]string) (checked Permissions, err error) {
 	descriptor := p.Provider.Descriptor()
 	session, err := p.Provider.Open(ctx, options)
@@ -74,6 +78,10 @@ func (p *Plugin) CheckPermissions(ctx context.Context, options map[string]string
 	}
 	for _, subAccount := range subAccounts {
 		answer, err := session.CheckPermissions(ctx, subAccount)
+		if errors.Is(err, plugin.ErrUnsupported) {
+			checked.NotAsked = append(checked.NotAsked, subAccount.SubAccountId)
+			continue
+		}
 		if err != nil {
 			return Permissions{}, fmt.Errorf("check the permissions in the Sub Account %s: %w", subAccount.SubAccountId, err)
 		}

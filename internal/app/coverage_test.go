@@ -19,12 +19,13 @@ import (
 type listing struct {
 	plugin.Provider
 
-	types []string
+	types   []string
+	foundIn map[string]string
 }
 
 func (l listing) Descriptor() plugin.Descriptor {
 	descriptor := l.Provider.Descriptor()
-	descriptor.Coverage = &plugin.Coverage{List: "a list", Types: l.types}
+	descriptor.Coverage = &plugin.Coverage{List: "a list", Types: l.types, FoundIn: l.foundIn}
 	return descriptor
 }
 
@@ -33,19 +34,39 @@ func (l listing) Descriptor() plugin.Descriptor {
 func TestCoverageCountsEachTypeOnce(t *testing.T) {
 	t.Parallel()
 
-	covered, err := (&app.Plugin{Provider: listing{fakeprovider.New(), []string{"Fake::Thing", "Fake::Thing", "Fake::Other"}}}).Coverage()
+	covered, err := (&app.Plugin{Provider: listing{fakeprovider.New(), []string{"Fake::Thing", "Fake::Thing", "Fake::Other"}, nil}}).Coverage()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []app.ServiceCoverage{{Service: "Fake", Types: 2, Collected: 1, NotCollected: 1}}; !slices.Equal(covered.Services(), want) || covered.Unlisted != 0 {
 		t.Errorf("counted %+v with %d not in the list, want %+v and none", covered.Services(), covered.Unlisted, want)
 	}
-	covered, err = (&app.Plugin{Provider: listing{fakeprovider.New(), []string{"Fake::Other"}}}).Coverage()
+	covered, err = (&app.Plugin{Provider: listing{fakeprovider.New(), []string{"Fake::Other"}, nil}}).Coverage()
 	if err != nil || covered.Unlisted != 1 || covered.Services()[0].Collected != 0 {
 		t.Errorf("counted %+v and the error %v, want one type that is not in the list", covered, err)
 	}
-	if _, err = (&app.Plugin{Provider: listing{fakeprovider.New(), nil}}).Coverage(); !errors.Is(err, app.ErrNoCoverage) {
+	if _, err = (&app.Plugin{Provider: listing{fakeprovider.New(), nil, nil}}).Coverage(); !errors.Is(err, app.ErrNoCoverage) {
 		t.Errorf("a list with no type gave the error %v, want ErrNoCoverage", err)
+	}
+}
+
+// A type that is said to be found in one that the plugin does not collect is not covered.
+func TestCoverageOfATypeThatIsFoundNowhere(t *testing.T) {
+	t.Parallel()
+
+	covered, err := (&app.Plugin{Provider: listing{
+		fakeprovider.New(),
+		[]string{"Fake::Part", "Fake::Thing", "Fake::Wrong", "Fake::Zone"},
+		map[string]string{"Fake::Part": "Fake::Thing", "Fake::Wrong": "Fake::Part", "Fake::Zone": "Fake::Thing"},
+	}}).Coverage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []app.ServiceCoverage{{Service: "Fake", Types: 4, Collected: 1, InAnother: 2, NotCollected: 1}}; !slices.Equal(covered.Services(), want) {
+		t.Errorf("counted %+v, want %+v", covered.Services(), want)
+	}
+	if wrong := covered.Types[2]; wrong.FoundIn != nil || wrong.Reason == nil {
+		t.Errorf("the row is %+v, want a reason and no other type", wrong)
 	}
 }
 

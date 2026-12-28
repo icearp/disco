@@ -74,8 +74,8 @@ func TestCoverageThatCannotBeShown(t *testing.T) {
 	if err := os.WriteFile(broken, []byte(strings.Repeat("no database ", 100)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if run := i.want(exitError, "coverage", "--db", broken); !strings.Contains(run.stdout, "Fake") {
-		t.Errorf("the figures of the plugin are left out where the database cannot be read:\n%s", run.stderr)
+	if run := i.want(exitError, "coverage", "--db", broken); !strings.Contains(run.stdout, "Fake") || strings.Contains(run.stderr, "No scan") {
+		t.Errorf("where the database cannot be read, disco printed %q and\n%s", run.stdout, run.stderr)
 	}
 	i.env = append(i.env, noCoverageVariable+"=yes")
 	i.want(exitError, "coverage", "fake")

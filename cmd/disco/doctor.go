@@ -58,6 +58,9 @@ func (p *program) checkAll(command *cobra.Command, args []string) error {
 	if err := command.Flags().Parse(args); err != nil {
 		return fmt.Errorf("%w; a plugin's own flags need its key, as in disco doctor aws", err)
 	}
+	if given := command.Flags().Args(); len(given) > 0 {
+		return fmt.Errorf("%q is no key of a plugin; give one, as in disco doctor aws, or none to check every plugin", given[0])
+	}
 	plugins, err := p.pluginsWith(app.NewRedactor())
 	if err != nil {
 		return err
@@ -71,9 +74,11 @@ func (p *program) checkAll(command *cobra.Command, args []string) error {
 	}
 	rows, failed := []checkedPlugin{}, error(nil)
 	for _, one := range all {
-		err = p.withPlugin(command.Context(), one.Key, func(*app.Plugin, app.Redactor, []plugin.Option) error { return nil })
-		if command.Context().Err() != nil {
-			return err
+		err = p.withPlugin(command.Context(), one.Key, func(_ *app.Plugin, _ app.Redactor, options []plugin.Option) error {
+			return fitsScan(one.Key, options)
+		})
+		if ended := command.Context().Err(); ended != nil {
+			return errors.Join(err, ended)
 		}
 		rows = append(rows, checkedPlugin{rowOf(one), err == nil})
 		failed = errors.Join(failed, err)
@@ -85,6 +90,15 @@ func (p *program) checkAll(command *cobra.Command, args []string) error {
 		p.sayBuildCheck(one)
 	}
 	return failed
+}
+
+// fitsScan gives an error where scan start would refuse the plugin's flags.
+func fitsScan(key string, options []plugin.Option) error {
+	flags := pflag.NewFlagSet("scan", pflag.ContinueOnError)
+	new(globals).add(flags)
+	new(asked).add(flags)
+	_, err := addOptions(flags, key, options, "")
+	return err
 }
 
 func (p *program) sayBuildCheck(one app.Installed) {
@@ -109,6 +123,9 @@ func (p *program) checkOne(command *cobra.Command, key string, args []string) er
 	found := oneChecked{checkedPlugin: checkedPlugin{rowOf(there), false}}
 	var misused error
 	err = p.withPlugin(command.Context(), key, func(running *app.Plugin, _ app.Redactor, options []plugin.Option) error {
+		if refused := fitsScan(key, options); refused != nil {
+			return refused
+		}
 		found.Runs = true
 		var chosen map[string]string
 		if chosen, misused = chooseIdentity(command.Flags(), key, args, options); misused != nil {
@@ -116,7 +133,10 @@ func (p *program) checkOne(command *cobra.Command, key string, args []string) er
 		}
 		return p.askPermissions(command.Context(), running, chosen, &found)
 	})
-	if misused != nil || command.Context().Err() != nil {
+	if ended := command.Context().Err(); ended != nil {
+		return errors.Join(err, ended)
+	}
+	if misused != nil {
 		return err
 	}
 	if printed := p.printChecked(found); printed != nil {
@@ -152,14 +172,9 @@ func chooseIdentity(flags *pflag.FlagSet, key string, args []string, options []p
 	return chosen, nil
 }
 
-// askPermissions fills in the permissions. It leaves them out, with a warning, for a plugin
-// that cannot ask.
+// askPermissions fills in the permissions, and settles the exit code.
 func (p *program) askPermissions(ctx context.Context, running *app.Plugin, chosen map[string]string, found *oneChecked) error {
 	permissions, err := running.CheckPermissions(ctx, chosen)
-	if errors.Is(err, plugin.ErrUnsupported) {
-		p.say("warning: the permissions could not be checked: %s", app.Plain(err))
-		return nil
-	}
 	if err != nil {
 		return err //nolint:wrapcheck // it says what was asked
 	}
@@ -219,10 +234,14 @@ func (p *program) sayPermissions(checked *shownPermissions) {
 		return
 	}
 	who := app.Printable(checked.PrincipalId)
-	if len(checked.NotHeld) == 0 {
-		p.say("%s reports no missing permission of %s.", app.Printable(checked.provider), who)
-	} else {
+	for _, subAccountId := range checked.NotAsked {
+		p.say("warning: the permissions of %s in the Sub Account %s could not be checked, because the plugin cannot ask for them", who, app.Printable(subAccountId))
+	}
+	switch {
+	case len(checked.NotHeld) > 0:
 		p.say("Permissions of %s. Missing: %s. Could not check: %s.", who, grouped(checked.Count(app.PermissionMissing)), grouped(checked.Count(app.PermissionUnknown)))
+	case len(checked.NotAsked) == 0:
+		p.say("%s reports no missing permission of %s.", app.Printable(checked.provider), who)
 	}
 	for _, limit := range checked.Limits {
 		p.say("note: %s", app.Printable(limit))
