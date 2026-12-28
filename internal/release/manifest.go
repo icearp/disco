@@ -27,13 +27,16 @@ var (
 type Keys []*ecdsa.PublicKey
 
 // Verify gives ErrSignature unless one of the keys made the signature, in ASN.1 DER, of
-// exactly the bytes of the manifest. A key that is not on the curve P-384 is an error.
+// exactly the bytes of the manifest. It gives another error where any of the keys is not
+// on the curve P-384.
 func (k Keys) Verify(manifest, signature []byte) error {
-	sum := sha512.Sum384(manifest)
 	for _, key := range k {
 		if key.Curve != elliptic.P384() {
 			return fmt.Errorf("a trusted key is on the curve %s, and it must be on P-384", key.Curve.Params().Name)
 		}
+	}
+	sum := sha512.Sum384(manifest)
+	for _, key := range k {
 		if ecdsa.VerifyASN1(key, sum[:], signature) {
 			return nil
 		}
@@ -80,9 +83,9 @@ var (
 	sha256Form   = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
-// Parse reads a manifest, and gives ErrManifest for one that is not whole. It does not
-// look at the signature. The caller checks Name and ContractVersion, for which it has
-// rules of its own.
+// Parse reads a manifest, and gives ErrManifest for one that lacks a field or has one that
+// is not of its form. It does not look at the signature. Of Name and ContractVersion it
+// asks only that they are there: the caller has the rules for their form.
 func Parse(text []byte) (Manifest, error) {
 	var manifest Manifest
 	if err := json.Unmarshal(text, &manifest); err != nil {
@@ -91,6 +94,9 @@ func Parse(text []byte) (Manifest, error) {
 	if !versionForm.MatchString(manifest.Version) {
 		return Manifest{}, fmt.Errorf("%w: its Version is %q, which is not of the form MAJOR.MINOR.PATCH", ErrManifest, manifest.Version)
 	}
+	if manifest.Name == "" || manifest.ContractVersion == "" || len(manifest.Archives) == 0 {
+		return Manifest{}, fmt.Errorf("%w: it lacks its Name, its ContractVersion or its Archives", ErrManifest)
+	}
 	platforms := map[string]bool{}
 	for _, archive := range manifest.Archives {
 		platform := archive.OS + "/" + archive.Arch
@@ -98,6 +104,9 @@ func Parse(text []byte) (Manifest, error) {
 			return Manifest{}, fmt.Errorf("%w: it has two archives for %q", ErrManifest, platform)
 		}
 		platforms[platform] = true
+		if archive.OS == "" || archive.Arch == "" {
+			return Manifest{}, fmt.Errorf("%w: it has an archive with no OS or no Arch", ErrManifest)
+		}
 		if !fileNameForm.MatchString(archive.FileName) {
 			return Manifest{}, fmt.Errorf("%w: its archive for %q has the FileName %q, which is not a plain name that ends in .tar.gz", ErrManifest, platform, archive.FileName)
 		}

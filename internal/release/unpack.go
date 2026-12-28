@@ -14,9 +14,12 @@ import (
 )
 
 var (
-	// ErrArchive is the error for an archive that is not the one of the manifest, or that
-	// does not hold what the manifest says.
+	// ErrArchive is the error for an archive whose SHA-256 is not the one of the manifest.
 	ErrArchive = errors.New("the archive is not the one that the manifest names")
+
+	// ErrContent is the error for an archive that the manifest does name, and that is not
+	// what a release must hold.
+	ErrContent = errors.New("the archive does not hold the plugin that its manifest describes")
 
 	// ErrTooLarge is the error for an archive over MaxArchiveBytes, packed or unpacked.
 	ErrTooLarge = errors.New("the archive is too large")
@@ -42,7 +45,7 @@ func (a Archive) unpack(ctx context.Context, key string, archive io.ReadSeeker, 
 	if _, err := archive.Seek(0, io.SeekStart); err != nil {
 		return fmt.Errorf("read the archive: %w", err)
 	}
-	sum, err := copyHashed(io.Discard, &limited{ctx: ctx, from: archive, left: most})
+	sum, err := copyHashed(io.Discard, atMost(most, fromFile(ctx, archive)))
 	if err != nil {
 		return fmt.Errorf("read the archive: %w", err)
 	}
@@ -52,76 +55,115 @@ func (a Archive) unpack(ctx context.Context, key string, archive io.ReadSeeker, 
 	if _, err = archive.Seek(0, io.SeekStart); err != nil {
 		return fmt.Errorf("read the archive again: %w", err)
 	}
-	unpacked, err := gzip.NewReader(archive)
-	if err != nil {
-		return fmt.Errorf("%w: it is not a gzip file: %w", ErrArchive, err)
+	sum, err = copyExecutable(ctx, "disco-"+key, archive, to, most)
+	if _, failed := errors.AsType[outside](err); failed || errors.Is(err, ErrTooLarge) {
+		return fmt.Errorf("unpack the archive: %w", err)
 	}
-	files := tar.NewReader(&limited{ctx: ctx, from: unpacked, left: most})
-	// The holes of a sparse file are not in the archive: the tar reader makes them, so what
-	// comes out of it needs the limit as well.
-	sum, err = copyExecutable("disco-"+key, files, &limited{ctx: ctx, from: files, left: most}, to)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrContent, err)
 	}
 	if sum != a.ExecutableSHA256 {
-		return fmt.Errorf("%w: the SHA-256 of the executable in it is %s, and the manifest has %s", ErrArchive, sum, a.ExecutableSHA256)
+		return fmt.Errorf("%w: the SHA-256 of the executable in it is %s, and the manifest has %s", ErrContent, sum, a.ExecutableSHA256)
 	}
 	return nil
 }
 
-// copyExecutable copies the one file with the name from content, which reads the file that
-// files is at, and returns its SHA-256.
-func copyExecutable(name string, files *tar.Reader, content io.Reader, to io.Writer) (sum string, err error) {
+// copyExecutable copies the one file with the name out of an archive, and returns its
+// SHA-256.
+func copyExecutable(ctx context.Context, name string, archive io.Reader, to io.Writer, most int64) (sum string, err error) {
+	unpacked, err := gzip.NewReader(fromFile(ctx, archive))
+	if err != nil {
+		return "", fmt.Errorf("it is not a gzip file: %w", err)
+	}
+	files := tar.NewReader(atMost(most, unpacked))
+	// The holes of a sparse file are not in the archive: the tar reader makes them, so what
+	// comes out of it needs the limit and the context as well.
+	content := atMost(most, until(ctx, files))
 	for {
 		file, err := files.Next()
 		switch {
 		case errors.Is(err, io.EOF) && sum == "":
-			return "", fmt.Errorf("%w: it has no file %s at its top", ErrArchive, name)
+			return "", fmt.Errorf("it has no file %s at its top", name)
 		case errors.Is(err, io.EOF):
 			return sum, nil
-		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-			return "", fmt.Errorf("unpack the archive: %w", err)
 		case err != nil:
-			return "", fmt.Errorf("%w: it cannot be unpacked: %w", ErrArchive, err)
+			return "", fmt.Errorf("it is no whole tar file: %w", err)
 		case file.Typeflag == tar.TypeSymlink, file.Typeflag == tar.TypeLink, !filepath.IsLocal(file.Name):
-			return "", fmt.Errorf("%w: it has the link or the path outside %q", ErrArchive, file.Name)
+			return "", fmt.Errorf("it has the link or the path outside %q", file.Name)
 		case path.Clean(file.Name) != name:
 			continue
 		case file.Typeflag != tar.TypeReg:
-			return "", fmt.Errorf("%w: %s in it is not a regular file", ErrArchive, name)
+			return "", fmt.Errorf("%s in it is not a regular file", name)
 		case sum != "":
-			return "", fmt.Errorf("%w: it has the file %s twice", ErrArchive, name)
+			return "", fmt.Errorf("it has the file %s twice", name)
 		}
 		if sum, err = copyHashed(to, content); err != nil {
-			return "", fmt.Errorf("unpack %s: %w", name, err)
+			return "", fmt.Errorf("copy %s out of it: %w", name, err)
 		}
 	}
 }
 
 // copyHashed copies everything, and returns its SHA-256 in lower-case hexadecimal.
-func copyHashed(to io.Writer, from io.Reader) (string, error) {
+func copyHashed(to io.Writer, content io.Reader) (string, error) {
 	hash := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(hash, to), from); err != nil {
+	write := writer(func(text []byte) (int, error) {
+		count, err := to.Write(text)
+		return count, asOutside(err)
+	})
+	if _, err := io.Copy(io.MultiWriter(hash, write), content); err != nil {
 		return "", err //nolint:wrapcheck // the callers say what was copied
 	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-// limited reads until the context ends or more than left bytes have come. Either is an
-// error, where io.LimitedReader ends as a file does that is shorter.
-type limited struct {
-	ctx  context.Context //nolint:containedctx // it is the context of one call of Unpack
-	from io.Reader
-	left int64
+// outside is an error that says nothing of what the archive holds: one of the file that
+// it is read from or of the one that is written, or the end of the context.
+type outside struct{ error }
+
+func (o outside) Unwrap() error { return o.error }
+
+// asOutside returns an error as one from outside. The end of a file is none.
+func asOutside(err error) error {
+	if err == nil || errors.Is(err, io.EOF) {
+		return err
+	}
+	return outside{err}
 }
 
-func (l *limited) Read(into []byte) (int, error) {
-	if err := l.ctx.Err(); err != nil {
-		return 0, err //nolint:wrapcheck // the callers say what was read
-	}
-	count, err := l.from.Read(into)
-	if l.left -= int64(count); l.left < 0 {
-		return 0, ErrTooLarge
-	}
-	return count, err //nolint:wrapcheck // a reader passes on what its reader says
+type (
+	reader func([]byte) (int, error)
+	writer func([]byte) (int, error)
+)
+
+func (r reader) Read(into []byte) (int, error)  { return r(into) }
+func (w writer) Write(text []byte) (int, error) { return w(text) }
+
+// until reads until the context ends.
+func until(ctx context.Context, source io.Reader) io.Reader {
+	return reader(func(into []byte) (int, error) {
+		if err := ctx.Err(); err != nil {
+			return 0, outside{err}
+		}
+		return source.Read(into)
+	})
+}
+
+// fromFile reads the file of an archive.
+func fromFile(ctx context.Context, file io.Reader) io.Reader {
+	return until(ctx, reader(func(into []byte) (int, error) {
+		count, err := file.Read(into)
+		return count, asOutside(err)
+	}))
+}
+
+// atMost gives ErrTooLarge once more bytes have come, where io.LimitReader ends as a file
+// does that is shorter.
+func atMost(left int64, source io.Reader) io.Reader {
+	return reader(func(into []byte) (int, error) {
+		count, err := source.Read(into)
+		if left -= int64(count); left < 0 {
+			return 0, ErrTooLarge
+		}
+		return count, err //nolint:wrapcheck // a reader passes on what its reader says
+	})
 }

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -113,21 +114,25 @@ func TestAnArchiveThatIsRefused(t *testing.T) {
 			// the SHA-256 of nothing.
 			for _, named := range []string{program, ""} {
 				packed, archive := pack(t, named, files...)
-				if err := archive.Unpack(t.Context(), "zoo", bytes.NewReader(packed), &bytes.Buffer{}); !errors.Is(err, release.ErrArchive) {
-					t.Errorf("Unpack gave the error %v, want release.ErrArchive", err)
+				if err := archive.Unpack(t.Context(), "zoo", bytes.NewReader(packed), &bytes.Buffer{}); !errors.Is(err, release.ErrContent) {
+					t.Errorf("Unpack gave the error %v, want release.ErrContent", err)
 				}
 			}
 		})
 	}
-	whole, _ := pack(t, program, executable)
+	random := make([]byte, 100_000)
+	if _, err := rand.Read(random); err != nil {
+		t.Fatal(err)
+	}
+	whole, _ := pack(t, program, file{"disco-zoo", string(random), tar.TypeReg})
 	for name, content := range map[string][]byte{
-		"NotGzip": []byte(program), "CutOff": whole[:len(whole)/4], "NotTar": zip(t, []byte(strings.Repeat("text", 1000))),
+		"NotGzip": []byte(program), "Nothing": {}, "CutOffAtItsStart": whole[:100], "CutOffInTheExecutable": whole[:len(whole)/2], "NotTar": zip(t, []byte(strings.Repeat("text", 1000))),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			archive := release.Archive{SHA256: sumOf(content), ExecutableSHA256: sumOf([]byte(program))}
-			if err := archive.Unpack(t.Context(), "zoo", bytes.NewReader(content), &bytes.Buffer{}); !errors.Is(err, release.ErrArchive) {
-				t.Errorf("Unpack gave the error %v, want release.ErrArchive", err)
+			if err := archive.Unpack(t.Context(), "zoo", bytes.NewReader(content), &bytes.Buffer{}); !errors.Is(err, release.ErrContent) {
+				t.Errorf("Unpack gave the error %v, want release.ErrContent", err)
 			}
 		})
 	}
@@ -255,17 +260,19 @@ func TestUnpackStopsWithItsContext(t *testing.T) {
 	// An interrupt says nothing of the archive.
 	ctx, cancel = context.WithCancel(t.Context())
 	again := &readTwice{Reader: bytes.NewReader(packed), second: cancel}
-	if err := archive.Unpack(ctx, "zoo", again, &bytes.Buffer{}); !errors.Is(err, context.Canceled) || errors.Is(err, release.ErrArchive) {
+	if err := archive.Unpack(ctx, "zoo", again, &bytes.Buffer{}); !errors.Is(err, context.Canceled) || errors.Is(err, release.ErrContent) {
 		t.Errorf("a context that ended once the archive was checked gave the error %v, want context.Canceled alone", err)
 	}
 }
 
-// readTwice calls its function when it is put back to its start for the second time.
+// readTwice calls its function when it is put back to its start for the second time, and
+// gives the error from then on where it has one.
 type readTwice struct {
 	*bytes.Reader
 
 	seeks  int
 	second func()
+	err    error
 }
 
 func (r *readTwice) Seek(offset int64, whence int) (int64, error) {
@@ -274,3 +281,32 @@ func (r *readTwice) Seek(offset int64, whence int) (int64, error) {
 	}
 	return r.Reader.Seek(offset, whence)
 }
+
+func (r *readTwice) Read(into []byte) (int, error) {
+	if r.seeks >= 2 && r.err != nil {
+		return 0, r.err
+	}
+	return r.Reader.Read(into)
+}
+
+// A disk that cannot be read, or that is full, says nothing of the archive.
+func TestAFaultThatIsNotTheArchives(t *testing.T) {
+	t.Parallel()
+
+	packed, archive := pack(t, program, file{"disco-zoo", program, tar.TypeReg})
+	fault := errors.New("a fault of the disk")
+	unread := &readTwice{Reader: bytes.NewReader(packed), second: func() {}, err: fault}
+	for name, err := range map[string]error{
+		"reading": archive.Unpack(t.Context(), "zoo", unread, &bytes.Buffer{}),
+		"writing": archive.Unpack(t.Context(), "zoo", bytes.NewReader(packed), full{fault}),
+	} {
+		if !errors.Is(err, fault) || errors.Is(err, release.ErrArchive) || errors.Is(err, release.ErrContent) {
+			t.Errorf("a fault in %s gave the error %v, want that fault alone", name, err)
+		}
+	}
+}
+
+// full is a writer that takes nothing.
+type full struct{ err error }
+
+func (f full) Write([]byte) (int, error) { return 0, f.err }

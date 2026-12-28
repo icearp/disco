@@ -82,6 +82,11 @@ func TestAKeyOnAnotherCurveIsNotTrusted(t *testing.T) {
 	if err := (release.Keys{&key.PublicKey}).Verify([]byte("{}"), sign(t, key, "{}")); err == nil {
 		t.Error("Verify trusted a key on the curve P-256")
 	}
+	// Nor does it stay unseen behind a key that is right.
+	good := newKey(t, elliptic.P384())
+	if err := (release.Keys{&good.PublicKey, &key.PublicKey}).Verify([]byte("{}"), sign(t, good, "{}")); err == nil {
+		t.Error("Verify gave no error for a second key on the curve P-256")
+	}
 }
 
 const (
@@ -127,6 +132,11 @@ func TestAManifestThatIsRefused(t *testing.T) {
 		"NotJSON":             {`{"Name"`, `{Name`},
 		"MoreThanOneValue":    {`]}`, `]} {}`},
 		"TwoVersions":         {`"Version": "1.20.3"`, `"Version": "1.20.3", "Version": "9.0.0"`},
+		"NoName":              {`"Name": "zoo", `, ``},
+		"NoContractVersion":   {`"ContractVersion": "0.1", `, ``},
+		"AWrongName":          {`"Archives"`, `"archives"`},
+		"NoOS":                {`{"OS": "linux", "Arch": "arm64"`, `{"Arch": "arm64"`},
+		"NoArch":              {`"Arch": "arm64", `, ``},
 		"NoVersion":           {`"Version": "1.20.3", `, ``},
 		"AVersionWithAV":      {`"1.20.3"`, `"v1.20.3"`},
 		"ATwoPartVersion":     {`"1.20.3"`, `"1.20"`},
