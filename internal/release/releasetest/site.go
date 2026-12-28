@@ -94,18 +94,19 @@ func (s *Site) leadTo(address string) http.HandlerFunc {
 		}
 		defer there.Close() //nolint:errcheck // the test sees what did not come
 		answer.WriteHeader(http.StatusOK)
-		here, _, err := http.NewResponseController(answer).Hijack()
+		here, read, err := http.NewResponseController(answer).Hijack()
 		if err != nil {
 			return
 		}
 		defer here.Close() //nolint:errcheck // as above
 		done := make(chan struct{}, 2)
-		for _, pair := range [][2]net.Conn{{here, there}, {there, here}} {
-			go func() {
-				io.Copy(pair[0], pair[1]) //nolint:errcheck,gosec // as above
-				done <- struct{}{}
-			}()
+		pass := func(to io.Writer, from io.Reader) {
+			io.Copy(to, from) //nolint:errcheck,gosec // as above
+			done <- struct{}{}
 		}
+		go pass(here, there)
+		// The server can have read the start of what the caller sent after the answer.
+		go pass(there, read)
 		<-done
 	}
 }
