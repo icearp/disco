@@ -116,6 +116,7 @@ type scriptedSession struct {
 	partitions  func() ([]plugin.Partition, error)
 	subAccounts func(plugin.Partition) ([]plugin.SubAccount, error)
 	regions     func(plugin.SubAccount) ([]plugin.Region, error)
+	permissions func(plugin.SubAccount) (plugin.PermissionCheck, error)
 	collect     func(ctx context.Context, u plugin.Unit, yield func(plugin.Record, error) bool)
 	closed      func() error
 }
@@ -141,6 +142,13 @@ func (s scriptedSession) Regions(_ context.Context, a plugin.SubAccount) ([]plug
 		return nil, nil
 	}
 	return s.regions(a)
+}
+
+func (s scriptedSession) CheckPermissions(_ context.Context, a plugin.SubAccount) (plugin.PermissionCheck, error) {
+	if s.permissions == nil {
+		return plugin.PermissionCheck{}, nil
+	}
+	return s.permissions(a)
 }
 
 func (s scriptedSession) Collect(ctx context.Context, u plugin.Unit) iter.Seq2[plugin.Record, error] {
@@ -431,6 +439,8 @@ func TestJSONLinesPluginListsNothingAsAnEmptyList(t *testing.T) {
 	core.want(`{"id":3,"subAccounts":[]}`)
 	core.send(`{"id":4,"op":"regions"}`)
 	core.want(`{"id":4,"regions":[]}`)
+	core.send(`{"id":5,"op":"checkPermissions"}`)
+	core.want(`{"id":5,"permissionCheck":{}}`)
 }
 
 func exampleIdentityWithID(id int) string {
@@ -759,6 +769,8 @@ func TestJSONLinesCoreWritesTheWireExample(t *testing.T) {
 			write(`{"id":%d,"end":true,"complete":true,"records":1}`, id)
 		case "partitions", "subAccounts", "regions":
 			write(`{"id":%d,"%s":[]}`, id, op)
+		case "checkPermissions":
+			write(`{"id":%d,"permissionCheck":{"Missing":["ec2:DescribeInstances"]}}`, id)
 		case "close":
 			write(`{"id":%d,"end":true,"records":0}`, id)
 		}
@@ -782,16 +794,20 @@ func TestJSONLinesCoreWritesTheWireExample(t *testing.T) {
 		t.Errorf("the stream gave %#v, want %#v", got, want)
 	}
 
-	if _, err := opened.Partitions(t.Context()); err != nil {
+	if _, err = opened.Partitions(t.Context()); err != nil {
 		t.Errorf("Partitions: %v", err)
 	}
-	if _, err := opened.SubAccounts(t.Context(), plugin.Partition{PartitionId: "aws"}); err != nil {
+	if _, err = opened.SubAccounts(t.Context(), plugin.Partition{PartitionId: "aws"}); err != nil {
 		t.Errorf("SubAccounts: %v", err)
 	}
-	if _, err := opened.Regions(t.Context(), plugin.SubAccount{SubAccountId: "123456789012"}); err != nil {
+	if _, err = opened.Regions(t.Context(), plugin.SubAccount{SubAccountId: "123456789012"}); err != nil {
 		t.Errorf("Regions: %v", err)
 	}
-	if err := opened.Close(); err != nil {
+	checked, err := opened.CheckPermissions(t.Context(), plugin.SubAccount{SubAccountId: "123456789012"})
+	if err != nil || !slices.Equal(checked.Missing, []string{"ec2:DescribeInstances"}) {
+		t.Errorf("CheckPermissions gave %+v and the error %v", checked, err)
+	}
+	if err = opened.Close(); err != nil {
 		t.Errorf("Close: %v", err)
 	}
 
@@ -803,7 +819,8 @@ func TestJSONLinesCoreWritesTheWireExample(t *testing.T) {
 		`{"id":4,"op":"partitions"}`,
 		`{"id":5,"op":"subAccounts","partition":{"PartitionId":"aws"}}`,
 		`{"id":6,"op":"regions","subAccount":{"SubAccountId":"123456789012"}}`,
-		`{"id":7,"op":"close"}`,
+		`{"id":7,"op":"checkPermissions","subAccount":{"SubAccountId":"123456789012"}}`,
+		`{"id":8,"op":"close"}`,
 	}
 	if got := played.wrote(); !slices.Equal(got, want) {
 		t.Errorf("the core wrote\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -1104,6 +1121,8 @@ func TestJSONLinesAnswerWithoutItsAnswer(t *testing.T) {
 			write(`{"id":%d,"regions":[]}`, id)
 		case "regions":
 			write(`{"id":%d,"end":true,"records":0}`, id)
+		case "checkPermissions":
+			write(`{"id":%d,"regions":[]}`, id)
 		case "close":
 			write(`{"id":%d}`, id)
 		}
@@ -1118,6 +1137,9 @@ func TestJSONLinesAnswerWithoutItsAnswer(t *testing.T) {
 	}
 	if got, err := opened.Regions(within(t), plugin.SubAccount{}); !isBroken(err) {
 		t.Errorf("Regions gave %v and %v, want an error of code Internal", got, err)
+	}
+	if got, err := opened.CheckPermissions(within(t), plugin.SubAccount{}); !isBroken(err) {
+		t.Errorf("CheckPermissions gave %v and %v, want an error of code Internal", got, err)
 	}
 	if err := opened.Close(); !isBroken(err) {
 		t.Errorf("Close gave %v, want an error of code Internal", err)
@@ -1736,6 +1758,27 @@ func (s untilCancelled) Regions(ctx context.Context, _ plugin.SubAccount) ([]plu
 	return nil, s.wait(ctx)
 }
 
+func (s untilCancelled) CheckPermissions(ctx context.Context, _ plugin.SubAccount) (plugin.PermissionCheck, error) {
+	return plugin.PermissionCheck{}, s.wait(ctx)
+}
+
+// A plugin built before the contract had this call answers it as an op that it does not
+// know, and the core gets the error that says so.
+func TestJSONLinesPluginWithoutPermissionChecks(t *testing.T) {
+	t.Parallel()
+
+	played := dial(t, func(id int, op, _ string, write func(string, ...any), _ func()) {
+		if op == "open" {
+			write(identityLine, id)
+			return
+		}
+		write(`{"id":%d,"end":true,"error":"Unsupported","records":0}`, id)
+	})
+	if _, err := played.open().CheckPermissions(within(t), plugin.SubAccount{}); !errors.Is(err, plugin.ErrUnsupported) {
+		t.Errorf("CheckPermissions gave %v, want ErrUnsupported", err)
+	}
+}
+
 // TestJSONLinesPluginCancelsAList covers a cancel for a request that lists: the provider
 // gets a context that the cancel ends.
 func TestJSONLinesPluginCancelsAList(t *testing.T) {
@@ -1754,7 +1797,7 @@ func TestJSONLinesPluginCancelsAList(t *testing.T) {
 	core.send(`{"id":1,"op":"open"}`)
 	core.want(`{"id":1,"identity":{}}`)
 
-	for id, op := range map[int]string{2: "partitions", 3: "subAccounts", 4: "regions"} {
+	for id, op := range map[int]string{2: "partitions", 3: "subAccounts", 4: "regions", 5: "checkPermissions"} {
 		core.send(fmt.Sprintf(`{"id":%d,"op":"%s"}`, id, op))
 		select {
 		case <-asked:

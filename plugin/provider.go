@@ -43,6 +43,33 @@ type Descriptor struct {
 	// element is a finished document in the provider's own form, within the provider's
 	// limit on its size. A scan needs all of them.
 	Policies []string `json:"Policies,omitempty"`
+
+	// Coverage compares the catalog with a published list of the provider's resource
+	// types. It is nil where the plugin has no such list.
+	Coverage *Coverage `json:"Coverage,omitempty"`
+}
+
+// Coverage compares a catalog with a published list of the provider's resource types.
+type Coverage struct {
+	// List names the list, with its date or version.
+	List string `json:"List,omitempty"`
+
+	// Types are the resource types of the list.
+	Types []string `json:"Types,omitempty"`
+
+	// FoundIn says, for a type of the list that the catalog does not name, which type of
+	// the catalog has it: as a part of its resources, or under another name.
+	FoundIn map[string]string `json:"FoundIn,omitempty"`
+
+	// Gaps says why a type of the list is not collected, where that is known.
+	Gaps map[string]string `json:"Gaps,omitempty"`
+
+	// Hints is how many hand-written exceptions the collectors were generated with.
+	Hints int32 `json:"Hints,omitempty"`
+
+	// LeftOut are the read-only operations that the plugin never calls, because their
+	// answer holds a secret.
+	LeftOut []string `json:"LeftOut,omitempty"`
 }
 
 // Option is one provider flag of a scan.
@@ -142,6 +169,11 @@ type Session interface {
 	// Regions lists the Regions of one Sub Account.
 	Regions(ctx context.Context, a SubAccount) ([]Region, error)
 
+	// CheckPermissions asks the provider which permissions of a scan of the whole catalog
+	// the identity lacks in one Sub Account. The error is ErrUnsupported where the
+	// provider has no such question.
+	CheckPermissions(ctx context.Context, a SubAccount) (PermissionCheck, error)
+
 	// Collect runs one scan unit and yields its records in order. The last record of a
 	// listing that was whole is a Complete. A stream that ends without one is not
 	// complete. An error ends the stream.
@@ -222,6 +254,18 @@ type Region struct {
 
 	// AvailabilityZones are the zones of the Region.
 	AvailabilityZones []string `json:"AvailabilityZones,omitempty"`
+}
+
+// PermissionCheck is what the provider says about the permissions of an identity.
+type PermissionCheck struct {
+	// Missing are the permissions that the identity does not have.
+	Missing []string `json:"Missing,omitempty"`
+
+	// Unknown holds the permissions that the provider gave no clear answer for, with why.
+	Unknown map[string]string `json:"Unknown,omitempty"`
+
+	// Limits says, for a reader, what the provider's answer leaves out.
+	Limits []string `json:"Limits,omitempty"`
 }
 
 // Unit is one scan unit: one collector run in one scope.
