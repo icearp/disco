@@ -62,26 +62,21 @@ type Installed struct {
 	Executable string
 	SHA256     string
 
+	// Source is the GitHub repository that the plugin is from. It is empty where disco does
+	// not know it.
+	Source string
+
 	// Unverified says why the plugin is not first-party. It is nil for one that is.
 	Unverified error
 }
 
-// Source returns the repository that the plugin is from, where disco knows it. Only a
-// first-party plugin has a signature for its key, and its repository follows from that.
-func (i Installed) Source() string {
-	if i.Unverified != nil {
-		return ""
-	}
-	return "icearp/disco-" + i.Key
-}
-
 // Inspect looks at the plugin with the key and does not start it.
 func (p Plugins) Inspect(key string) (Installed, error) {
-	if !pluginKey.MatchString(key) {
-		return Installed{}, fmt.Errorf("%w: %q; a key has lower-case letters, digits and single hyphens, as in aws", ErrPluginKey, Printable(key))
+	if err := checkKey(key); err != nil {
+		return Installed{}, err
 	}
 	executable := p.executable(key)
-	if err := canRun(key, executable); err != nil {
+	if err := p.canRun(key, executable); err != nil {
 		return Installed{}, err
 	}
 	sum, err := sha256OfFile(executable)
@@ -92,7 +87,21 @@ func (p Plugins) Inspect(key string) (Installed, error) {
 		return Installed{}, fmt.Errorf("read the plugin %s, whose SHA-256 each scan records: %w", key, err)
 	}
 	version, unverified := p.verify(key, filepath.Dir(executable), sum)
-	return Installed{Key: key, Version: version, Executable: executable, SHA256: sum, Unverified: unverified}, nil
+	there := Installed{Key: key, Version: version, Executable: executable, SHA256: sum, Unverified: unverified}
+	source, err := p.sourceOf(key)
+	if err != nil && !errors.Is(err, ErrUnknownSource) {
+		p.Log.Warn("could not tell where a plugin is from", "error", err)
+	}
+	there.Source = string(source)
+	return there, nil
+}
+
+// checkKey gives ErrPluginKey for what cannot be a plugin's key.
+func checkKey(key string) error {
+	if !pluginKey.MatchString(key) {
+		return fmt.Errorf("%w: %q; a key has lower-case letters, digits and single hyphens, as in aws", ErrPluginKey, Printable(key))
+	}
+	return nil
 }
 
 // List inspects every plugin in the plugin folder, in the order of their keys. One that
@@ -199,12 +208,18 @@ func (p papers) signedBy(keys Keys) error {
 	return keys.Verify(p.manifest, p.signature) //nolint:wrapcheck // the caller names the plugin
 }
 
-// forPlugin reads the manifest, which must be that of the plugin with the key, and finds
-// the archive for this machine.
+// forPlugin reads the manifest, which must be that of the plugin with the key, or of any
+// plugin where the key is empty, and finds the archive for this machine.
 func (p papers) forPlugin(key string) (release.Manifest, release.Archive, error) {
 	manifest, err := release.Parse(p.manifest)
 	if err != nil {
 		return release.Manifest{}, release.Archive{}, err //nolint:wrapcheck // the caller names the plugin
+	}
+	if key == "" {
+		key = manifest.Name
+	}
+	if err = checkKey(manifest.Name); err != nil {
+		return release.Manifest{}, release.Archive{}, err
 	}
 	if manifest.Name != key {
 		return release.Manifest{}, release.Archive{}, fmt.Errorf("%w: it names %q and not %s", ErrOtherName, Printable(manifest.Name), key)

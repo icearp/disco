@@ -129,6 +129,9 @@ func (m Manifest) For(goos, goarch string) (Archive, error) {
 	return Archive{}, fmt.Errorf("%w: %s %s, %s/%s", ErrPlatform, m.Name, m.Version, goos, goarch)
 }
 
+// IsVersion reports whether a text is of the form that Parse asks of a version.
+func IsVersion(text string) bool { return versionForm.MatchString(text) }
+
 // Older reports whether a version comes before another. Both are of the form that Parse
 // asks for.
 func Older(version, than string) bool {

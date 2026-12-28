@@ -44,11 +44,12 @@ func sumOf(content []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Pack returns an archive that holds the executable of the plugin with the name.
+// Pack returns an archive that holds the executable of the plugin with the name. It is not
+// compressed, which takes the race detector most of a test's time for an executable.
 func Pack(tb testing.TB, name string, executable []byte) []byte {
 	tb.Helper()
 	var packed bytes.Buffer
-	zipped, err := gzip.NewWriterLevel(&packed, gzip.BestSpeed)
+	zipped, err := gzip.NewWriterLevel(&packed, gzip.NoCompression)
 	if err != nil {
 		tb.Fatal(err)
 	}
