@@ -160,10 +160,14 @@ func (d download) archive(ctx context.Context, found offer) (*os.File, error) {
 }
 
 // sourceOf returns the repository that is recorded beside the installed plugin with the
-// key. It gives ErrUnknownSource where none is.
+// key. Where none is, a plugin that the project signed is the project's: disco may have got
+// the key after the install. Any other gives ErrUnknownSource.
 func (p Plugins) sourceOf(key string) (release.Repository, error) {
 	text, err := readSmall(filepath.Join(p.folderOf(key), sourceFile))
 	if errors.Is(err, fs.ErrNotExist) {
+		if read, unread := readPapers(p.folderOf(key)); unread == nil && read.signedBy(p.Keys) == nil {
+			return release.Repository(firstPartyPrefix + key), nil
+		}
 		return "", fmt.Errorf("%w: %s", ErrUnknownSource, key)
 	}
 	if err != nil {
@@ -174,6 +178,24 @@ func (p Plugins) sourceOf(key string) (release.Repository, error) {
 		return "", fmt.Errorf("read which repository the plugin %s is from, in its file %s: %w", key, sourceFile, err)
 	}
 	return repository, nil
+}
+
+// afresh says which command installs the plugin with the key again, from the publisher
+// that it is from.
+func (p Plugins) afresh(key string) string {
+	repository, err := p.sourceOf(key)
+	if err != nil {
+		return "disco does not know where it is from, so run disco uninstall " + key + ", and then disco install " + key + " --from with the archive of a release, or disco install " + key + " for the plugin of disco's own project"
+	}
+	// An upgrade wants to know which version it replaces.
+	if _, err = p.statedVersion(key); err == nil {
+		return "run disco upgrade " + key
+	}
+	name := string(repository)
+	if name == firstPartyPrefix+key {
+		name = key
+	}
+	return "run disco uninstall " + key + " and then disco install " + name
 }
 
 // originOf returns where a release of an installed plugin comes from. One that disco does

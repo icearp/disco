@@ -76,7 +76,7 @@ func (p Plugins) Inspect(key string) (Installed, error) {
 		return Installed{}, err
 	}
 	executable := p.executable(key)
-	if err := canRun(key, executable); err != nil {
+	if err := p.canRun(key, executable); err != nil {
 		return Installed{}, err
 	}
 	sum, err := sha256OfFile(executable)

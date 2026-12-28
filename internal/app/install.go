@@ -282,10 +282,13 @@ func (p Plugins) notInstalled(key, name string, source origin) error {
 	if stated, unknown := p.statedVersion(key); unknown == nil {
 		version = stated
 	}
-	// An upgrade stays with the publisher, so it does not bring the plugin of another.
+	// An upgrade stays with the publisher, so it does not bring the plugin of another. One
+	// from a file takes what is in the file.
 	mend := "run disco uninstall " + key + " and then disco install " + name + " to replace it"
 	installed, err := p.sourceOf(key)
-	if from, is := source.(download); !is || err == nil && installed == from.repository {
+	if from, is := source.(download); !is {
+		mend = "run disco upgrade " + key + " " + source.flag("") + " to replace it"
+	} else if err == nil && installed == from.repository {
 		mend = "run disco upgrade " + key + " to replace it"
 	}
 	return fmt.Errorf("%w: %s, %s, in %s; %s", ErrInstalled, key, version, p.folderOf(key), mend)
@@ -383,7 +386,7 @@ func (p Plugins) unpack(ctx context.Context, from offer, archive *os.File) (fold
 func (p Plugins) exchange(key, folder string) error {
 	err := unix.Renameat2(unix.AT_FDCWD, folder, unix.AT_FDCWD, p.folderOf(key), unix.RENAME_EXCHANGE)
 	if errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOSYS) {
-		return fmt.Errorf("the file system of %s cannot swap two folders in one step; run disco uninstall %s and then disco install %s: %w", p.Folder, key, key, err)
+		return fmt.Errorf("the file system of %s cannot swap two folders in one step; run disco uninstall %s, and then disco install with the same release: %w", p.Folder, key, err)
 	}
 	if err != nil {
 		return fmt.Errorf("put the plugin %s in its place, %s: %w", key, p.folderOf(key), err)

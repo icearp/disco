@@ -8,11 +8,9 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 
 	"golang.org/x/sys/unix"
@@ -144,18 +142,10 @@ func (p Plugins) Start(ctx context.Context, key string) (*Plugin, error) {
 	return started, nil
 }
 
-// mend says how to make an installed plugin a verified one, where that was one before.
+// mend says how to install a plugin afresh, where what is there is damaged or altered.
 func (p Plugins) mend(there Installed) string {
-	switch {
-	case errors.Is(there.Unverified, release.ErrManifest):
-		// An upgrade cannot tell which version it would replace.
-		name := there.Key
-		if there.Source != "" && !strings.HasPrefix(there.Source, firstPartyPrefix) {
-			name = there.Source
-		}
-		return "; run disco uninstall " + there.Key + " and then disco install " + name + " to install it afresh"
-	case errors.Is(there.Unverified, release.ErrSignature), errors.Is(there.Unverified, ErrReplaced):
-		return "; run disco upgrade " + there.Key + " to install it afresh"
+	if errors.Is(there.Unverified, release.ErrManifest) || errors.Is(there.Unverified, release.ErrSignature) || errors.Is(there.Unverified, ErrReplaced) {
+		return "; to install it afresh, " + p.afresh(there.Key)
 	}
 	return ""
 }
@@ -169,26 +159,26 @@ func refusal(key, path string, reason error, mend string) error {
 	return fmt.Errorf("%w: %s, at %s: %w%s; to use it anyway, give --allow-unverified-plugins, or set DISCO_ALLOW_UNVERIFIED_PLUGINS=true, or allow-unverified = true in the section [plugins] of config.toml; the first of the three that is given counts", ErrUnverifiedPlugin, key, path, reason, mend)
 }
 
-// whatPuts returns the command that puts a plugin into the folder: install refuses one
-// that is there, also where it is empty.
-func whatPuts(folder string) string {
-	if _, err := os.Lstat(folder); errors.Is(err, fs.ErrNotExist) {
-		return "install"
+// whatPuts says which command puts the plugin with the key in its place: install refuses
+// where a folder is there, also an empty one.
+func (p Plugins) whatPuts(key string) string {
+	if _, err := os.Lstat(p.folderOf(key)); errors.Is(err, fs.ErrNotExist) {
+		return "run disco install " + key
 	}
-	return "upgrade"
+	return p.afresh(key)
 }
 
 // canRun gives an error for what the system would not run as a plugin. It looks before
 // anything opens the file: to open a named pipe is to wait for its writer.
-func canRun(key, executable string) error {
+func (p Plugins) canRun(key, executable string) error {
 	file, err := os.Stat(executable)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return fmt.Errorf("%w: %s has no file %s; run disco %s %s", ErrNoPlugin, key, executable, whatPuts(filepath.Dir(executable)), key)
+		return fmt.Errorf("%w: %s has no file %s; %s", ErrNoPlugin, key, executable, p.whatPuts(key))
 	case err != nil:
 		return fmt.Errorf("look for the plugin %s: %w", key, err)
 	case !file.Mode().IsRegular():
-		return fmt.Errorf("%w: %s, for %s, is not a regular file; move it to another place, and then run disco upgrade %s", ErrNoPlugin, executable, key, key)
+		return fmt.Errorf("%w: %s, for %s, is not a regular file; move it to another place, and then %s", ErrNoPlugin, executable, key, p.afresh(key))
 	}
 	err = unix.Access(executable, unix.X_OK)
 	switch {

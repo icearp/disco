@@ -212,6 +212,108 @@ func TestAnUpgradeAfterAKeyWasRetired(t *testing.T) {
 	f.holds(t, "1.1.0", "program 1.1.0")
 }
 
+// A release that was installed before disco had its key is the project's once disco has it.
+func TestAPluginWhoseKeyDiscoGotLater(t *testing.T) {
+	t.Parallel()
+
+	f, site := online(t)
+	keys := f.Keys
+	f.Keys, f.AllowUnverified = nil, true
+	if _, err := f.Install(t.Context(), "zoo", releasetest.Release(t, "zoo", "1.0.0", "a program", f.key)); err != nil {
+		t.Fatal(err)
+	}
+	f.Keys, f.AllowUnverified = keys, false
+	publish(t, site, "icearp/disco-zoo", "1.1.0", f.key)
+	if there, err := f.Inspect("zoo"); err != nil || there.Unverified != nil || there.Source != "icearp/disco-zoo" {
+		t.Errorf("Inspect gave %+v and the error %v", there, err)
+	}
+	if _, err := f.Plugins.Upgrade(t.Context(), "zoo", app.From{}, false); err != nil {
+		t.Errorf("Upgrade gave the error %v", err)
+	}
+	f.holds(t, "1.1.0", "program 1.1.0")
+}
+
+// The command that a refused start names must bring the plugin of the same publisher, and
+// must not be one that is refused.
+func TestTheCommandThatInstallsAfresh(t *testing.T) {
+	t.Parallel()
+
+	const (
+		manifest   = "manifest.json"
+		executable = "disco-zoo"
+		upgrade    = "run disco upgrade zoo"
+		unknown    = "disco install zoo --from"
+	)
+	for name, test := range map[string]struct {
+		from   string // the repository, or empty for a file
+		broken string
+		want   string
+	}{
+		"another publisher's, altered":              {"acme/zoo", executable, upgrade},
+		"another publisher's, with a bad manifest":  {"acme/zoo", manifest, "disco uninstall zoo and then disco install acme/zoo"},
+		"the project's, with a bad manifest":        {"icearp/disco-zoo", manifest, "disco uninstall zoo and then disco install zoo"},
+		"of an unknown publisher, altered":          {"", executable, unknown},
+		"of an unknown publisher, with no manifest": {"", manifest, unknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f, site := online(t)
+			f.AllowUnverified = true
+			from, plugin := app.From{}, test.from
+			if test.from == "" {
+				from.File, plugin = releasetest.Release(t, "zoo", "1.0.0", "a program", nil), "zoo"
+			} else {
+				publish(t, site, test.from, "1.0.0", nil)
+			}
+			if _, err := f.Plugins.Install(t.Context(), plugin, from); err != nil {
+				t.Fatal(err)
+			}
+			f.AllowUnverified = false
+			broken := filepath.Join(f.Folder, "disco-zoo", test.broken)
+			releasetest.Write(t, broken, []byte("{"))
+			if _, err := f.Start(t.Context(), "zoo"); !errors.Is(err, app.ErrUnverifiedPlugin) || !strings.Contains(err.Error(), test.want) {
+				t.Errorf("Start gave the error %v, want app.ErrUnverifiedPlugin with %q", err, test.want)
+			}
+			if test.broken != executable {
+				return
+			}
+			if err := os.Remove(broken); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.Start(t.Context(), "zoo"); !errors.Is(err, app.ErrNoPlugin) || !strings.Contains(err.Error(), test.want) {
+				t.Errorf("Start with no executable gave the error %v, want app.ErrNoPlugin with %q", err, test.want)
+			}
+		})
+	}
+}
+
+// Where nothing is installed there is nothing to uninstall first.
+func TestTheCommandForAPluginThatIsNotThere(t *testing.T) {
+	t.Parallel()
+
+	_, err := emptyFolder(t).Start(t.Context(), "zoo")
+	if !errors.Is(err, app.ErrNoPlugin) || !strings.HasSuffix(err.Error(), "; run disco install zoo") {
+		t.Errorf("Start gave the error %v, want app.ErrNoPlugin with disco install", err)
+	}
+}
+
+// Another publisher can hand its repository on to the project, whose signature says so.
+func TestAPublisherThatHandsOverToTheProject(t *testing.T) {
+	t.Parallel()
+
+	f, site := online(t)
+	f.AllowUnverified = true
+	publish(t, site, "acme/zoo", "1.0.0", nil)
+	if _, err := f.Plugins.Install(t.Context(), "acme/zoo", app.From{}); err != nil {
+		t.Fatal(err)
+	}
+	publish(t, site, "acme/zoo", "1.1.0", f.key)
+	if done, err := f.Plugins.Upgrade(t.Context(), "zoo", app.From{}, false); err != nil || done.Is.Source != "icearp/disco-zoo" {
+		t.Errorf("Upgrade gave %+v and the error %v", done, err)
+	}
+}
+
 // A source that cannot be read must not send an upgrade to another publisher.
 func TestASourceThatCannotBeRead(t *testing.T) {
 	t.Parallel()
@@ -223,20 +325,6 @@ func TestASourceThatCannotBeRead(t *testing.T) {
 	if _, err := f.Plugins.Install(t.Context(), "acme/zoo", app.From{}); err != nil {
 		t.Fatal(err)
 	}
-	// One whose manifest is broken is installed afresh from its own publisher.
-	manifest := filepath.Join(f.Folder, "disco-zoo", "manifest.json")
-	whole, err := os.ReadFile(manifest) //nolint:gosec // the test installed it
-	if err != nil {
-		t.Fatal(err)
-	}
-	releasetest.Write(t, manifest, []byte("{"))
-	f.AllowUnverified = false
-	if _, err = f.Start(t.Context(), "zoo"); !errors.Is(err, app.ErrUnverifiedPlugin) || !strings.Contains(err.Error(), "disco install acme/zoo") {
-		t.Errorf("Start gave the error %v, want app.ErrUnverifiedPlugin with the publisher", err)
-	}
-	f.AllowUnverified = true
-	releasetest.Write(t, manifest, whole)
-
 	releasetest.Write(t, filepath.Join(f.Folder, "disco-zoo", "source"), []byte("nonsense"))
 	if there, err := f.Inspect("zoo"); err != nil || there.Source != "" || !strings.Contains(f.log.String(), "nonsense") {
 		t.Errorf("Inspect gave %+v and the error %v, and logged\n%s", there, err, f.log.String())

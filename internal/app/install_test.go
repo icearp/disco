@@ -224,7 +224,7 @@ func TestInstallReplacesNothing(t *testing.T) {
 	byHand := filepath.Join(f.Folder, "disco-zoo", "disco-zoo")
 	releasetest.Write(t, byHand, []byte("by hand"))
 	archive := releasetest.Release(t, "zoo", "1.2.3", "a program", f.key)
-	if _, err := f.Install(t.Context(), "zoo", archive); !errors.Is(err, app.ErrInstalled) {
+	if _, err := f.Install(t.Context(), "zoo", archive); !errors.Is(err, app.ErrInstalled) || !strings.Contains(err.Error(), "run disco upgrade zoo --from "+archive) {
 		t.Errorf("Install gave the error %v, want app.ErrInstalled", err)
 	}
 	if content, err := os.ReadFile(byHand); err != nil || string(content) != "by hand" { //nolint:gosec // the test made it
