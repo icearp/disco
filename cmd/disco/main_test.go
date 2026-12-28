@@ -36,6 +36,8 @@ const (
 	crashVariable = "DISCOTEST_CRASH"
 	// noPolicyVariable has the plugin state no policy.
 	noPolicyVariable = "DISCOTEST_NO_POLICY"
+	// noCoverageVariable has the plugin state no list of resource types.
+	noCoverageVariable = "DISCOTEST_NO_COVERAGE"
 	// quotasVariable has the plugin collect three quotas and no resource.
 	quotasVariable = "DISCOTEST_QUOTAS"
 )
@@ -53,6 +55,14 @@ const (
 	profileLate = "late"
 	// profileRefused opens no session.
 	profileRefused = "refused"
+)
+
+// What the provider says of the permissions, by the value of --profile. With any other the
+// plugin cannot ask.
+const (
+	profileAllowed = "allowed"
+	profileLacking = "lacking"
+	profileUnsure  = "unsure"
 )
 
 func TestMain(m *testing.M) {
@@ -145,6 +155,15 @@ func (p profiled) Descriptor() plugin.Descriptor {
 	if os.Getenv(noPolicyVariable) == "" {
 		descriptor.Policies = []string{"{\n  \"Allow\": \"one\"\n}", `{"Allow": "two"}`}
 	}
+	if os.Getenv(noCoverageVariable) == "" {
+		descriptor.Coverage = &plugin.Coverage{
+			List:    "the list of a test",
+			Types:   []string{"Other::One", "Other::Two", "Other::Three", "Fake::Thing", "Fake::Part", "Fake::Gap", "Fake::Unsaid"},
+			FoundIn: map[string]string{"Fake::Part": fakeprovider.ThingType},
+			Gaps:    map[string]string{"Fake::Gap": "nothing lists it"},
+			Hints:   1234, LeftOut: []string{"fake:GetPassword", "fake:MintToken"},
+		}
+	}
 	return descriptor
 }
 
@@ -167,6 +186,21 @@ type profiledSession struct {
 
 func (s profiledSession) Identity() plugin.Identity {
 	return plugin.Identity{PrincipalId: "fake:principal/" + s.profile, SubAccountId: fakeprovider.SubAccountId}
+}
+
+func (s profiledSession) CheckPermissions(ctx context.Context, of plugin.SubAccount) (plugin.PermissionCheck, error) {
+	check := plugin.PermissionCheck{Limits: []string{"it is a test"}}
+	switch s.profile {
+	case profileAllowed:
+	case profileLacking:
+		check.Missing = []string{"things:List", "things:Count"}
+		check.Unknown = map[string]string{"things:Read": "a policy has a condition"}
+	case profileUnsure:
+		check.Unknown = map[string]string{"things:Read": "a policy has a condition"}
+	default:
+		return s.Session.CheckPermissions(ctx, of)
+	}
+	return check, nil
 }
 
 func (s profiledSession) Close() error {

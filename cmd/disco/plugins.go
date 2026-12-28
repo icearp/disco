@@ -165,12 +165,7 @@ func pluginColumns() []column[pluginRow] {
 	return []column[pluginRow]{
 		{"Key", func(r pluginRow) string { return r.Key }, true},
 		{"Version", func(r pluginRow) string { return orEmpty(r.Version) }, true},
-		{"Verified", func(r pluginRow) string {
-			if r.Verified {
-				return "yes"
-			}
-			return "no"
-		}, true},
+		{"Verified", func(r pluginRow) string { return yesOrNo(r.Verified) }, true},
 		{"Source", func(r pluginRow) string { return orEmpty(r.Source) }, true},
 		{"Reason", func(r pluginRow) string { return orEmpty(r.Reason) }, false},
 		{"SHA256", func(r pluginRow) string { return orEmpty(r.SHA256) }, false},

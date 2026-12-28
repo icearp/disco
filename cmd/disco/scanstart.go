@@ -65,21 +65,27 @@ func (a *asked) add(flags *pflag.FlagSet) {
 	flags.StringSliceVar(&a.failOn, "fail-on", nil, "exit with 3 when a unit ends with one of these `OUTCOMES`, as in denied,partial,failed")
 }
 
-// addOptions adds the plugin's own flags.
-func (a *asked) addOptions(flags *pflag.FlagSet, key string, options []plugin.Option) error {
-	a.options = make(map[string]*texts, len(options))
+// addOptions adds the plugin's own flags to those of a command, and returns their values by
+// name. The help of a flag that selects the identity ends with the text of forIdentity.
+func addOptions(flags *pflag.FlagSet, key string, options []plugin.Option, forIdentity string) (map[string]*texts, error) {
+	values := make(map[string]*texts, len(options))
 	for _, option := range options {
 		if flags.Lookup(option.Name) != nil {
-			return fmt.Errorf("the plugin %s has an option --%s, which is a flag of disco; the plugin needs a fix", key, option.Name)
+			return nil, fmt.Errorf("the plugin %s has an option --%s, which is a flag of disco; the plugin needs a fix", key, option.Name)
 		}
 		help := option.Help
 		if option.Identity {
-			help += "; repeat it for one scan for each"
+			help += forIdentity
 		}
-		a.options[option.Name] = &texts{}
-		flags.Var(a.options[option.Name], option.Name, help)
+		values[option.Name] = &texts{}
+		flags.Var(values[option.Name], option.Name, help)
 	}
-	return nil
+	return values, nil
+}
+
+func (a *asked) addOptions(flags *pflag.FlagSet, key string, options []plugin.Option) (err error) {
+	a.options, err = addOptions(flags, key, options, "; repeat it for one scan for each")
+	return err
 }
 
 func (p *program) scanStart() *cobra.Command {
@@ -105,26 +111,19 @@ func (p *program) start(command *cobra.Command, ask *asked, args []string) error
 	// With no one who takes the signal, a write to a stderr whose reader has gone would
 	// end disco on the spot, and leave the scan as one that runs.
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
-	key, help, err := p.firstLook(args)
-	if err != nil && help {
-		return errors.Join(command.Help(), err)
-	}
-	if err != nil {
+	flags := command.Flags()
+	key, helped, err := p.keyOrHelp(command, args, new(asked).add, func(key string, options []plugin.Option) error {
+		return ask.addOptions(flags, key, options)
+	})
+	if helped || err != nil {
 		return err
 	}
-	flags := command.Flags()
-	switch {
-	case help && key == "":
-		return command.Help() //nolint:wrapcheck // the error of stdout
-	case help:
-		// The help comes also where the plugin does not run, and without its flags.
-		err := p.withPlugin(command.Context(), key, func(_ *app.Plugin, _ app.Redactor, options []plugin.Option) error {
-			return ask.addOptions(flags, key, options)
-		})
-		return errors.Join(command.Help(), err)
-	case key == "":
+	if key == "" {
 		// A flag that is misspelt can have taken the key as its value.
 		return errors.Join(errors.New("scan start needs the key of a plugin before the plugin's own flags, as in disco scan start aws"), flags.Parse(args))
+	}
+	if err = p.globals.checkOutput(asTable, asJSON); err != nil {
+		return err
 	}
 	return p.withPlugin(command.Context(), key, func(running *app.Plugin, redactor app.Redactor, options []plugin.Option) (err error) {
 		requests, failOn, err := ask.parse(flags, key, args, options)
@@ -143,11 +142,28 @@ func (p *program) start(command *cobra.Command, ask *asked, args []string) error
 	})
 }
 
+// keyOrHelp takes the first look at the command line of a command whose plugin adds flags of
+// its own: it settles the global flags and returns the plugin's key, which is empty where
+// none is given. Where help is asked for it prints that and says so. The function known adds
+// the command's own flags to a set, and add those of a plugin to the command.
+func (p *program) keyOrHelp(
+	command *cobra.Command, args []string, known func(*pflag.FlagSet), add func(string, []plugin.Option) error,
+) (key string, helped bool, err error) {
+	key, help, err := p.firstLook(args, known)
+	if !help {
+		return key, false, err
+	}
+	if err == nil && key != "" {
+		// The help comes also where the plugin does not run, and without its flags.
+		err = p.withPlugin(command.Context(), key, func(_ *app.Plugin, _ app.Redactor, options []plugin.Option) error {
+			return add(key, options)
+		})
+	}
+	return key, true, errors.Join(command.Help(), err)
+}
+
 // withPlugin starts the plugin with the key, calls use with it, and closes it.
 func (p *program) withPlugin(ctx context.Context, key string, use func(*app.Plugin, app.Redactor, []plugin.Option) error) (err error) {
-	if err = p.globals.checkOutput(asTable, asJSON); err != nil {
-		return err
-	}
 	redactor := app.NewRedactor()
 	running, err := p.startPlugin(ctx, key, redactor)
 	if err != nil {
@@ -192,12 +208,12 @@ func (a *asked) parse(flags *pflag.FlagSet, key string, args []string, options [
 // firstLook reads the global flags, the key and whether help is asked for, and passes
 // over every flag that it does not know. It says that also where it gives the error of a
 // config file.
-func (p *program) firstLook(args []string) (key string, help bool, err error) {
+func (p *program) firstLook(args []string, known func(*pflag.FlagSet)) (key string, help bool, err error) {
 	global := pflag.NewFlagSet("global", pflag.ContinueOnError)
 	p.globals.add(global)
 	first := pflag.NewFlagSet("first", pflag.ContinueOnError)
 	first.AddFlagSet(global)
-	new(asked).add(first)
+	known(first)
 	first.BoolVarP(&help, "help", "h", false, "")
 	first.ParseErrorsAllowlist.UnknownFlags = true
 	if err := first.Parse(args); err != nil {

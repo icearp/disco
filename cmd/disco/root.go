@@ -183,7 +183,7 @@ func (p *program) root() *cobra.Command {
 	root.AddCommand(group("resource", "Read the resources that scans found", p.resourceList()))
 	root.AddCommand(group("quota", "Read the limits of the accounts", p.quotaList()))
 	root.AddCommand(group("change", "Read what changed between scans", p.changeList()))
-	root.AddCommand(p.install(), p.upgrade(), p.uninstall())
+	root.AddCommand(p.install(), p.upgrade(), p.uninstall(), p.doctor(), p.coverage())
 	root.AddCommand(group("service-provider", "Look at the plugins that scan", p.pluginList(), p.pluginShow(), p.policy()))
 	return root
 }
