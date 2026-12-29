@@ -1,0 +1,114 @@
+# The AWS account that signs plugin releases, and nothing else. steps.md beside this file says how
+# it is set up, and docs/architecture.md has the reasons, under "Signing key".
+#
+# The owner is the root user of the account, which has no other user. The policy of each key names
+# who may use it, and lets no IAM policy give that right to anyone else.
+AWSTemplateFormatVersion: "2010-09-09"
+Description: The keys that sign releases of disco's plugins, and the role of the release workflow
+
+Parameters:
+  Subject:
+    Type: String
+    Description: The repository and the environment that may ask for a signature, as GitHub names them to AWS
+    Default: repo:icearp@64488473/disco-aws@1510564015:environment:release
+    AllowedPattern: "repo:[^*?]+:environment:[^*?]+"
+
+Resources:
+  GitHub:
+    Type: AWS::IAM::OIDCProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+
+  # It has no policy of its own. The policy of the current key gives it the one thing it may do.
+  ReleaseRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: The release workflow of a plugin, which may have a manifest signed
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Federated: !Ref GitHub}
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Ref Subject
+
+  CurrentKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Signs the releases of disco's plugins
+      KeySpec: ECC_NIST_P384
+      KeyUsage: SIGN_VERIFY
+      PendingWindowInDays: 30
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: TheOwnerManagesTheKey
+            Effect: Allow
+            Principal: {AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"}
+            Action: kms:*
+            Resource: "*"
+            Condition:
+              ArnEquals: {aws:PrincipalArn: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"}
+          - Sid: TheReleaseWorkflowSigns
+            Effect: Allow
+            Principal: {AWS: !GetAtt ReleaseRole.Arn}
+            Action: kms:Sign
+            Resource: "*"
+            Condition:
+              StringEquals:
+                kms:SigningAlgorithm: ECDSA_SHA_384
+                kms:MessageType: RAW
+
+  # Used by hand, when the current key is replaced.
+  NextKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Takes the place of the key that signs the releases of disco's plugins
+      KeySpec: ECC_NIST_P384
+      KeyUsage: SIGN_VERIFY
+      PendingWindowInDays: 30
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: TheOwnerManagesTheKey
+            Effect: Allow
+            Principal: {AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"}
+            Action: kms:*
+            Resource: "*"
+            Condition:
+              ArnEquals: {aws:PrincipalArn: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"}
+          - Sid: NobodySignsWithoutMultiFactorAuthentication
+            Effect: Deny
+            Principal: "*"
+            Action: kms:Sign
+            Resource: "*"
+            Condition:
+              BoolIfExists: {aws:MultiFactorAuthPresent: "false"}
+          - Sid: TheReleaseWorkflowDoesNothing
+            Effect: Deny
+            Principal: {AWS: !GetAtt ReleaseRole.Arn}
+            Action: kms:*
+            Resource: "*"
+
+Outputs:
+  SigningRole:
+    Description: The secret SIGNING_ROLE of the GitHub environment
+    Value: !GetAtt ReleaseRole.Arn
+  SigningRegion:
+    Description: The variable SIGNING_REGION
+    Value: !Ref AWS::Region
+  SigningKey:
+    Description: The variable SIGNING_KEY
+    Value: !Ref CurrentKey
+  NextKey:
+    Description: The key for later, whose public half disco has too
+    Value: !Ref NextKey
