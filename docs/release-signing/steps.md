@@ -32,16 +32,24 @@ In the settings of `icearp/disco-aws`, which must be public:
    rights of an administrator here, who could point the release role at another repository.
 5. Create no IAM user and no access key. The root user is the owner of both keys.
 
-The Organization keeps some power over the account. Its service control policies apply to the root
-user too. CloudFormation StackSets, where the Organization uses them, can put new roles into the
-account: leave the account out of them. So protect the management account as well as this one.
+Whoever controls the Organization's management account can still get into this one, so protect it
+as well. Some of the ways:
+
+- change the root user's email address, and then reset the password;
+- manage root access centrally, which can delete the root password and allow a new one;
+- put a new role into the account with CloudFormation StackSets or IAM Identity Center. Leave the
+  account out of both;
+- close the account, which ends in the loss of the keys.
+
+The Organization's service control policies also apply to the root user here.
 
 ## 3. The keys and the role
 
 1. In the AWS console, still as the root user, choose a Region and open CloudFormation. Create a
    stack from the file `signing-account.yaml` of this folder. Leave the parameter `Subject` as it
-   is, and turn on termination protection. If KMS says that a principal in a policy is invalid,
-   delete the stack and create it again: a new role is not known everywhere at once.
+   is. If KMS says that a principal in a policy is invalid, delete the stack and create it again: a
+   new role is not known everywhere at once. When the stack is complete, turn on termination
+   protection.
 2. Give the GitHub environment `release` the secret `SIGNING_ROLE` and the variables
    `SIGNING_REGION` and `SIGNING_KEY`, from the outputs of the stack. Set none of them for the
    whole repository: the workflow relies on their absence where the environment is missing.
@@ -57,7 +65,7 @@ account: leave the account out of them. So protect the management account as wel
 
 ## What is not tested
 
-- The template was checked by AWS's validation and never made a stack. Whether KMS accepts the
+- AWS's validation takes the template, and it never made a stack. Whether KMS accepts the
   policies from the root user through CloudFormation shows when the stack is made.
 - Whether AWS sees the multi-factor sign-in of a root user who signs with the next key from
   CloudShell. The key refuses a signature where it does not.
