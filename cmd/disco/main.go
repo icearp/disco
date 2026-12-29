@@ -27,7 +27,12 @@ const (
 )
 
 func main() {
-	os.Exit(start(app.TrustedKeys()))
+	keys, err := app.TrustedKeys()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(exitError)
+	}
+	os.Exit(start(keys))
 }
 
 // start runs the command line of the process with the keys, and returns its exit code.

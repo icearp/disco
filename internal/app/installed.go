@@ -41,13 +41,6 @@ var (
 	ErrOtherName = errors.New("its manifest is that of another plugin")
 )
 
-// Keys are the public keys that make a plugin first-party.
-type Keys = release.Keys
-
-// TrustedKeys returns the keys that this build of disco embeds. It embeds none yet, so no
-// plugin is first-party.
-func TrustedKeys() Keys { return nil }
-
 // Installed is a plugin in the plugin folder.
 type Installed struct {
 	// Key is the plugin's key, such as aws.
