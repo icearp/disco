@@ -45,11 +45,14 @@ type Permissions struct {
 
 	// NotChecked are the Sub Accounts of which nothing is known, because the plugin cannot ask
 	// there or the question failed.
-	NotChecked []string
+	NotChecked []UncheckedSubAccount
 
 	// Limits says what the provider's answer leaves out.
 	Limits []string
 }
+
+// UncheckedSubAccount is a Sub Account whose permissions could not be checked.
+type UncheckedSubAccount struct{ SubAccountId, Reason string }
 
 // Count returns how many permissions have the answer.
 func (p Permissions) Count(answer string) int {
@@ -80,12 +83,17 @@ func (p *Plugin) CheckPermissions(ctx context.Context, options map[string]string
 	checked = &Permissions{PrincipalId: session.Identity().PrincipalId}
 	var failed error
 	for _, subAccount := range subAccounts {
+		if ctx.Err() != nil {
+			return checked, errors.Join(failed, fmt.Errorf("check the permissions: %w", ctx.Err()))
+		}
 		answer, err := session.CheckPermissions(ctx, subAccount)
 		if err != nil {
-			checked.NotChecked = append(checked.NotChecked, subAccount.SubAccountId)
+			reason := "the plugin cannot ask its provider for them"
 			if !errors.Is(err, plugin.ErrUnsupported) {
+				reason = "the question failed"
 				failed = errors.Join(failed, fmt.Errorf("check the permissions in the Sub Account %s: %w", subAccount.SubAccountId, err))
 			}
+			checked.NotChecked = append(checked.NotChecked, UncheckedSubAccount{subAccount.SubAccountId, reason})
 			continue
 		}
 		checked.NotHeld = append(checked.NotHeld, notHeld(subAccount.SubAccountId, answer)...)

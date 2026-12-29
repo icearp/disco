@@ -18,7 +18,7 @@ func (p *program) doctor() *cobra.Command {
 		Long: "Check that the installed plugins run, and the permissions of a scan.\n\n" +
 			"Without a key every installed plugin is checked, and disco does not sign in. With the key of a plugin, such as aws, disco signs in as a scan would " +
 			"and asks the provider which permissions of a scan are missing. Give the key with --help to list the provider's own options.\n\n" +
-			"The exit code is 1 where a permission is missing or a plugin does not run. A permission that could not be checked does not change it.",
+			"The exit code is 1 where a permission is missing, a plugin does not run, or the question to the provider fails. A permission that the provider gives no clear answer for does not change it.",
 		// As scan start does: only a running plugin can say which flags it adds.
 		DisableFlagParsing: true,
 		RunE: func(command *cobra.Command, args []string) error {
@@ -239,8 +239,8 @@ func (p *program) sayPermissions(checked *shownPermissions) {
 		return
 	}
 	who := app.Printable(checked.PrincipalId)
-	for _, subAccountId := range checked.NotChecked {
-		p.say("warning: the permissions of %s in the Sub Account %s could not be checked", who, app.Printable(subAccountId))
+	for _, one := range checked.NotChecked {
+		p.say("warning: the permissions of %s in the Sub Account %s could not be checked, because %s", who, app.Printable(one.SubAccountId), one.Reason)
 	}
 	switch {
 	case len(checked.NotHeld) > 0:

@@ -123,6 +123,46 @@ func TestCheckPermissionsOfNoSubAccount(t *testing.T) {
 	}
 }
 
+// interrupted is the fake provider with a session in which the first question ends the
+// context, as an interrupt does.
+type interrupted struct {
+	plugin.Provider
+
+	asked  *int
+	cancel context.CancelFunc
+}
+
+func (i interrupted) Open(ctx context.Context, options map[string]string) (plugin.Session, error) {
+	session, err := i.Provider.Open(ctx, options)
+	return interruptedSession{session, i}, err
+}
+
+type interruptedSession struct {
+	plugin.Session
+
+	of interrupted
+}
+
+func (s interruptedSession) CheckPermissions(context.Context, plugin.SubAccount) (plugin.PermissionCheck, error) {
+	*s.of.asked++
+	s.of.cancel()
+	return plugin.PermissionCheck{}, nil
+}
+
+// After an interrupt no other Sub Account is asked about, and the check reads as unfinished.
+func TestCheckPermissionsStopsAtAnInterrupt(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	asked := 0
+	provider := interrupted{fakeprovider.New(), &asked, cancel}
+	_, err := (&app.Plugin{Provider: provider}).CheckPermissions(ctx, map[string]string{fakeprovider.SubAccountsOption: "3"})
+	if asked != 1 || !errors.Is(err, context.Canceled) {
+		t.Errorf("asked about %d Sub Accounts and gave the error %v, want 1 and context.Canceled", asked, err)
+	}
+}
+
 // docs/architecture.md, "Threat model and release integrity", at Provenance: the line runs as it is in a shell.
 func TestBuildCheck(t *testing.T) {
 	t.Parallel()

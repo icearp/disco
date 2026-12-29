@@ -114,7 +114,7 @@ func (p *program) sayError(named string, err error, then string) {
 	// The lines of joined errors stay apart. An error can hold text of a plugin or an account.
 	var lines []string
 	for line := range strings.SplitSeq(text, "\n") {
-		lines = append(lines, app.Printable(line))
+		lines = append(lines, app.Printable(strings.ReplaceAll(line, "\t", "  ")))
 	}
 	p.say("error: %s%s", named, strings.Join(lines, "\n"))
 }

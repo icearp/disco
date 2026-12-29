@@ -103,7 +103,7 @@ func TestDoctorAsJSON(t *testing.T) {
 			PrincipalId string
 			NotHeld     []permission
 			Limits      []string
-			NotChecked  []string
+			NotChecked  []any
 		}
 	}
 	run := i.want(0, "doctor", "fake", "--profile", profileUnsure, "--output", asJSON)
@@ -128,8 +128,9 @@ func TestDoctorOfAPluginThatCannotAsk(t *testing.T) {
 
 	i := install(t)
 	run := i.want(0, "doctor", "fake", "--output", asJSON)
-	wantMatch(t, "stdout", run.stdout, `"NotChecked":\["123456789012"\]`)
+	wantMatch(t, "stdout", run.stdout, `"NotChecked":\[\{"SubAccountId":"123456789012","Reason":"`)
 	wantMatch(t, "stderr", run.stderr, `(?m)^warning: .* 123456789012 .*not be checked`)
+	wantMatch(t, "stderr", run.stderr, `because the plugin cannot ask`)
 	if strings.Contains(run.stderr, "no missing permission") {
 		t.Errorf("doctor says that nothing is missing:\n%s", run.stderr)
 	}
