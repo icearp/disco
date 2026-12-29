@@ -30,8 +30,13 @@ func main() {
 	os.Exit(start(app.TrustedKeys()))
 }
 
-// start runs the command line of the process with the keys, and returns its exit code.
-func start(keys app.Keys) int {
+// start runs the command line of the process with the keys, and returns its exit code. With an
+// error of the keys it runs nothing.
+func start(keys app.Keys, err error) int {
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return exitError
+	}
 	// Room for both interrupts that mean something.
 	interrupts := make(chan os.Signal, 2)
 	signal.Notify(interrupts, os.Interrupt)

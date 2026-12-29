@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	"encoding/base64"
 	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"iter"
 	"os"
@@ -93,7 +94,7 @@ func TestMain(m *testing.M) {
 		if err != nil {
 			panic(err)
 		}
-		os.Exit(start(app.Keys{public}))
+		os.Exit(start(app.Keys{public}, nil))
 	case "disco-fake":
 		if os.Getenv(muteVariable) != "" {
 			if err := tellRunning(); err != nil {
@@ -294,5 +295,14 @@ func (s profiledSession) Collect(ctx context.Context, unit plugin.Unit) iter.Seq
 				return
 			}
 		}
+	}
+}
+
+// TestNoCommandRunsWithoutKeys covers a build whose embedded keys cannot be read.
+func TestNoCommandRunsWithoutKeys(t *testing.T) {
+	t.Parallel()
+
+	if code := start(nil, errors.New("no key")); code != exitError {
+		t.Errorf("start gave the exit code %d, want %d", code, exitError)
 	}
 }

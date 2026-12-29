@@ -23,14 +23,13 @@ In the settings of `icearp/disco-aws`, which must be public:
 
 1. In your AWS Organization create a new account that is used for nothing else, with an email
    address of its own that you can read.
-2. The new account has no root password. Set one with "Forgot password" on the sign-in page, for
-   that email address. Where your Organization manages root access centrally, first let the
-   management account allow password recovery for the new account.
-3. Sign in as the root user and turn on multi-factor authentication, best with a passkey or a
-   security key. Keep a second one in another place.
-4. Create no IAM user and no access key. The owner of both keys is the root user, and the role
+2. Create no IAM user and no access key. The owner of both keys is the root user, and the role
    `OrganizationAccountAccessRole`, which the Organization made in the new account.
-5. On the owner's computer add a profile of the AWS command line that takes that role. Whatever
+3. The root user has no password at first, and needs none as long as that role is there. To set
+   one, use "Forgot password" on the sign-in page, for the account's email address. Where your
+   Organization manages root access centrally, first let the management account allow that. Then
+   sign in and turn on multi-factor authentication, best with a passkey or a security key.
+4. On the owner's computer add a profile of the AWS command line that takes that role. Whatever
    runs there under the owner's user can then manage the keys.
 
 Whoever controls the Organization's management account can still get into this one, so protect it
@@ -74,13 +73,12 @@ The Organization's service control policies also apply to the root user here.
    aws kms get-public-key --profile PROFILE --region REGION --key-id KEY --query PublicKey --output text
    ```
 
-   Public keys are no secret. A pull request puts both into `TrustedKeys` in
-   `internal/app/installed.go`. A disco that is built before it trusts no plugin release.
+   Public keys are no secret. A pull request puts both into `internal/app/keys/`, in the PEM form
+   that `openssl pkey -pubin -inform DER -pubout` writes. A disco that is built before it does not
+   trust a release that is signed with a new key.
 
 ## What is not tested
 
-- AWS's validation takes the template, and it never made a stack. Whether KMS accepts the policies
-  shows when the stack is made.
 - That the profile gives AWS a multi-factor sign-in, which a signature with the next key needs. It
   does where the profile names the device in `mfa_serial`.
 - That GitHub writes the subject in the form of the parameter `Subject`. A probe got the
