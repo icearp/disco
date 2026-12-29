@@ -11,7 +11,6 @@ Parameters:
     Type: String
     Description: The repository and the environment that may ask for a signature, as GitHub names them to AWS
     Default: repo:icearp@64488473/disco-aws@1510564015:environment:release
-    AllowedPattern: "repo:[^*?]+:environment:[^*?]+"
 
 Resources:
   GitHub:
@@ -25,7 +24,6 @@ Resources:
     Type: AWS::IAM::Role
     Properties:
       Description: The release workflow of a plugin, which may have a manifest signed
-      MaxSessionDuration: 3600
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -39,7 +37,7 @@ Resources:
 
   CurrentKey:
     Type: AWS::KMS::Key
-    DeletionPolicy: Retain
+    DeletionPolicy: RetainExceptOnCreate
     UpdateReplacePolicy: Retain
     Properties:
       Description: Signs the releases of disco's plugins
@@ -69,7 +67,7 @@ Resources:
   # Used by hand, when the current key is replaced.
   NextKey:
     Type: AWS::KMS::Key
-    DeletionPolicy: Retain
+    DeletionPolicy: RetainExceptOnCreate
     UpdateReplacePolicy: Retain
     Properties:
       Description: Takes the place of the key that signs the releases of disco's plugins
