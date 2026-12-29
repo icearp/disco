@@ -81,5 +81,3 @@ The Organization's service control policies also apply to the root user here.
 
 - That the profile gives AWS a multi-factor sign-in, which a signature with the next key needs. It
   does where the profile names the device in `mfa_serial`.
-- That GitHub writes the subject in the form of the parameter `Subject`. A probe got the
-  form with IDs for a branch, and GitHub documents no more than that.
