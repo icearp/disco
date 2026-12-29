@@ -28,7 +28,8 @@ const (
 	// runningVariable names a file that the plugin makes once it is where the test wants
 	// it, which is in its second Region for most. It holds the plugin's process ID.
 	runningVariable = "DISCOTEST_RUNNING"
-	// clashVariable has the plugin add an option with the name of one of disco's flags.
+	// clashVariable has the plugin add an option with this name, which is that of one of
+	// disco's flags.
 	clashVariable = "DISCOTEST_CLASH"
 	// muteVariable has the plugin make the file and then never answer disco.
 	muteVariable = "DISCOTEST_MUTE"
@@ -36,6 +37,13 @@ const (
 	crashVariable = "DISCOTEST_CRASH"
 	// noPolicyVariable has the plugin state no policy.
 	noPolicyVariable = "DISCOTEST_NO_POLICY"
+	// noCoverageVariable has the plugin state no list of resource types.
+	noCoverageVariable = "DISCOTEST_NO_COVERAGE"
+	// lingerVariable has the plugin make the file once disco is done with it, and end a
+	// second later.
+	lingerVariable = "DISCOTEST_LINGER"
+	// controlVariable has the plugin put a control character into its texts.
+	controlVariable = "DISCOTEST_CONTROL"
 	// quotasVariable has the plugin collect three quotas and no resource.
 	quotasVariable = "DISCOTEST_QUOTAS"
 )
@@ -53,6 +61,21 @@ const (
 	profileLate = "late"
 	// profileRefused opens no session.
 	profileRefused = "refused"
+	// profileUnsupported opens none either, because the plugin cannot sign in that way.
+	profileUnsupported = "unsupported"
+)
+
+// What the provider says of the permissions, by the value of --profile. With any other the
+// plugin cannot ask.
+const (
+	profileAllowed = "allowed"
+	profileLacking = "lacking"
+	profileUnsure  = "unsure"
+	// profileMixed lacks a permission in the first Sub Account, and in the others the plugin
+	// cannot ask.
+	profileMixed = "mixed"
+	// profileFailing lacks it there too, and in the others the question fails.
+	profileFailing = "failing"
 )
 
 func TestMain(m *testing.M) {
@@ -86,6 +109,13 @@ func TestMain(m *testing.M) {
 		if err := plugin.Serve(served); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
+		}
+		if os.Getenv(lingerVariable) != "" {
+			if err := tellRunning(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			<-time.After(time.Second)
 		}
 		if os.Getenv(crashVariable) != "" {
 			os.Exit(1)
@@ -139,11 +169,24 @@ type profiled struct{ plugin.Provider }
 func (p profiled) Descriptor() plugin.Descriptor {
 	descriptor := p.Provider.Descriptor()
 	descriptor.Options = append(descriptor.Options, plugin.Option{Name: "profile", Help: "the profile to sign in with", Identity: true})
-	if os.Getenv(clashVariable) != "" {
-		descriptor.Options = append(descriptor.Options, plugin.Option{Name: "db", Help: "a database of the plugin's"})
+	if name := os.Getenv(clashVariable); name != "" {
+		descriptor.Options = append(descriptor.Options, plugin.Option{Name: name, Help: "an option of the plugin's"})
 	}
 	if os.Getenv(noPolicyVariable) == "" {
 		descriptor.Policies = []string{"{\n  \"Allow\": \"one\"\n}", `{"Allow": "two"}`}
+	}
+	if os.Getenv(noCoverageVariable) == "" {
+		descriptor.Coverage = &plugin.Coverage{
+			List:    "the list of a test",
+			Types:   []string{"Other::One", "Other::Two", "Other::Three", "Fake::Thing", "Fake::Part", "Fake::Gap", "Fake::Unsaid"},
+			FoundIn: map[string]string{"Fake::Part": fakeprovider.ThingType},
+			Gaps:    map[string]string{"Fake::Gap": "nothing lists it"},
+			Hints:   1234, LeftOut: []string{"fake:GetPassword", "fake:MintToken"},
+		}
+	}
+	if os.Getenv(controlVariable) != "" {
+		descriptor.ServiceProviderName += "\x1b[31m"
+		descriptor.Coverage.List += "\x1b[31m"
 	}
 	return descriptor
 }
@@ -151,6 +194,9 @@ func (p profiled) Descriptor() plugin.Descriptor {
 func (p profiled) Open(ctx context.Context, options map[string]string) (plugin.Session, error) {
 	if options["profile"] == profileRefused {
 		return nil, plugin.ErrAccessDenied
+	}
+	if options["profile"] == profileUnsupported {
+		return nil, plugin.ErrUnsupported
 	}
 	session, err := p.Provider.Open(ctx, options)
 	if err != nil {
@@ -167,6 +213,37 @@ type profiledSession struct {
 
 func (s profiledSession) Identity() plugin.Identity {
 	return plugin.Identity{PrincipalId: "fake:principal/" + s.profile, SubAccountId: fakeprovider.SubAccountId}
+}
+
+func (s profiledSession) CheckPermissions(ctx context.Context, of plugin.SubAccount) (plugin.PermissionCheck, error) {
+	check := plugin.PermissionCheck{Limits: []string{"it is a test"}}
+	if os.Getenv(controlVariable) != "" {
+		check.Limits[0] += "\x1b[31m"
+	}
+	isFirst := of.SubAccountId == fakeprovider.SubAccountId
+	switch s.profile {
+	case profileMixed:
+		if !isFirst {
+			return s.Session.CheckPermissions(ctx, of)
+		}
+		check.Missing = []string{"things:List"}
+	case profileFailing:
+		if !isFirst {
+			return plugin.PermissionCheck{}, plugin.ErrAccessDenied
+		}
+		check.Missing = []string{"things:List"}
+	case profileLate:
+		check.Missing = []string{"things:List"}
+	case profileAllowed:
+	case profileLacking:
+		check.Missing = []string{"things:List", "things:Count"}
+		check.Unknown = map[string]string{"things:Read": "a policy has a condition"}
+	case profileUnsure:
+		check.Unknown = map[string]string{"things:Read": "a policy has a condition"}
+	default:
+		return s.Session.CheckPermissions(ctx, of)
+	}
+	return check, nil
 }
 
 func (s profiledSession) Close() error {

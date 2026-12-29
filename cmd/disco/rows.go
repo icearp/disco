@@ -39,12 +39,17 @@ func printList[T any](p *program, items []T, columns []column[T]) error {
 	case asCSV:
 		err = printCSV(p.stdout, items, columns, p.globals.csvRaw)
 	default:
-		err = printTable(p.stdout, items, slices.DeleteFunc(slices.Clone(columns), func(one column[T]) bool { return !one.inTable }))
+		err = printTable(p.stdout, items, shownOnly(columns))
 	}
 	if err != nil {
 		return fmt.Errorf("print the list: %w", err)
 	}
 	return nil
+}
+
+// shownOnly returns the columns that a table shows.
+func shownOnly[T any](columns []column[T]) []column[T] {
+	return slices.DeleteFunc(slices.Clone(columns), func(one column[T]) bool { return !one.inTable })
 }
 
 func printJSON(to io.Writer, value any, options ...json.Options) error {
@@ -123,6 +128,13 @@ func orEmpty(text *string) string {
 		return ""
 	}
 	return *text
+}
+
+func yesOrNo(value bool) string {
+	if value {
+		return "yes"
+	}
+	return "no"
 }
 
 func timeText(at time.Time) string { return at.UTC().Format(time.RFC3339) }

@@ -25,6 +25,9 @@ func (p *program) policy() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err = p.globals.checkOutput(asTable, asJSON); err != nil {
+				return err
+			}
 			return p.withPlugin(command.Context(), key, func(running *app.Plugin, _ app.Redactor, _ []plugin.Option) error {
 				return p.printPolicies(key, running.Provider.Descriptor().Policies)
 			})

@@ -148,6 +148,11 @@ func (s session) Regions(context.Context, plugin.SubAccount) ([]plugin.Region, e
 	return listed, nil
 }
 
+// CheckPermissions is not supported: the fake provider knows no permissions.
+func (session) CheckPermissions(context.Context, plugin.SubAccount) (plugin.PermissionCheck, error) {
+	return plugin.PermissionCheck{}, fmt.Errorf("%w: the fake provider knows no permissions", plugin.ErrUnsupported)
+}
+
 // Collect yields the resources of a unit of Things and the complete claim. Another
 // collector is not supported.
 func (s session) Collect(_ context.Context, unit plugin.Unit) iter.Seq2[plugin.Record, error] {
