@@ -54,17 +54,11 @@ paths:
   project owner decided it for every job, those with a secret, cloud credentials or the
   `id-token` permission included. The design plans such jobs, for release signing, build
   provenance and the sandbox scan.
-- Not verified: that a job on a Ubicloud runner can get GitHub's identity token, which
-  release signing and build provenance need, and whether GitHub counts the runner as
-  self-hosted. So the first job that asks for `id-token: write` is a probe, and no
-  other job asks for it before the probe has run. Ask the project owner before you add
-  the probe, as for any job. It is started by hand, reads the token's
-  `runner_environment` claim and prints that claim, never the token. It needs no public
-  repository and no release: do not publish anything to make it. Take it out again
-  after its run.
-- Tell the project owner what the probe showed: whether a token came, and the value of
-  the claim. Whatever it shows, do not move a job to a GitHub runner: the owner decides
-  what follows.
+- A job on a Ubicloud runner gets GitHub's identity token, which release signing and build
+  provenance need. GitHub counts the runner as self-hosted. Measured on December 29, 2026 with a
+  probe; the design has the result, under Provenance. Never print the token.
+- Do not move a job to a GitHub runner, whatever a runner cannot do: the owner decides what
+  follows.
 - Ubicloud's quickstart names Linux runners only, on x64 and arm64. The design intends
   macOS and Windows after release 0.1, and the decision covers their jobs too. How such
   a job can run on Ubicloud is not designed. Ask the project owner before you write a
