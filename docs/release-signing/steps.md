@@ -28,13 +28,15 @@ In the settings of `icearp/disco-aws`, which must be public:
    management account allow password recovery for the new account.
 3. Sign in as the root user and turn on multi-factor authentication, best with a passkey or a
    security key. Keep a second one in another place.
-4. In IAM, delete the role `OrganizationAccountAccessRole`. It gives the management account the
-   rights of an administrator here, who could point the release role at another repository.
-5. Create no IAM user and no access key. The root user is the owner of both keys.
+4. Create no IAM user and no access key. The owner of both keys is the root user, and the role
+   `OrganizationAccountAccessRole`, which the Organization made in the new account.
+5. On the owner's computer add a profile of the AWS command line that takes that role. Whatever
+   runs there under the owner's user can then manage the keys.
 
 Whoever controls the Organization's management account can still get into this one, so protect it
 as well. Some of the ways:
 
+- take the role `OrganizationAccountAccessRole`;
 - change the root user's email address, and then reset the password;
 - manage root access centrally, which can delete the root password and allow a new one;
 - put a new role into the account with CloudFormation StackSets or IAM Identity Center. Leave the
@@ -45,19 +47,31 @@ The Organization's service control policies also apply to the root user here.
 
 ## 3. The keys and the role
 
-1. In the AWS console, still as the root user, choose a Region and open CloudFormation. Create a
-   stack from the file `signing-account.yaml` of this folder. Leave the parameter `Subject` as it
-   is. If KMS says that a principal in a policy is invalid, delete the stack and create it again: a
-   new role is not known everywhere at once. When the stack is complete, turn on termination
-   protection.
-2. Give the GitHub environment `release` the secret `SIGNING_ROLE` and the variables
-   `SIGNING_REGION` and `SIGNING_KEY`, from the outputs of the stack. Set none of them for the
-   whole repository: the workflow relies on their absence where the environment is missing.
-3. Open CloudShell in the same Region, and print the public half of each key, with the outputs
-   `SigningKey` and `NextKey` in place of `KEY`:
+1. Make the stack, with the profile and a Region in place of `PROFILE` and `REGION`:
 
    ```sh
-   aws kms get-public-key --key-id KEY --query PublicKey --output text
+   aws cloudformation deploy --profile PROFILE --region REGION --stack-name disco-release-signing \
+     --template-file docs/release-signing/signing-account.yaml --capabilities CAPABILITY_IAM
+   ```
+
+   If KMS says that a principal in a policy is invalid, delete the stack and make it again: a new
+   role is not known everywhere at once.
+2. Turn on termination protection, and print the outputs:
+
+   ```sh
+   aws cloudformation update-termination-protection --profile PROFILE --region REGION \
+     --stack-name disco-release-signing --enable-termination-protection
+   aws cloudformation describe-stacks --profile PROFILE --region REGION \
+     --stack-name disco-release-signing --query 'Stacks[0].Outputs'
+   ```
+
+3. Give the GitHub environment `release` the secret `SIGNING_ROLE` and the variables
+   `SIGNING_REGION` and `SIGNING_KEY`, from the outputs. Set none of them for the whole
+   repository: the workflow relies on their absence where the environment is missing.
+4. Print the public half of each key, with the outputs `SigningKey` and `NextKey` in place of `KEY`:
+
+   ```sh
+   aws kms get-public-key --profile PROFILE --region REGION --key-id KEY --query PublicKey --output text
    ```
 
    Public keys are no secret. A pull request puts both into `TrustedKeys` in
@@ -65,9 +79,9 @@ The Organization's service control policies also apply to the root user here.
 
 ## What is not tested
 
-- AWS's validation takes the template, and it never made a stack. Whether KMS accepts the
-  policies from the root user through CloudFormation shows when the stack is made.
-- Whether AWS sees the multi-factor sign-in of a root user who signs with the next key from
-  CloudShell. The key refuses a signature where it does not.
+- AWS's validation takes the template, and it never made a stack. Whether KMS accepts the policies
+  shows when the stack is made.
+- That the profile gives AWS a multi-factor sign-in, which a signature with the next key needs. It
+  does where the profile names the device in `mfa_serial`.
 - That GitHub writes the subject in the form of the parameter `Subject`. GitHub documents the
   form with IDs for a branch, and not for an environment.

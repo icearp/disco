@@ -1,8 +1,8 @@
 # The AWS account that signs plugin releases, and nothing else. steps.md beside this file says how
 # it is set up, and docs/architecture.md has the reasons, under "Signing key".
 #
-# The owner is the root user of the account, which has no other user. The policy of each key names
-# who may use it, and lets no IAM policy give that right to anyone else.
+# The owner uses the account as its root user or in its administrator role, and it has no other
+# user. The policy of each key names these two, and lets no IAM policy give a right to anyone else.
 AWSTemplateFormatVersion: "2010-09-09"
 Description: The keys that sign releases of disco's plugins, and the role of the release workflow
 
@@ -11,6 +11,10 @@ Parameters:
     Type: String
     Description: The repository and the environment that may ask for a signature, as GitHub names them to AWS
     Default: repo:icearp@64488473/disco-aws@1510564015:environment:release
+  AdministratorRole:
+    Type: String
+    Description: The role in which the owner creates this stack, which may manage both keys
+    Default: OrganizationAccountAccessRole
 
 Resources:
   GitHub:
@@ -53,7 +57,10 @@ Resources:
             Action: kms:*
             Resource: "*"
             Condition:
-              ArnEquals: {aws:PrincipalArn: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"}
+              ArnEquals:
+                aws:PrincipalArn:
+                  - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+                  - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${AdministratorRole}"
           - Sid: TheReleaseWorkflowSigns
             Effect: Allow
             Principal: {AWS: !GetAtt ReleaseRole.Arn}
@@ -83,7 +90,10 @@ Resources:
             Action: kms:*
             Resource: "*"
             Condition:
-              ArnEquals: {aws:PrincipalArn: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"}
+              ArnEquals:
+                aws:PrincipalArn:
+                  - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+                  - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${AdministratorRole}"
           - Sid: NobodySignsWithoutMultiFactorAuthentication
             Effect: Deny
             Principal: "*"
