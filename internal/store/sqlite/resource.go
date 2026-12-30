@@ -19,23 +19,25 @@ ORDER BY ResourceKey`
 	return found[0], err
 }
 
-// Renames returns the rows that renames and moves join with each of the resources. The row
-// that a resource was renamed to is written after its own, so the keys have their order.
+// Renames returns the rows that renames and moves join with each of the resources. Their
+// order is that of the links, not of the keys: a retried unit can store the row that a
+// resource had before a move after the one that it moved to. The links make no circle,
+// because one is set only from a row that is closed to one that is live.
 func (s *Store) Renames(ctx context.Context, resourceKeys []int64) (map[int64][]store.Known, error) {
 	const find = `
 WITH RECURSIVE Link AS MATERIALIZED (
   SELECT PreviousResourceKey AS Before, ResourceKey AS After FROM Resource WHERE PreviousResourceKey IS NOT NULL),
 Earlier AS (
-  SELECT value AS Asked, value AS ResourceKey FROM json_each(?1)
+  SELECT value AS Asked, 0 AS Place, value AS ResourceKey FROM json_each(?1)
   UNION
-  SELECT e.Asked, l.Before FROM Earlier e JOIN Link l ON l.After = e.ResourceKey),
+  SELECT e.Asked, e.Place - 1, l.Before FROM Earlier e JOIN Link l ON l.After = e.ResourceKey),
 Later AS (
-  SELECT value AS Asked, value AS ResourceKey FROM json_each(?1)
+  SELECT value AS Asked, 0 AS Place, value AS ResourceKey FROM json_each(?1)
   UNION
-  SELECT e.Asked, l.After FROM Later e JOIN Link l ON l.Before = e.ResourceKey)
+  SELECT e.Asked, e.Place + 1, l.After FROM Later e JOIN Link l ON l.Before = e.ResourceKey)
 SELECT j.Asked, r.ResourceKey, r.ServiceProviderName, r.ResourceId, r.FirstSeenScanId, r.LastSeenScanId, COALESCE(r.DeletedScanId, 0)
 FROM (SELECT * FROM Earlier UNION SELECT * FROM Later) j JOIN Resource r ON r.ResourceKey = j.ResourceKey
-ORDER BY j.Asked, r.ResourceKey`
+ORDER BY j.Asked, j.Place`
 	keys, err := jsonText(resourceKeys)
 	if err != nil {
 		return nil, err

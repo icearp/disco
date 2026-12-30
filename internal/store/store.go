@@ -413,7 +413,7 @@ type Store interface {
 	Known(ctx context.Context, id string) ([]Known, error)
 
 	// Renames returns for each of the resources the rows that a rename or a move joins with
-	// it, before it and after it, and itself, in the order in which they were there.
+	// it, before it and after it, and itself. The first is the one that was renamed first.
 	Renames(ctx context.Context, resourceKeys []int64) (map[int64][]Known, error)
 
 	// ResourceAsOf returns a resource as the inventory had it once a scan had ended, or as

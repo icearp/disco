@@ -22,3 +22,6 @@ func Readable(text string, redact func(name, text string) string) string {
 
 // NewDatabase returns a database that reads from a store.
 func NewDatabase(from store.Store) *Database { return &Database{store: from} }
+
+// StoreOf returns the store that a database reads from.
+func StoreOf(d *Database) store.Store { return d.store }

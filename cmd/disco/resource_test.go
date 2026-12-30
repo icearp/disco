@@ -9,8 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/spf13/pflag"
 
 	"github.com/icearp/disco/internal/app"
 )
@@ -223,6 +226,21 @@ func TestShowAResourceThatWasRenamed(t *testing.T) {
 
 Scan 1  \S+Z  Discovered
 $`)
+	}
+}
+
+// The same section: a resource that one scan renamed and then found gone has its last state
+// under the ResourceId from before, and its history under the last one.
+func TestTheCommandsForALastStateUnderAnotherId(t *testing.T) {
+	t.Parallel()
+
+	var flags pflag.FlagSet
+	flags.String("db", "", "")
+	flags.String("config", "", "")
+	err := withCommands(&app.GoneError{Id: "u-1", ResourceId: "b", DeletedScanId: 2, LastScanId: 1, LastResourceId: "a"}, &flags)
+	want := []string{"disco resource show a --as-of 1", "disco resource show b --history"}
+	if got := commandsIn(err.Error()); !slices.Equal(got, want) {
+		t.Errorf("the commands are %q, want %q", got, want)
 	}
 }
 

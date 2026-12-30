@@ -41,7 +41,7 @@ func (e *SharedIdError) Error() string {
 			}
 		}
 	}
-	return fmt.Sprintf("more than one resource has the ID %s; give the ResourceId of one of them:%s", Printable(e.Id), lines.String())
+	return fmt.Sprintf("more than one resource has the ID %s; give the ResourceId or the unique ID of one of them:%s", Printable(e.Id), lines.String())
 }
 
 // NotThenError is the error for an ID that no resource had at a scan.
@@ -80,8 +80,11 @@ type GoneError struct {
 	DeletedScanId int64
 
 	// LastScanId is the last scan as of which the resource was there. It is 0 where there
-	// is none, because the scan that found it gone had found it new.
+	// is none, because one scan found it new and then gone.
 	LastScanId int64
+
+	// LastResourceId is the ResourceId that it had as of that scan.
+	LastResourceId string
 
 	// Replaced says that another resource has the ResourceId now.
 	Replaced bool
@@ -273,7 +276,7 @@ func (d *Database) gone(ctx context.Context, id string, known []store.Known) (st
 		return had, &GoneError{Id: id, NextResourceId: last.ResourceId, DeletedScanId: had.DeletedScanId}
 	}
 	e := &GoneError{Id: id, ResourceId: last.ResourceId, DeletedScanId: last.DeletedScanId}
-	if e.LastScanId, err = d.lastScanOf(ctx, last); err != nil {
+	if err = d.addLastState(ctx, e, rows); err != nil {
 		return store.Known{}, err
 	}
 	namesakes, err := d.withId(ctx, last.ResourceId)
@@ -281,17 +284,26 @@ func (d *Database) gone(ctx context.Context, id string, known []store.Known) (st
 		return store.Known{}, err
 	}
 	e.Replaced = slices.ContainsFunc(namesakes, func(one store.Known) bool {
-		return one.ServiceProviderName == last.ServiceProviderName && one.ResourceId == last.ResourceId && one.ExistedAt(Latest)
+		return one.ServiceProviderName == last.ServiceProviderName && one.ExistedAt(Latest)
 	})
 	return had, e
 }
 
 // lastOfEach returns the resources without those that another one of them came after: under
-// the same ResourceId, or by a rename or a move. They are in the order of their keys, which
-// is the one in which they were found.
+// the same ResourceId, or by a rename or a move.
 func lastOfEach(known []store.Known, renames map[int64][]store.Known) []store.Known {
+	renamed := map[int64]bool{}
+	for _, one := range known {
+		for _, joined := range renames[one.ResourceKey] {
+			if joined.ResourceKey == one.ResourceKey {
+				break // the rest came after it
+			}
+			renamed[joined.ResourceKey] = true
+		}
+	}
+	// Two that had the same ResourceId had it one after the other, in the order of the keys.
 	type name struct{ provider, resourceId string }
-	usedAgain, renamed := map[name]bool{}, map[int64]bool{}
+	usedAgain := map[name]bool{}
 	var last []store.Known
 	for _, one := range slices.Backward(known) {
 		its := name{one.ServiceProviderName, one.ResourceId}
@@ -299,27 +311,25 @@ func lastOfEach(known []store.Known, renames map[int64][]store.Known) []store.Kn
 			last = append(last, one)
 		}
 		usedAgain[its] = true
-		for _, joined := range renames[one.ResourceKey] {
-			renamed[joined.ResourceKey] = true
-		}
 	}
-	slices.Reverse(last)
 	return last
 }
 
-// lastScanOf returns the last scan as of which a resource was there, and 0 for none.
-func (d *Database) lastScanOf(ctx context.Context, gone store.Known) (int64, error) {
+// addLastState adds the last scan as of which a resource was there, and the ResourceId that
+// it had then. The rows are those that renames join, in their order.
+func (d *Database) addLastState(ctx context.Context, e *GoneError, rows []store.Known) error {
 	scans, err := d.store.Scans(ctx)
 	if err != nil {
-		return 0, err //nolint:wrapcheck // it says what was read
+		return err //nolint:wrapcheck // it says what was read
 	}
-	var last int64
 	for _, scan := range scans {
-		if gone.ExistedAt(scan.ScanId) {
-			last = max(last, scan.ScanId)
+		for _, row := range rows {
+			if scan.ScanId >= e.LastScanId && row.ExistedAt(scan.ScanId) {
+				e.LastScanId, e.LastResourceId = scan.ScanId, row.ResourceId
+			}
 		}
 	}
-	return last, nil
+	return nil
 }
 
 func keysOf(known []store.Known) []int64 {
@@ -338,6 +348,9 @@ func only(id string, of []store.Known) (store.Known, error) {
 	e := &SharedIdError{Id: id, ByProvider: map[string][]string{}}
 	for _, one := range of {
 		e.ByProvider[one.ServiceProviderName] = append(e.ByProvider[one.ServiceProviderName], one.ResourceId)
+	}
+	for _, ids := range e.ByProvider {
+		slices.Sort(ids)
 	}
 	return store.Known{}, e
 }

@@ -24,6 +24,24 @@ type sighting struct {
 	scanId   int64
 	provider string
 	found    [][2]string
+	region   string
+	failed   bool
+}
+
+func seen(scanId int64, provider string, found [][2]string) sighting {
+	return sighting{scanId: scanId, provider: provider, found: found}
+}
+
+// in returns the try in a Region.
+func (s sighting) in(region string) sighting {
+	s.region = region
+	return s
+}
+
+// cutShort returns the try as one that failed after it had sent what it found.
+func (s sighting) cutShort() sighting {
+	s.failed = true
+	return s
 }
 
 // inventoryOf returns a database that some units were played into.
@@ -64,7 +82,7 @@ func inventoryOf(t *testing.T, units ...sighting) *app.Database {
 	return database
 }
 
-// into plays the try into a database. It finds everything that there is.
+// into plays the try into a database. One that is not cut short finds everything there is.
 func (s sighting) into(t *testing.T, database store.Store, at time.Time) {
 	t.Helper()
 
@@ -73,7 +91,7 @@ func (s sighting) into(t *testing.T, database store.Store, at time.Time) {
 		t.Fatalf("Lock gave the error %v", err)
 	}
 	staging, err := database.BeginUnit(t.Context(), store.Unit{
-		ScanId: s.scanId, ServiceProviderName: s.provider, CollectorId: "fake.thing", SubAccountId: subAccount,
+		ScanId: s.scanId, ServiceProviderName: s.provider, CollectorId: "fake.thing", SubAccountId: subAccount, RegionId: s.region,
 		ResourceTypes: []string{"T"}, Replacement: map[string]string{"T": "UniqueId"}, Started: at,
 	})
 	if err != nil {
@@ -81,13 +99,17 @@ func (s sighting) into(t *testing.T, database store.Store, at time.Time) {
 	}
 	for _, ids := range s.found {
 		record := store.Record{}
-		record.ResourceId, record.UniqueId, record.ResourceType, record.SubAccountId = ids[0], ids[1], "T", subAccount
+		record.ResourceId, record.UniqueId, record.ResourceType, record.SubAccountId, record.RegionId = ids[0], ids[1], "T", subAccount, s.region
 		record.Properties = jsontext.Value(`{}`)
 		if err := staging.Stage(t.Context(), record); err != nil {
 			t.Fatalf("Stage gave the error %v", err)
 		}
 	}
-	if err := staging.Complete(t.Context(), store.End{Outcome: store.Complete, Ended: at.Add(time.Second)}, change.Apply); err != nil {
+	outcome := store.Complete
+	if s.failed {
+		outcome = store.Failed
+	}
+	if err := staging.Complete(t.Context(), store.End{Outcome: outcome, Ended: at.Add(time.Second)}, change.Apply); err != nil {
 		t.Fatalf("Complete gave the error %v", err)
 	}
 }
@@ -140,19 +162,19 @@ func TestTheResourceThatAnIdNames(t *testing.T) {
 	}{
 		"several with one ID": {
 			[]sighting{
-				{1, "Fake", found{{"a", "u-1"}, {"other", "a"}}},
-				{1, "Other", found{{"b", "o-1"}}},
-				{2, "Fake", found{{"b", "u-1"}, {"other", "a"}, {"brief", "u-2"}, {"namesake", "b"}}},
-				{2, "Fake", found{{"b", "u-1"}, {"other", "a"}, {"namesake", "b"}}},
-				{3, "Fake", found{{"other", "a"}}},
+				seen(1, "Fake", found{{"a", "u-1"}, {"other", "a"}}),
+				seen(1, "Other", found{{"b", "o-1"}}),
+				seen(2, "Fake", found{{"b", "u-1"}, {"other", "a"}, {"brief", "u-2"}, {"namesake", "b"}}),
+				seen(2, "Fake", found{{"b", "u-1"}, {"other", "a"}, {"namesake", "b"}}),
+				seen(3, "Fake", found{{"other", "a"}}),
 			},
 			map[asked]answer{
 				{"a", 1}:              {resourceId: "a"},
 				{"a", 2}:              {then: []string{"b"}, known: []string{"a"}},
-				{"a", app.Latest}:     {gone: app.GoneError{ResourceId: "b", DeletedScanId: 3, LastScanId: 2}},
+				{"a", app.Latest}:     {gone: app.GoneError{ResourceId: "b", DeletedScanId: 3, LastScanId: 2, LastResourceId: "b"}},
 				{"u-1", 1}:            {resourceId: "a"},
 				{"u-1", 2}:            {resourceId: "b"},
-				{"u-1", app.Latest}:   {gone: app.GoneError{ResourceId: "b", DeletedScanId: 3, LastScanId: 2}},
+				{"u-1", app.Latest}:   {gone: app.GoneError{ResourceId: "b", DeletedScanId: 3, LastScanId: 2, LastResourceId: "b"}},
 				{"b", 2}:              {shared: map[string][]string{"Fake": {"b"}, "Other": {"b"}}},
 				{"brief", 2}:          {known: []string{"brief"}},
 				{"brief", app.Latest}: {gone: app.GoneError{ResourceId: "brief", DeletedScanId: 2}},
@@ -160,25 +182,25 @@ func TestTheResourceThatAnIdNames(t *testing.T) {
 		},
 		"an ID used again and renamed": {
 			[]sighting{
-				{1, "Fake", found{{"a", "u-1"}, {"dropped", "u-3"}}},
-				{2, "Fake", found{{"dropped", "u-3"}}},
-				{2, "Fake", nil},
-				{3, "Fake", found{{"a", "u-2"}}},
-				{4, "Fake", found{{"c", "u-2"}}},
+				seen(1, "Fake", found{{"a", "u-1"}, {"dropped", "u-3"}}),
+				seen(2, "Fake", found{{"dropped", "u-3"}}),
+				seen(2, "Fake", nil),
+				seen(3, "Fake", found{{"a", "u-2"}}),
+				seen(4, "Fake", found{{"c", "u-2"}}),
 			},
 			map[asked]answer{
 				{"a", 2}:                {known: []string{"a"}},
 				{"a", app.Latest}:       {gone: app.GoneError{NextResourceId: "c", DeletedScanId: 4}},
 				{"c", 3}:                {then: []string{"a"}, known: []string{"c"}},
-				{"dropped", app.Latest}: {gone: app.GoneError{ResourceId: "dropped", DeletedScanId: 2, LastScanId: 1}},
+				{"dropped", app.Latest}: {gone: app.GoneError{ResourceId: "dropped", DeletedScanId: 2, LastScanId: 1, LastResourceId: "dropped"}},
 			},
 		},
 		"renamed twice, and the name between used again": {
 			[]sighting{
-				{1, "Fake", found{{"a", "u-1"}}},
-				{2, "Fake", found{{"b", "u-1"}}},
-				{3, "Fake", found{{"c", "u-1"}}},
-				{4, "Fake", found{{"c", "u-1"}, {"b", "u-2"}}},
+				seen(1, "Fake", found{{"a", "u-1"}}),
+				seen(2, "Fake", found{{"b", "u-1"}}),
+				seen(3, "Fake", found{{"c", "u-1"}}),
+				seen(4, "Fake", found{{"c", "u-1"}, {"b", "u-2"}}),
 			},
 			map[asked]answer{
 				{"a", 2}:          {then: []string{"b"}, known: []string{"a"}},
@@ -189,33 +211,73 @@ func TestTheResourceThatAnIdNames(t *testing.T) {
 			},
 		},
 		"replaced": {
-			[]sighting{{1, "Fake", found{{"x", "u-1"}}}, {2, "Fake", found{{"x", "u-2"}}}},
+			[]sighting{seen(1, "Fake", found{{"x", "u-1"}}), seen(2, "Fake", found{{"x", "u-2"}})},
 			map[asked]answer{
 				{"x", 1}:            {resourceId: "x"},
 				{"u-1", 2}:          {known: []string{"x"}},
-				{"u-1", app.Latest}: {gone: app.GoneError{ResourceId: "x", DeletedScanId: 2, LastScanId: 1, Replaced: true}},
+				{"u-1", app.Latest}: {gone: app.GoneError{ResourceId: "x", DeletedScanId: 2, LastScanId: 1, LastResourceId: "x", Replaced: true}},
 				{"u-2", app.Latest}: {resourceId: "x"},
 			},
 		},
 		"gone, and the ResourceId is that of another provider's resource": {
-			[]sighting{{1, "Fake", found{{"x", "u-1"}}}, {1, "Other", found{{"x", "o-1"}}}, {2, "Fake", nil}},
-			map[asked]answer{{"u-1", app.Latest}: {gone: app.GoneError{ResourceId: "x", DeletedScanId: 2, LastScanId: 1}}},
+			[]sighting{seen(1, "Fake", found{{"x", "u-1"}}), seen(1, "Other", found{{"x", "o-1"}}), seen(2, "Fake", nil)},
+			map[asked]answer{{"u-1", app.Latest}: {gone: app.GoneError{ResourceId: "x", DeletedScanId: 2, LastScanId: 1, LastResourceId: "x"}}},
 		},
 		"gone from two providers": {
-			[]sighting{{1, "Fake", found{{"x", "u-1"}}}, {1, "Other", found{{"x", "o-1"}}}, {2, "Fake", nil}, {2, "Other", nil}},
+			[]sighting{seen(1, "Fake", found{{"x", "u-1"}}), seen(1, "Other", found{{"x", "o-1"}}), seen(2, "Fake", nil), seen(2, "Other", nil)},
 			map[asked]answer{{"x", app.Latest}: {shared: map[string][]string{"Fake": {"x"}, "Other": {"x"}}}},
 		},
 		"replaced and renamed in one scan": {
-			[]sighting{{1, "Fake", found{{"a", "u-1"}}}, {2, "Fake", found{{"a", "u-2"}}}, {2, "Fake", found{{"c", "u-2"}}}},
+			[]sighting{seen(1, "Fake", found{{"a", "u-1"}}), seen(2, "Fake", found{{"a", "u-2"}}), seen(2, "Fake", found{{"c", "u-2"}})},
 			map[asked]answer{{"c", 1}: {known: []string{"c"}}},
+		},
+		"found under the new ResourceId first, and then by a try that failed under the old one": {
+			[]sighting{
+				seen(1, "Fake", found{{"b", "u-1"}}).in("r-2"),
+				seen(1, "Fake", found{{"a", "u-1"}}).in("r-1").cutShort(),
+				seen(1, "Fake", nil).in("r-1"),
+				seen(2, "Fake", found{{"b", "u-1"}}).in("r-2"),
+			},
+			map[asked]answer{
+				{"a", 1}:          {then: []string{"b"}, known: []string{"a"}},
+				{"a", app.Latest}: {gone: app.GoneError{NextResourceId: "b", DeletedScanId: 1}},
+				{"b", app.Latest}: {resourceId: "b"},
+			},
+		},
+		"the same, and gone": {
+			[]sighting{
+				seen(1, "Fake", found{{"b", "u-1"}}).in("r-2"),
+				seen(1, "Fake", found{{"a", "u-1"}}).in("r-1").cutShort(),
+				seen(1, "Fake", nil).in("r-1"),
+				seen(2, "Fake", nil).in("r-2"),
+			},
+			map[asked]answer{
+				{"a", app.Latest}:   {gone: app.GoneError{ResourceId: "b", DeletedScanId: 2, LastScanId: 1, LastResourceId: "b"}},
+				{"b", app.Latest}:   {gone: app.GoneError{ResourceId: "b", DeletedScanId: 2, LastScanId: 1, LastResourceId: "b"}},
+				{"u-1", app.Latest}: {gone: app.GoneError{ResourceId: "b", DeletedScanId: 2, LastScanId: 1, LastResourceId: "b"}},
+			},
+		},
+		"renamed and gone in one scan": {
+			[]sighting{seen(1, "Fake", found{{"a", "u-1"}}), seen(2, "Fake", found{{"b", "u-1"}}), seen(2, "Fake", nil)},
+			map[asked]answer{
+				{"a", app.Latest}: {gone: app.GoneError{ResourceId: "b", DeletedScanId: 2, LastScanId: 1, LastResourceId: "a"}},
+				{"b", app.Latest}: {gone: app.GoneError{ResourceId: "b", DeletedScanId: 2, LastScanId: 1, LastResourceId: "a"}},
+			},
+		},
+		"several with one unique ID": {
+			[]sighting{
+				seen(1, "Fake", found{{"z", "u-1"}}).in("r-1"),
+				seen(1, "Fake", found{{"y", "u-1"}}).in("r-2"),
+			},
+			map[asked]answer{{"u-1", 1}: {shared: map[string][]string{"Fake": {"y", "z"}}}},
 		},
 		"renamed there and back": {
 			[]sighting{
-				{1, "Fake", nil},
-				{2, "Fake", found{{"a", "u-1"}}},
-				{3, "Fake", found{{"b", "u-1"}}},
-				{4, "Fake", found{{"a", "u-1"}}},
-				{5, "Fake", found{{"d", "u-1"}}},
+				seen(1, "Fake", nil),
+				seen(2, "Fake", found{{"a", "u-1"}}),
+				seen(3, "Fake", found{{"b", "u-1"}}),
+				seen(4, "Fake", found{{"a", "u-1"}}),
+				seen(5, "Fake", found{{"d", "u-1"}}),
 			},
 			map[asked]answer{
 				{"d", 1}:          {known: []string{"d"}},
@@ -244,10 +306,10 @@ func TestTheHistoryOfAnId(t *testing.T) {
 
 	database := inventoryOf(
 		t,
-		sighting{1, "Fake", [][2]string{{"a", "u-1"}}},
-		sighting{1, "Other", [][2]string{{"b", "o-1"}}},
-		sighting{2, "Fake", [][2]string{{"b", "u-1"}}},
-		sighting{3, "Fake", nil},
+		seen(1, "Fake", [][2]string{{"a", "u-1"}}),
+		seen(1, "Other", [][2]string{{"b", "o-1"}}),
+		seen(2, "Fake", [][2]string{{"b", "u-1"}}),
+		seen(3, "Fake", nil),
 	)
 	history, err := database.History(t.Context(), "u-1")
 	if err != nil {
@@ -307,6 +369,29 @@ func TestAResourceThatGoesWhileItIsRead(t *testing.T) {
 	}
 }
 
+// withoutRows is a store that took the rows out in the meantime, as it does with a resource
+// that nothing uses.
+type withoutRows struct{ store.Store }
+
+func (withoutRows) Renames(context.Context, []int64) (map[int64][]store.Known, error) {
+	return map[int64][]store.Known{}, nil
+}
+
+func TestAResourceWithoutRows(t *testing.T) {
+	t.Parallel()
+
+	err := whileChanging(t, nil, func(d *app.Database) error {
+		if _, err := d.Resource(t.Context(), "a", app.Latest); err == nil {
+			t.Error("the resource is not gone")
+		}
+		_, err := app.NewDatabase(withoutRows{app.StoreOf(d)}).Resource(t.Context(), "a", app.Latest)
+		return err
+	})
+	if !errors.Is(err, app.ErrChanged) {
+		t.Errorf("the read gave the error %v, want ErrChanged", err)
+	}
+}
+
 // whileChanging returns the error of a read of a database that has the resource a, in which
 // a scan finds other resources once the read has looked the ID up.
 func whileChanging(t *testing.T, found [][2]string, read func(*app.Database) error) error {
@@ -326,10 +411,10 @@ func whileChanging(t *testing.T, found [][2]string, read func(*app.Database) err
 	if err != nil {
 		t.Fatalf("BeginScan gave the error %v", err)
 	}
-	sighting{scanId, "Fake", [][2]string{{"a", "u-1"}}}.into(t, written, at)
+	seen(scanId, "Fake", [][2]string{{"a", "u-1"}}).into(t, written, at)
 	var once sync.Once
 	return read(app.NewDatabase(changing{written, func() {
-		once.Do(func() { sighting{scanId, "Fake", found}.into(t, written, at.Add(time.Minute)) })
+		once.Do(func() { seen(scanId, "Fake", found).into(t, written, at.Add(time.Minute)) })
 	}}))
 }
 

@@ -167,7 +167,7 @@ func withCommands(err error, flags *pflag.FlagSet) error {
 		return fmt.Errorf("%w. To see it:%s", err, show(gone.NextResourceId))
 	case errors.As(err, &gone) && gone.LastScanId != 0:
 		return fmt.Errorf("%w. To see its last state, and what changed in it:%s%s", err,
-			show(gone.ResourceId, "--as-of", fmt.Sprint(gone.LastScanId)), show(gone.ResourceId, "--history"))
+			show(gone.LastResourceId, "--as-of", fmt.Sprint(gone.LastScanId)), show(gone.ResourceId, "--history"))
 	case gone != nil:
 		return fmt.Errorf("%w. To see what changed in it:%s", err, show(gone.ResourceId, "--history"))
 	case errors.As(err, &notThen):

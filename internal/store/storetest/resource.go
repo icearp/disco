@@ -241,22 +241,22 @@ func relatedResources(t *testing.T, p *played) {
 	p.complete(one, &run{collector: "z.other", records: []store.Record{p.thing("other/gone", `{}`, other, under("thing/hub"))}})
 	two := p.scan()
 	p.complete(two, &run{region: "r-1", records: []store.Record{
-		p.thing("thing/hub", `{}`, refersTo("B", "thing/z", "A", "thing/z", "C", "nowhere", "A", "other/top"), under("other/top")),
+		p.thing("thing/hub", `{}`, refersTo("B", "thing/z", "A", "thing/z", "C", "nowhere", "A", "z/top"), under("z/top")),
 		p.thing("thing/z", `{}`), p.thing("thing/was", `{}`), p.thing("thing/user", `{}`, refersTo("Hubs[*]", "thing/hub", "Hub", "thing/hub")),
 	}})
 	p.complete(two, &run{collector: "z.other", records: []store.Record{
-		p.thing("other/top", `{}`, other), p.thing("other/user", `{}`, other, refersTo("Hub", "thing/hub")), p.thing("other/child", `{}`, other, under("thing/hub")),
+		p.thing("z/top", `{}`, other), p.thing("z/user", `{}`, other, refersTo("Hub", "thing/hub")), p.thing("other/child", `{}`, other, under("thing/hub")),
 	}})
 
-	parent := "parent thing/hub T::Thing r-1 - - other/top T::Other"
+	parent := "parent thing/hub T::Thing r-1 - - z/top T::Other"
 	out := []string{
 		"out thing/hub T::Thing r-1 References C nowhere -",
-		"out thing/hub T::Thing r-1 References A other/top T::Other",
+		"out thing/hub T::Thing r-1 References A z/top T::Other",
 		"out thing/hub T::Thing r-1 References A thing/z T::Thing",
 		"out thing/hub T::Thing r-1 References B thing/z T::Thing",
 	}
 	in := []string{
-		"in other/user T::Other - References Hub thing/hub T::Thing",
+		"in z/user T::Other - References Hub thing/hub T::Thing",
 		"in thing/user T::Thing r-1 References Hub thing/hub T::Thing",
 		"in thing/user T::Thing r-1 References Hubs[*] thing/hub T::Thing",
 	}
@@ -396,6 +396,20 @@ func renames(t *testing.T, p *played) {
 	want := map[int64][]store.Known{asked[0]: replaced[1:2], asked[1]: chain, asked[2]: chain, asked[3]: chain}
 	if err != nil || !maps.EqualFunc(got, want, slices.Equal) {
 		t.Errorf("Renames gave %+v with the error %v, want %+v", got, err, want)
+	}
+	// The Region that a resource moved to was read before a try that failed found the
+	// resource in the other one, so the store got the later row first.
+	last := p.scan()
+	p.complete(last, &run{region: "r-3", records: []store.Record{p.thing("later", `{}`, withUniqueId("u-2"))}})
+	p.complete(last, &run{region: "r-4", outcome: store.Failed, records: []store.Record{p.thing("earlier", `{}`, withUniqueId("u-2"))}})
+	p.complete(last, &run{region: "r-4", records: []store.Record{}})
+	later, earlier := p.known("later", 1)[0], p.known("earlier", 1)[0]
+	if later.ResourceKey > earlier.ResourceKey {
+		t.Fatal("the later row was stored last, so this proves nothing")
+	}
+	got, err = p.store.Renames(t.Context(), []int64{later.ResourceKey})
+	if err != nil || !slices.Equal(got[later.ResourceKey], []store.Known{earlier, later}) {
+		t.Errorf("Renames gave %+v with the error %v, want the earlier and then the later", got, err)
 	}
 	if got, err = p.store.Renames(t.Context(), nil); err != nil || len(got) != 0 {
 		t.Errorf("Renames of nothing gave %+v with the error %v", got, err)
