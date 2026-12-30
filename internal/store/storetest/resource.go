@@ -1,0 +1,378 @@
+package storetest
+
+import (
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/icearp/disco/internal/change"
+	"github.com/icearp/disco/internal/store"
+)
+
+func resourceTests() map[string]func(*testing.T, *played) {
+	return map[string]func(*testing.T, *played){
+		"TheResourcesThatHadAnId":       knownResources,
+		"AResourceAsOfAScan":            resourceAsOf,
+		"AResourceOfNowEqualsTheView":   resourceEqualsTheView,
+		"TheTargetsOfAnEarlierVersion":  earlierTargets,
+		"TheRelationshipsOfAResource":   relatedResources,
+		"TheHistoryOfAResource":         resourceHistory,
+		"ProvidersShareAnIdInRelations": relatedOfTwoProviders,
+		"AResourceReadAfterClose":       resourceAfterClose,
+	}
+}
+
+// refersTo gives a record edges, each from a property path to a ResourceId.
+func refersTo(pathsAndTargets ...string) func(*store.Record) {
+	return func(record *store.Record) {
+		for at := 0; at < len(pathsAndTargets); at += 2 {
+			record.Relationships = append(record.Relationships, change.Edge{
+				PropertyPath: pathsAndTargets[at], RelationshipType: "References", TargetResourceId: pathsAndTargets[at+1],
+			})
+		}
+	}
+}
+
+func under(parent string) func(*store.Record) {
+	return func(record *store.Record) { record.ParentResourceId = parent }
+}
+
+func ofType(resourceType string) func(*store.Record) {
+	return func(record *store.Record) { record.ResourceType = resourceType }
+}
+
+// known returns the resources with an ID, which must be as many as wanted.
+func (p *played) known(id string, wanted int) []store.Known {
+	p.t.Helper()
+
+	found, err := p.store.Known(p.t.Context(), id)
+	if err != nil || len(found) != wanted {
+		p.t.Fatalf("Known(%q) gave %v with the error %v, want %d", id, found, err, wanted)
+	}
+	return found
+}
+
+// rows returns some columns of a list, each row as its JSON values with spaces between,
+// without quotes and with a hyphen for null.
+func rows(list store.List, columns ...string) []string {
+	texts := []string{}
+	for _, row := range list.Rows {
+		var cells []string
+		for _, name := range columns {
+			cells = append(cells, string(row.Value(name)))
+		}
+		texts = append(texts, strings.NewReplacer(`"`, "", "null", "-").Replace(strings.Join(cells, " ")))
+	}
+	return texts
+}
+
+// knownResources covers the lookup by ResourceId and by unique ID, for resources that
+// exist, that are gone, and that have another ResourceId since.
+func knownResources(t *testing.T, p *played) {
+	t.Helper()
+
+	one := p.scan()
+	p.complete(one, &run{records: []store.Record{
+		p.thing("thing/a", `{}`, withUniqueId("u-1")), p.thing("thing/b", `{}`, withUniqueId("u-2")), p.thing("thing/c", `{}`, withUniqueId("thing/a")),
+	}})
+	two := p.scan()
+	p.complete(two, &run{records: []store.Record{p.thing("thing/b", `{}`, withUniqueId("u-3")), p.thing("thing/d", `{}`, withUniqueId("u-1"))}})
+
+	const nowhere = 0
+	withoutKeys := func(found []store.Known) []store.Known {
+		for at := range found {
+			if found[at].ResourceKey == nowhere {
+				t.Errorf("%s has no ResourceKey", found[at].ResourceId)
+			}
+			found[at].ResourceKey = nowhere
+		}
+		return found
+	}
+	a := store.Known{ServiceProviderName: provider, ResourceId: "thing/a", FirstSeenScanId: one, LastSeenScanId: one, DeletedScanId: two, NextResourceId: "thing/d"}
+	b := store.Known{ServiceProviderName: provider, ResourceId: "thing/b", FirstSeenScanId: one, LastSeenScanId: one, DeletedScanId: two}
+	again := store.Known{ServiceProviderName: provider, ResourceId: "thing/b", FirstSeenScanId: two, LastSeenScanId: two}
+	c := store.Known{ServiceProviderName: provider, ResourceId: "thing/c", FirstSeenScanId: one, LastSeenScanId: one, DeletedScanId: two}
+	d := store.Known{ServiceProviderName: provider, ResourceId: "thing/d", FirstSeenScanId: two, LastSeenScanId: two}
+	p.complete(two, &run{collector: "z.quota", types: []string{store.QuotaType}, records: []store.Record{p.quota("q", `"QuotaLimit":5`)}})
+	for id, want := range map[string][]store.Known{
+		"quota/q": {},
+		"thing/a": {a, c},
+		"thing/b": {b, again},
+		"thing/d": {d},
+		"u-1":     {a, d},
+		"u-3":     {again},
+		"THING/D": {},
+		"":        {},
+	} {
+		if got := withoutKeys(p.known(id, len(want))); !slices.Equal(got, want) {
+			t.Errorf("Known(%q) gave %+v, want %+v", id, got, want)
+		}
+	}
+	for scanId, want := range map[int64]bool{one - 1: false, one: true, two: false, store.Latest: false} {
+		if got := b.ExistedAt(scanId); got != want {
+			t.Errorf("ExistedAt(%d) is %t for the resource that was replaced, want %t", scanId, got, want)
+		}
+	}
+}
+
+// resourceAsOf covers As-of under "Views and queries" in the design's section "Data model":
+// the state at scan S is the version that S wrote or left as it was.
+func resourceAsOf(t *testing.T, p *played) {
+	t.Helper()
+
+	unread := func(record *store.Record) { record.Unread = jsontext.Value(`["t:GetThing"]`) }
+	named := func(record *store.Record) { record.ResourceName, record.AvailabilityZone = "first", "r-1a" }
+	before := p.scan()
+	one := p.scan()
+	p.complete(one, &run{records: []store.Record{p.thing("thing/a", `{"Size":1}`, tagged("env", "dev"), named, refersTo("Target", "thing/b"))}})
+	two := p.scan()
+	three := p.scan()
+	p.complete(three, &run{records: []store.Record{p.thing("thing/a", `{"Size":2}`, unread)}})
+	four := p.scan()
+	p.complete(four, &run{})
+
+	key := p.known("thing/a", 1)[0].ResourceKey
+	columns := []string{"ResourceId", "VersionNumber", "ResourceName", "AvailabilityZone", "Tags", "Properties", "Unread", "Relationships", "FirstSeenScanId", "LastSeenScanId"}
+	first := `thing/a 1 first r-1a {env:dev} {Size:1} - [{PropertyPath:Target,RelationshipType:References,TargetResourceId:thing/b,TargetResourceType:-}] 2 -`
+	for scanId, want := range map[int64][]string{
+		before:       {},
+		one:          {first},
+		two:          {first},
+		three:        {`thing/a 2 - - - {Size:2} [t:GetThing] [] 2 4`},
+		four:         {},
+		store.Latest: {},
+	} {
+		got, err := p.store.ResourceAsOf(t.Context(), key, scanId)
+		if err != nil {
+			t.Fatalf("ResourceAsOf(%d) gave the error %v", scanId, err)
+		}
+		if !slices.Equal(rows(got, columns...), want) {
+			t.Errorf("as of scan %d the resource is\n%v, want\n%v", scanId, rows(got, columns...), want)
+		}
+	}
+	if none, err := p.store.ResourceAsOf(t.Context(), key+1000, one); err != nil || len(none.Rows) != 0 {
+		t.Errorf("a resource that never was is %v with the error %v", none, err)
+	}
+}
+
+// resourceEqualsTheView covers the resource as it is now: it has what the view
+// CurrentResource, which the design calls the contract, has of it, in every column.
+func resourceEqualsTheView(t *testing.T, p *played) {
+	t.Helper()
+
+	full := func(record *store.Record) {
+		record.ResourceName, record.AvailabilityZone, record.CreatedTime = "name", "r-1a", "2026-01-02T03:04:05Z"
+		record.ManagedBy, record.OwnerAccountId, record.OwnerAccountName = "OtherAccount", "444455556666", "owner"
+		record.Unread = jsontext.Value(`["t:GetThing"]`)
+	}
+	p.complete(p.scan(), &run{records: []store.Record{p.thing("thing/a", `{"Size":1}`)}})
+	p.complete(p.scan(), &run{region: "r-1", records: []store.Record{
+		p.thing("thing/b", `{"Size":2}`, tagged("env", "dev"), full, withUniqueId("u-1"), under("thing/a"), refersTo("Target", "thing/a")),
+	}})
+	p.scan()
+
+	listed, err := p.store.Resources(t.Context(), store.ResourceFilter{})
+	if err != nil || len(listed.Rows) != 2 {
+		t.Fatalf("Resources gave %d resources with the error %v, want 2", len(listed.Rows), err)
+	}
+	for _, want := range listed.Rows {
+		var resourceId string
+		if err := json.Unmarshal(want.Value("ResourceId"), &resourceId); err != nil {
+			t.Fatal(err)
+		}
+		got, err := p.store.ResourceAsOf(t.Context(), p.known(resourceId, 1)[0].ResourceKey, store.Latest)
+		if err != nil || len(got.Rows) != 1 {
+			t.Fatalf("ResourceAsOf gave %v with the error %v", got, err)
+		}
+		if columns := append(slices.Clone(listed.Columns), "Relationships"); !slices.Equal(got.Columns, columns) {
+			t.Fatalf("the columns are %v, want %v", got.Columns, columns)
+		}
+		if got, want := rows(got, listed.Columns...), rows(store.List{Rows: []store.Row{want}}, listed.Columns...); !slices.Equal(got, want) {
+			t.Errorf("the resource is\n%v, want\n%v", got, want)
+		}
+	}
+}
+
+// earlierTargets covers the second half of As-of: each edge resolves to whichever resource
+// holds the target ResourceId at that scan, or to nothing.
+func earlierTargets(t *testing.T, p *played) {
+	t.Helper()
+
+	source := p.thing("thing/a", `{}`, refersTo("Target", "other/x"))
+	play := func(target ...store.Record) int64 {
+		scanId := p.scan()
+		p.complete(scanId, &run{records: []store.Record{source}})
+		p.complete(scanId, &run{collector: "z.other", types: []string{"T::Other", "T::Third"}, records: target})
+		return scanId
+	}
+	absent := play()
+	other := play(p.thing("other/x", `{}`, ofType("T::Other")))
+	gone := play()
+	third := play(p.thing("other/x", `{}`, ofType("T::Third")))
+
+	key := p.known("thing/a", 1)[0].ResourceKey
+	for scanId, want := range map[int64]string{absent: "-", other: "T::Other", gone: "-", third: "T::Third", store.Latest: "T::Third"} {
+		got, err := p.store.ResourceAsOf(t.Context(), key, scanId)
+		if err != nil {
+			t.Fatalf("ResourceAsOf(%d) gave the error %v", scanId, err)
+		}
+		edge := []string{"[{PropertyPath:Target,RelationshipType:References,TargetResourceId:other/x,TargetResourceType:" + want + "}]"}
+		if !slices.Equal(rows(got, "Relationships"), edge) {
+			t.Errorf("as of scan %d the edges are %v, want %v", scanId, rows(got, "Relationships"), edge)
+		}
+	}
+}
+
+// relatedResources covers the relationships of a resource: only those of current versions,
+// each with its direction, in the order that Related promises.
+func relatedResources(t *testing.T, p *played) {
+	t.Helper()
+
+	other := ofType("T::Other")
+	one := p.scan()
+	p.complete(one, &run{region: "r-1", records: []store.Record{
+		p.thing("thing/hub", `{}`, refersTo("Old", "thing/z")), p.thing("thing/was", `{}`, refersTo("Hub", "thing/hub")), p.thing("thing/gone", `{}`, refersTo("Hub", "thing/hub")),
+	}})
+	p.complete(one, &run{collector: "z.other", records: []store.Record{p.thing("other/gone", `{}`, other, under("thing/hub"))}})
+	two := p.scan()
+	p.complete(two, &run{region: "r-1", records: []store.Record{
+		p.thing("thing/hub", `{}`, refersTo("B", "thing/z", "A", "thing/z", "C", "nowhere", "A", "other/top"), under("other/top")),
+		p.thing("thing/z", `{}`), p.thing("thing/was", `{}`), p.thing("thing/user", `{}`, refersTo("Hubs[*]", "thing/hub", "Hub", "thing/hub")),
+	}})
+	p.complete(two, &run{collector: "z.other", records: []store.Record{
+		p.thing("other/top", `{}`, other), p.thing("other/user", `{}`, other, refersTo("Hub", "thing/hub")), p.thing("other/child", `{}`, other, under("thing/hub")),
+	}})
+
+	parent := "parent thing/hub T::Thing r-1 - - other/top T::Other"
+	out := []string{
+		"out thing/hub T::Thing r-1 References C nowhere -",
+		"out thing/hub T::Thing r-1 References A other/top T::Other",
+		"out thing/hub T::Thing r-1 References A thing/z T::Thing",
+		"out thing/hub T::Thing r-1 References B thing/z T::Thing",
+	}
+	in := []string{
+		"in other/user T::Other - References Hub thing/hub T::Thing",
+		"in thing/user T::Thing r-1 References Hub thing/hub T::Thing",
+		"in thing/user T::Thing r-1 References Hubs[*] thing/hub T::Thing",
+	}
+	child := "child other/child T::Other - - - thing/hub T::Thing"
+	key := p.known("thing/hub", 1)[0].ResourceKey
+	for name, test := range map[string]struct {
+		filter store.RelatedFilter
+		want   []string
+	}{
+		"both":    {store.RelatedFilter{Out: true, In: true}, slices.Concat([]string{parent}, out, in, []string{child})},
+		"out":     {store.RelatedFilter{Out: true}, append([]string{parent}, out...)},
+		"in":      {store.RelatedFilter{In: true}, append(slices.Clone(in), child)},
+		"neither": {store.RelatedFilter{}, []string{}},
+	} {
+		listed, err := p.store.Related(t.Context(), key, test.filter)
+		if err != nil {
+			t.Fatalf("%s: Related gave the error %v", name, err)
+		}
+		got := rows(listed, "Direction", "ResourceId", "ResourceType", "RegionId", "RelationshipType", "PropertyPath", "TargetResourceId", "TargetResourceType")
+		if !slices.Equal(got, test.want) {
+			t.Errorf("%s lists\n%s\nwant\n%s", name, strings.Join(got, "\n"), strings.Join(test.want, "\n"))
+		}
+		columns := []string{
+			"Direction", "ServiceProviderName", "SubAccountId", "RegionId", "ResourceId", "ResourceType",
+			"RelationshipType", "PropertyPath", "TargetResourceId", "TargetResourceType",
+		}
+		if !slices.Equal(listed.Columns, columns) {
+			t.Errorf("%s has the columns %v, want %v", name, listed.Columns, columns)
+		}
+	}
+	gone, err := p.store.Related(t.Context(), p.known("thing/gone", 1)[0].ResourceKey, store.RelatedFilter{Out: true, In: true})
+	if err != nil || len(gone.Rows) != 0 {
+		t.Errorf("a resource that is gone has the relationships %v, with the error %v", gone, err)
+	}
+}
+
+// relatedOfTwoProviders covers a ResourceId that two service providers have: an edge is to
+// the resource of its own provider, as in the view CurrentRelationship.
+func relatedOfTwoProviders(t *testing.T, p *played) {
+	t.Helper()
+
+	records := func(size string) []store.Record {
+		return []store.Record{p.thing("thing/hub", size), p.thing("thing/user", size, refersTo("Hub", "thing/hub")), p.thing("thing/part", size, under("thing/hub"))}
+	}
+	one := p.scan()
+	p.complete(one, &run{records: records(`{"Size":1}`)})
+	p.complete(one, &run{provider: "Other", records: append(records(`{"Size":2}`), p.thing("thing/far", `{}`, refersTo("Far", "thing/only")))})
+	p.complete(one, &run{collector: "z.other", records: []store.Record{p.thing("thing/only", `{}`, ofType("T::Other"))}})
+
+	for _, hub := range p.known("thing/hub", 2) {
+		listed, err := p.store.Related(t.Context(), hub.ResourceKey, store.RelatedFilter{Out: true, In: true})
+		want := []string{"in " + hub.ServiceProviderName + " thing/user", "child " + hub.ServiceProviderName + " thing/part"}
+		if got := rows(listed, "Direction", "ServiceProviderName", "ResourceId"); err != nil || !slices.Equal(got, want) {
+			t.Errorf("the relationships in %s are %v with the error %v, want %v", hub.ServiceProviderName, got, err, want)
+		}
+	}
+	listed, err := p.store.Related(t.Context(), p.known("thing/only", 1)[0].ResourceKey, store.RelatedFilter{In: true})
+	if got, want := rows(listed, "Direction", "ServiceProviderName", "ResourceId"), []string{"in Other thing/far"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("the edge from another provider is %v with the error %v, want %v", got, err, want)
+	}
+}
+
+// resourceHistory covers the changes of a resource: a renamed one has those from under its
+// earlier ResourceIds, and one that is gone has the change that says so.
+func resourceHistory(t *testing.T, p *played) {
+	t.Helper()
+
+	p.complete(p.scan(), &run{records: []store.Record{p.thing("thing/a", `{"Size":1}`, withUniqueId("u-1")), p.thing("thing/x", `{}`, withUniqueId("u-9"))}})
+	p.complete(p.scan(), &run{records: []store.Record{p.thing("thing/a", `{"Size":2}`, withUniqueId("u-1")), p.thing("thing/x", `{}`, withUniqueId("u-8"))}})
+	p.complete(p.scan(), &run{records: []store.Record{p.thing("thing/b", `{"Size":3}`, withUniqueId("u-1")), p.thing("thing/x", `{}`, withUniqueId("u-8"))}})
+	p.complete(p.scan(), &run{records: []store.Record{p.thing("thing/c", `{"Size":3}`, withUniqueId("u-1"))}})
+
+	for id, want := range map[string][]string{
+		"thing/a": {"3 Renamed thing/b thing/a", "2 Modified thing/a -", "1 Discovered thing/a -"},
+		"thing/b": {
+			"4 Renamed thing/c thing/b", "3 Modified thing/b -", "3 Renamed thing/b thing/a", "2 Modified thing/a -", "1 Discovered thing/a -",
+		},
+		"thing/c": {
+			"4 Renamed thing/c thing/b", "3 Modified thing/b -", "3 Renamed thing/b thing/a", "2 Modified thing/a -", "1 Discovered thing/a -",
+		},
+		"thing/x": {"4 Deleted thing/x -", "2 Replaced thing/x -", "1 Discovered thing/x -"},
+		"nobody":  {},
+	} {
+		found, err := p.store.Known(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keys []int64
+		for _, one := range found {
+			keys = append(keys, one.ResourceKey)
+		}
+		listed, err := p.store.History(t.Context(), keys)
+		if err != nil {
+			t.Fatalf("History gave the error %v", err)
+		}
+		if got := rows(listed, "ScanId", "ChangeType", "ResourceId", "PreviousResourceId"); !slices.Equal(got, want) {
+			t.Errorf("the history of %s is\n%s\nwant\n%s", id, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		if len(listed.Columns) != 16 {
+			t.Errorf("the history has %d columns, want those of ChangeLog", len(listed.Columns))
+		}
+	}
+}
+
+// resourceAfterClose covers these reads on a store that was closed.
+func resourceAfterClose(t *testing.T, p *played) {
+	t.Helper()
+
+	if err := p.store.Close(); err != nil {
+		t.Fatalf("Close gave the error %v", err)
+	}
+	_, known := p.store.Known(t.Context(), "a")
+	_, asOf := p.store.ResourceAsOf(t.Context(), 1, 1)
+	_, related := p.store.Related(t.Context(), 1, store.RelatedFilter{})
+	_, history := p.store.History(t.Context(), nil)
+	for name, err := range map[string]error{"Known": known, "ResourceAsOf": asOf, "Related": related, "History": history} {
+		if !errors.Is(err, store.ErrClosed) {
+			t.Errorf("%s gave %v, want store.ErrClosed", name, err)
+		}
+	}
+}
