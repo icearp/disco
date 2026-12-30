@@ -7,38 +7,62 @@ import (
 	"github.com/icearp/disco/internal/store"
 )
 
-// Known returns the resources that have or had an ID. No index holds the rows of those
-// that are gone, or a row by the one that follows it, so it reads the whole table for each
-// of the two. That number does not depend on how many resources had the ID.
-func (s *Store) Known(ctx context.Context, id string) (found []store.Known, err error) {
-	if err = s.open(); err != nil {
+// Known returns the resources that have or had an ID. No index holds a unique ID alone or
+// the ResourceId of a resource that is gone, so it reads the whole table.
+func (s *Store) Known(ctx context.Context, id string) ([]store.Known, error) {
+	const find = `
+SELECT 0, ResourceKey, ServiceProviderName, ResourceId, FirstSeenScanId, LastSeenScanId, COALESCE(DeletedScanId, 0)
+FROM Resource
+WHERE (ResourceId = ?1 OR UniqueId = ?1) AND ResourceType <> 'Quota'
+ORDER BY ResourceKey`
+	found, err := s.known(ctx, find, id)
+	return found[0], err
+}
+
+// Renames returns the rows that renames and moves join with each of the resources. The row
+// that a resource was renamed to is written after its own, so the keys have their order.
+func (s *Store) Renames(ctx context.Context, resourceKeys []int64) (map[int64][]store.Known, error) {
+	const find = `
+WITH RECURSIVE Link AS MATERIALIZED (
+  SELECT PreviousResourceKey AS Before, ResourceKey AS After FROM Resource WHERE PreviousResourceKey IS NOT NULL),
+Earlier AS (
+  SELECT value AS Asked, value AS ResourceKey FROM json_each(?1)
+  UNION
+  SELECT e.Asked, l.Before FROM Earlier e JOIN Link l ON l.After = e.ResourceKey),
+Later AS (
+  SELECT value AS Asked, value AS ResourceKey FROM json_each(?1)
+  UNION
+  SELECT e.Asked, l.After FROM Later e JOIN Link l ON l.Before = e.ResourceKey)
+SELECT j.Asked, r.ResourceKey, r.ServiceProviderName, r.ResourceId, r.FirstSeenScanId, r.LastSeenScanId, COALESCE(r.DeletedScanId, 0)
+FROM (SELECT * FROM Earlier UNION SELECT * FROM Later) j JOIN Resource r ON r.ResourceKey = j.ResourceKey
+ORDER BY j.Asked, r.ResourceKey`
+	keys, err := jsonText(resourceKeys)
+	if err != nil {
 		return nil, err
 	}
-	const find = `
-WITH Found AS MATERIALIZED (
-  SELECT * FROM Resource WHERE (ResourceId = ?1 OR UniqueId = ?1) AND ResourceType <> 'Quota'),
-Next AS MATERIALIZED (
-  SELECT PreviousResourceKey, ResourceId FROM Resource WHERE PreviousResourceKey IN (SELECT ResourceKey FROM Found))
-SELECT f.ResourceKey, f.ServiceProviderName, f.ResourceId, f.FirstSeenScanId, f.LastSeenScanId, COALESCE(f.DeletedScanId, 0),
-  COALESCE(n.ResourceId, ''), COALESCE(p.ResourceId, '')
-FROM Found f
-LEFT JOIN Next n ON n.PreviousResourceKey = f.ResourceKey
-LEFT JOIN Resource p ON p.ResourceKey = f.PreviousResourceKey
-ORDER BY f.ResourceKey`
-	rows, err := s.read.QueryContext(ctx, find, id)
+	return s.known(ctx, find, keys)
+}
+
+// known reads rows of Resource, each after the key that it is to be found under.
+func (s *Store) known(ctx context.Context, query string, args ...any) (map[int64][]store.Known, error) {
+	if err := s.open(); err != nil {
+		return nil, err
+	}
+	rows, err := s.read.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("look for the resource: %w", err)
 	}
 	defer rows.Close() //nolint:errcheck // rows.Err below has the error of the read
 
+	found := map[int64][]store.Known{}
 	for rows.Next() {
+		var under int64
 		var one store.Known
-		err = rows.Scan(&one.ResourceKey, &one.ServiceProviderName, &one.ResourceId, &one.FirstSeenScanId, &one.LastSeenScanId,
-			&one.DeletedScanId, &one.NextResourceId, &one.PreviousResourceId)
+		err = rows.Scan(&under, &one.ResourceKey, &one.ServiceProviderName, &one.ResourceId, &one.FirstSeenScanId, &one.LastSeenScanId, &one.DeletedScanId)
 		if err != nil {
 			return nil, fmt.Errorf("look for the resource: %w", err)
 		}
-		found = append(found, one)
+		found[under] = append(found[under], one)
 	}
 	if err = rows.Err(); err != nil {
 		return nil, fmt.Errorf("look for the resource: %w", err)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -16,60 +17,88 @@ var (
 	// ErrNoResource is the error for an ID that no resource has or had.
 	ErrNoResource = errors.New("there is no such resource")
 
-	// ErrSharedId is the error for a unique ID that more than one resource has.
-	ErrSharedId = errors.New("more than one resource has this ID")
-
-	// ErrNotThen is the error for a resource that the inventory did not have at a scan.
-	ErrNotThen = errors.New("the resource was not in the inventory then")
+	// ErrChanged is the error for a resource in whose place a scan put another one while it
+	// was read.
+	ErrChanged = errors.New("a scan changed the resource while it was read; run the command again")
 )
 
-// errChanged is the error for a resource that a scan took out between two reads, and put
-// back under the same ID.
-var errChanged = errors.New("a scan changed the resource while it was read; run the command again")
+// SharedIdError is the error for an ID that more than one resource has.
+type SharedIdError struct {
+	Id string
 
-// NotThenError is ErrNotThen with what the inventory has instead.
+	// ByProvider has the ResourceIds of the resources, each under the name of its service
+	// provider.
+	ByProvider map[string][]string
+}
+
+func (e *SharedIdError) Error() string {
+	var lines strings.Builder
+	for _, provider := range slices.Sorted(maps.Keys(e.ByProvider)) {
+		for _, resourceId := range e.ByProvider[provider] {
+			fmt.Fprintf(&lines, "\n  %s", Printable(resourceId))
+			if len(e.ByProvider) > 1 {
+				fmt.Fprintf(&lines, "  of %s", Printable(provider))
+			}
+		}
+	}
+	return fmt.Sprintf("more than one resource has the ID %s; give the ResourceId of one of them:%s", Printable(e.Id), lines.String())
+}
+
+// NotThenError is the error for an ID that no resource had at a scan.
 type NotThenError struct {
+	Id     string
 	ScanId int64
 
-	// Resources are the ResourceIds of those that have or had the ID at another time.
-	Resources []string
+	// Then are the ResourceIds, at that scan, of the resources that had the ID before a
+	// rename or a move, or got it by one.
+	Then []string
 
-	// ThenResourceId is the ResourceId that the resource had at that scan, where it was
-	// renamed or moved since.
-	ThenResourceId string
+	// Known are the ResourceIds of the resources that have or had the ID.
+	Known []string
 }
 
 func (e *NotThenError) Error() string {
-	if e.ThenResourceId != "" {
-		return fmt.Sprintf("the resource %s had another ResourceId as of scan %d: %s", Printable(e.Resources[0]), e.ScanId, Printable(e.ThenResourceId))
+	if len(e.Then) > 0 {
+		return fmt.Sprintf("no resource had the ID %s as of scan %d. One that had it before or since had the ResourceId %s then", Printable(e.Id), e.ScanId, Printable(strings.Join(e.Then, " or ")))
 	}
-	return fmt.Sprintf("%v: %s, as of scan %d", ErrNotThen, Printable(strings.Join(e.Resources, " and ")), e.ScanId)
+	return fmt.Sprintf("no resource with the ID %s was in the inventory as of scan %d", Printable(e.Id), e.ScanId)
 }
 
-// Is reports whether the target is ErrNotThen.
-func (e *NotThenError) Is(target error) bool { return target == ErrNotThen }
-
-// GoneError is the error for a resource that existed once, and does not now.
+// GoneError is the error for an ID whose resource existed once, and does not now or has
+// another ResourceId now.
 type GoneError struct {
+	Id string
+
+	// NextResourceId is the ResourceId that the resource has now, where it was renamed or
+	// moved and still exists.
+	NextResourceId string
+
+	// ResourceId is the last one that the resource had, where it does not exist now.
 	ResourceId string
 
-	// DeletedScanId is the scan that found it gone.
+	// DeletedScanId is the scan that found the resource gone, or under its next ResourceId.
 	DeletedScanId int64
 
 	// LastScanId is the last scan as of which the resource was there. It is 0 where there
 	// is none, because the scan that found it gone had found it new.
 	LastScanId int64
 
-	// NextResourceId is the ResourceId that the resource has since it was renamed or moved,
-	// where it was.
-	NextResourceId string
+	// Replaced says that another resource has the ResourceId now.
+	Replaced bool
 }
 
 func (e *GoneError) Error() string {
 	if e.NextResourceId != "" {
-		return fmt.Sprintf("the resource %s has another ResourceId since scan %d: %s", Printable(e.ResourceId), e.DeletedScanId, Printable(e.NextResourceId))
+		return fmt.Sprintf("the resource %s has another ResourceId since scan %d, %s", Printable(e.Id), e.DeletedScanId, Printable(e.NextResourceId))
 	}
-	return fmt.Sprintf("the resource %s does not exist any more: scan %d found it gone", Printable(e.ResourceId), e.DeletedScanId)
+	text := fmt.Sprintf("the resource %s does not exist any more: scan %d found it gone", Printable(e.Id), e.DeletedScanId)
+	switch {
+	case e.Replaced:
+		return text + ", and another resource has its ResourceId now, " + Printable(e.ResourceId)
+	case e.ResourceId != e.Id:
+		return text + " under the ResourceId " + Printable(e.ResourceId)
+	}
+	return text
 }
 
 // Latest stands for the inventory as it is now, where a scan's number is asked for.
@@ -107,8 +136,8 @@ func (d *Database) AsOf(ctx context.Context, text string) (ScanRow, error) {
 // Resource returns a resource as the inventory had it once a scan had ended, or as it is
 // now for Latest. The ID is its ResourceId or its unique ID. The row has the columns of the
 // view CurrentResource, and Relationships. The error is a *GoneError for a resource that
-// existed once and that Latest does not have, and a *NotThenError for one that a scan does
-// not have.
+// existed once and that Latest does not have, a *NotThenError for one that a scan does not
+// have, and a *SharedIdError for an ID that several have.
 func (d *Database) Resource(ctx context.Context, id string, scanId int64) (Row, error) {
 	found, err := d.resourceAt(ctx, id, scanId)
 	if err != nil {
@@ -120,7 +149,7 @@ func (d *Database) Resource(ctx context.Context, id string, scanId int64) (Row, 
 	}
 	if len(list.Rows) == 0 {
 		if err = d.stillThere(ctx, id, scanId, found); err == nil {
-			err = errChanged
+			err = ErrChanged
 		}
 		return Row{}, err
 	}
@@ -148,7 +177,7 @@ func (d *Database) Related(ctx context.Context, id string, filter RelatedFilter)
 func (d *Database) stillThere(ctx context.Context, id string, scanId int64, found store.Known) error {
 	now, err := d.resourceAt(ctx, id, scanId)
 	if err == nil && now.ResourceKey != found.ResourceKey {
-		return errChanged
+		return ErrChanged
 	}
 	return err
 }
@@ -162,32 +191,35 @@ func (d *Database) History(ctx context.Context, id string) (List, error) {
 	if err != nil && !errors.As(err, &gone) {
 		return List{}, err
 	}
-	resourceId, provider := found.ResourceId, found.ServiceProviderName
-	all, err := d.store.Known(ctx, resourceId)
+	known, err := d.withId(ctx, found.ResourceId)
 	if err != nil {
-		return List{}, err //nolint:wrapcheck // it says what was read
+		return List{}, err
 	}
-	var keys []int64
-	for _, one := range all {
-		if one.ResourceId == resourceId && one.ServiceProviderName == provider {
-			keys = append(keys, one.ResourceKey)
-		}
-	}
-	return d.store.History(ctx, keys) //nolint:wrapcheck // it says what was read
+	known = slices.DeleteFunc(slices.Clone(known), func(one store.Known) bool { return one.ServiceProviderName != found.ServiceProviderName })
+	return d.store.History(ctx, keysOf(known)) //nolint:wrapcheck // it says what was read
 }
 
-// resourceAt returns the resource that has an ID as its ResourceId, or else as its unique
-// ID, once a scan had ended. With a *GoneError it returns the resource that is gone.
-func (d *Database) resourceAt(ctx context.Context, id string, scanId int64) (store.Known, error) {
+// withId returns the resources that have or had an ID as their ResourceId, and where there
+// is none, those that have or had it as their unique ID.
+func (d *Database) withId(ctx context.Context, id string) ([]store.Known, error) {
 	known, err := d.store.Known(ctx, id)
 	if err != nil {
-		return store.Known{}, err //nolint:wrapcheck // it says what was read
+		return nil, err //nolint:wrapcheck // it says what was read
 	}
-	hasOther := func(one store.Known) bool { return one.ResourceId != id }
-	if !slices.ContainsFunc(known, func(one store.Known) bool { return one.ResourceId == id }) {
-		hasOther = func(store.Known) bool { return false }
+	byResourceId := slices.DeleteFunc(slices.Clone(known), func(one store.Known) bool { return one.ResourceId != id })
+	if len(byResourceId) > 0 {
+		return byResourceId, nil
 	}
-	known = slices.DeleteFunc(known, hasOther)
+	return known, nil
+}
+
+// resourceAt returns the resource that has an ID once a scan had ended. With a *GoneError it
+// returns the resource that had the ID last.
+func (d *Database) resourceAt(ctx context.Context, id string, scanId int64) (store.Known, error) {
+	known, err := d.withId(ctx, id)
+	if err != nil {
+		return store.Known{}, err
+	}
 	if len(known) == 0 {
 		return store.Known{}, fmt.Errorf("%w as %s in %s; disco resource list has the ResourceIds of those that it holds", ErrNoResource, Printable(id), d.path)
 	}
@@ -196,97 +228,116 @@ func (d *Database) resourceAt(ctx context.Context, id string, scanId int64) (sto
 		return only(id, then)
 	}
 	if scanId != Latest {
-		return store.Known{}, d.notThen(ctx, known, scanId)
+		return store.Known{}, d.notThen(ctx, id, known, scanId)
 	}
-	return d.lastGone(ctx, id, known)
+	return d.gone(ctx, id, known)
 }
 
-// notThen returns the error for resources of which a scan has none.
-func (d *Database) notThen(ctx context.Context, known []store.Known, scanId int64) error {
-	e := &NotThenError{ScanId: scanId}
-	for _, one := range known {
-		if !slices.Contains(e.Resources, one.ResourceId) {
-			e.Resources = append(e.Resources, one.ResourceId)
-		}
+// notThen returns the error for resources of which none had the ID at a scan.
+func (d *Database) notThen(ctx context.Context, id string, known []store.Known, scanId int64) error {
+	renames, err := d.store.Renames(ctx, keysOf(known))
+	if err != nil {
+		return err //nolint:wrapcheck // it says what was read
 	}
-	if len(e.Resources) > 1 {
-		return e
-	}
+	e := &NotThenError{Id: id, ScanId: scanId}
 	for _, one := range known {
-		var err error
-		if e.ThenResourceId, err = d.earlierId(ctx, one, scanId); err != nil {
-			return err
+		if !slices.Contains(e.Known, one.ResourceId) {
+			e.Known = append(e.Known, one.ResourceId)
 		}
-		if e.ThenResourceId != "" {
-			break
+		for _, other := range renames[one.ResourceKey] {
+			if other.ExistedAt(scanId) && !slices.Contains(e.Then, other.ResourceId) {
+				e.Then = append(e.Then, other.ResourceId)
+			}
 		}
 	}
 	return e
 }
 
-// earlierId returns the ResourceId that a resource had once a scan had ended, before it was
-// renamed or moved. It is empty where the resource was not there then.
-func (d *Database) earlierId(ctx context.Context, one store.Known, scanId int64) (string, error) {
-	for one.PreviousResourceId != "" {
-		earlier, err := d.store.Known(ctx, one.PreviousResourceId)
-		if err != nil {
-			return "", err //nolint:wrapcheck // it says what was read
-		}
-		at := slices.IndexFunc(earlier, func(was store.Known) bool {
-			return was.ServiceProviderName == one.ServiceProviderName && was.ResourceId == one.PreviousResourceId &&
-				was.DeletedScanId == one.FirstSeenScanId
-		})
-		if at < 0 {
-			return "", errChanged
-		}
-		if one = earlier[at]; one.ExistedAt(scanId) {
-			return one.ResourceId, nil
-		}
+// gone returns, of resources of which none has the ID now, the one that had it last, and a
+// *GoneError about it.
+func (d *Database) gone(ctx context.Context, id string, known []store.Known) (store.Known, error) {
+	renames, err := d.store.Renames(ctx, keysOf(known))
+	if err != nil {
+		return store.Known{}, err //nolint:wrapcheck // it says what was read
 	}
-	return "", nil
+	had, err := only(id, lastOfEach(known, renames))
+	if err != nil {
+		return store.Known{}, err
+	}
+	rows := renames[had.ResourceKey]
+	if len(rows) == 0 {
+		return store.Known{}, ErrChanged
+	}
+	last := rows[len(rows)-1]
+	if last.ExistedAt(Latest) {
+		return had, &GoneError{Id: id, NextResourceId: last.ResourceId, DeletedScanId: had.DeletedScanId}
+	}
+	e := &GoneError{Id: id, ResourceId: last.ResourceId, DeletedScanId: last.DeletedScanId}
+	if e.LastScanId, err = d.lastScanOf(ctx, last); err != nil {
+		return store.Known{}, err
+	}
+	namesakes, err := d.withId(ctx, last.ResourceId)
+	if err != nil {
+		return store.Known{}, err
+	}
+	e.Replaced = slices.ContainsFunc(namesakes, func(one store.Known) bool {
+		return one.ServiceProviderName == last.ServiceProviderName && one.ResourceId == last.ResourceId && one.ExistedAt(Latest)
+	})
+	return had, e
 }
 
-// only returns the one resource of a list, or ErrSharedId.
+// lastOfEach returns the resources without those that another one of them came after: under
+// the same ResourceId, or by a rename or a move. They are in the order of their keys, which
+// is the one in which they were found.
+func lastOfEach(known []store.Known, renames map[int64][]store.Known) []store.Known {
+	type name struct{ provider, resourceId string }
+	usedAgain, renamed := map[name]bool{}, map[int64]bool{}
+	var last []store.Known
+	for _, one := range slices.Backward(known) {
+		its := name{one.ServiceProviderName, one.ResourceId}
+		if !usedAgain[its] && !renamed[one.ResourceKey] {
+			last = append(last, one)
+		}
+		usedAgain[its] = true
+		for _, joined := range renames[one.ResourceKey] {
+			renamed[joined.ResourceKey] = true
+		}
+	}
+	slices.Reverse(last)
+	return last
+}
+
+// lastScanOf returns the last scan as of which a resource was there, and 0 for none.
+func (d *Database) lastScanOf(ctx context.Context, gone store.Known) (int64, error) {
+	scans, err := d.store.Scans(ctx)
+	if err != nil {
+		return 0, err //nolint:wrapcheck // it says what was read
+	}
+	var last int64
+	for _, scan := range scans {
+		if gone.ExistedAt(scan.ScanId) {
+			last = max(last, scan.ScanId)
+		}
+	}
+	return last, nil
+}
+
+func keysOf(known []store.Known) []int64 {
+	var keys []int64
+	for _, one := range known {
+		keys = append(keys, one.ResourceKey)
+	}
+	return keys
+}
+
+// only returns the one resource of a list, or a *SharedIdError.
 func only(id string, of []store.Known) (store.Known, error) {
 	if len(of) == 1 {
 		return of[0], nil
 	}
-	var lines strings.Builder
+	e := &SharedIdError{Id: id, ByProvider: map[string][]string{}}
 	for _, one := range of {
-		fmt.Fprintf(&lines, "\n  %s", Printable(one.ResourceId))
-		if of[0].ServiceProviderName != of[len(of)-1].ServiceProviderName {
-			fmt.Fprintf(&lines, "  of %s", Printable(one.ServiceProviderName))
-		}
+		e.ByProvider[one.ServiceProviderName] = append(e.ByProvider[one.ServiceProviderName], one.ResourceId)
 	}
-	return store.Known{}, fmt.Errorf("%w, %s; give the ResourceId of one of them:%s", ErrSharedId, Printable(id), lines.String())
-}
-
-// lastGone returns, of resources that are all gone, the one that was there last, and a
-// *GoneError about it. One that was renamed or moved counts only where no other is left,
-// because it goes on under its new ResourceId.
-func (d *Database) lastGone(ctx context.Context, id string, gone []store.Known) (store.Known, error) {
-	// Those with one ResourceId were there one after the other, in the order of their keys.
-	last := map[string]int64{}
-	for _, one := range gone {
-		last[one.ServiceProviderName+" "+one.ResourceId] = one.ResourceKey
-	}
-	gone = slices.DeleteFunc(gone, func(one store.Known) bool { return last[one.ServiceProviderName+" "+one.ResourceId] != one.ResourceKey })
-	ended := slices.DeleteFunc(slices.Clone(gone), func(one store.Known) bool { return one.NextResourceId != "" })
-	if len(ended) == 0 {
-		ended = gone
-	}
-	found, err := only(id, ended)
-	if err != nil {
-		return store.Known{}, err
-	}
-	scans, err := d.store.Scans(ctx)
-	if err != nil {
-		return store.Known{}, err //nolint:wrapcheck // it says what was read
-	}
-	e := &GoneError{ResourceId: found.ResourceId, DeletedScanId: found.DeletedScanId, NextResourceId: found.NextResourceId}
-	// The scans are in the order of their numbers, the latest first.
-	if at := slices.IndexFunc(scans, func(scan store.Scan) bool { return scan.ScanId < found.DeletedScanId }); at >= 0 && found.ExistedAt(scans[at].ScanId) {
-		e.LastScanId = scans[at].ScanId
-	}
-	return found, e
+	return store.Known{}, e
 }

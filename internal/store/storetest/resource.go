@@ -4,6 +4,7 @@ import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 func resourceTests() map[string]func(*testing.T, *played) {
 	return map[string]func(*testing.T, *played){
 		"TheResourcesThatHadAnId":       knownResources,
+		"TheRenamesOfAResource":         renames,
 		"AResourceAsOfAScan":            resourceAsOf,
 		"AResourceOfNowEqualsTheView":   resourceEqualsTheView,
 		"TheTargetsOfAnEarlierVersion":  earlierTargets,
@@ -91,11 +93,11 @@ func knownResources(t *testing.T, p *played) {
 		}
 		return found
 	}
-	a := store.Known{ServiceProviderName: provider, ResourceId: "thing/a", FirstSeenScanId: one, LastSeenScanId: one, DeletedScanId: two, NextResourceId: "thing/d"}
+	a := store.Known{ServiceProviderName: provider, ResourceId: "thing/a", FirstSeenScanId: one, LastSeenScanId: one, DeletedScanId: two}
 	b := store.Known{ServiceProviderName: provider, ResourceId: "thing/b", FirstSeenScanId: one, LastSeenScanId: one, DeletedScanId: two}
 	again := store.Known{ServiceProviderName: provider, ResourceId: "thing/b", FirstSeenScanId: two, LastSeenScanId: two}
 	c := store.Known{ServiceProviderName: provider, ResourceId: "thing/c", FirstSeenScanId: one, LastSeenScanId: one, DeletedScanId: two}
-	d := store.Known{ServiceProviderName: provider, ResourceId: "thing/d", FirstSeenScanId: two, LastSeenScanId: two, PreviousResourceId: "thing/a"}
+	d := store.Known{ServiceProviderName: provider, ResourceId: "thing/d", FirstSeenScanId: two, LastSeenScanId: two}
 	p.complete(two, &run{collector: "z.quota", types: []string{store.QuotaType}, records: []store.Record{p.quota("q", `"QuotaLimit":5`)}})
 	for id, want := range map[string][]store.Known{
 		"quota/q": {},
@@ -376,6 +378,30 @@ func resourceHistory(t *testing.T, p *played) {
 	}
 }
 
+// renames covers the rows that renames and moves join, of several resources at once.
+func renames(t *testing.T, p *played) {
+	t.Helper()
+
+	for _, id := range []string{"a", "b", "a", "c"} {
+		p.complete(p.scan(), &run{records: []store.Record{p.thing("thing/"+id, `{}`, withUniqueId("u-1")), p.thing("thing/x", `{}`, withUniqueId("x-"+id))}})
+	}
+	moved := p.scan()
+	p.complete(moved, &run{records: []store.Record{}})
+	p.complete(moved, &run{region: "r-2", records: []store.Record{p.thing("thing/m", `{}`, withUniqueId("u-1"))}})
+
+	chain := p.known("u-1", 5)
+	replaced := p.known("thing/x", 4)
+	asked := []int64{replaced[1].ResourceKey, chain[4].ResourceKey, chain[0].ResourceKey, chain[2].ResourceKey}
+	got, err := p.store.Renames(t.Context(), asked)
+	want := map[int64][]store.Known{asked[0]: replaced[1:2], asked[1]: chain, asked[2]: chain, asked[3]: chain}
+	if err != nil || !maps.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("Renames gave %+v with the error %v, want %+v", got, err, want)
+	}
+	if got, err = p.store.Renames(t.Context(), nil); err != nil || len(got) != 0 {
+		t.Errorf("Renames of nothing gave %+v with the error %v", got, err)
+	}
+}
+
 // resourceAfterClose covers these reads on a store that was closed.
 func resourceAfterClose(t *testing.T, p *played) {
 	t.Helper()
@@ -384,10 +410,11 @@ func resourceAfterClose(t *testing.T, p *played) {
 		t.Fatalf("Close gave the error %v", err)
 	}
 	_, known := p.store.Known(t.Context(), "a")
+	_, renames := p.store.Renames(t.Context(), nil)
 	_, asOf := p.store.ResourceAsOf(t.Context(), 1, 1)
 	_, related := p.store.Related(t.Context(), 1, store.RelatedFilter{})
 	_, history := p.store.History(t.Context(), nil)
-	for name, err := range map[string]error{"Known": known, "ResourceAsOf": asOf, "Related": related, "History": history} {
+	for name, err := range map[string]error{"Known": known, "Renames": renames, "ResourceAsOf": asOf, "Related": related, "History": history} {
 		if !errors.Is(err, store.ErrClosed) {
 			t.Errorf("%s gave %v, want store.ErrClosed", name, err)
 		}

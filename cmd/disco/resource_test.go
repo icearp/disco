@@ -212,6 +212,11 @@ func TestShowAResourceThatWasRenamed(t *testing.T) {
 		t.Fatalf("the later ResourceId as of scan 1 has the commands %q, want one", before)
 	}
 	wantMatch(t, "stdout", i.inShell(before[0]), `^ResourceId +fake:123456789012:machine/1\n`)
+	since := commandsIn(i.want(exitError, "resource", "show", machineId, "--as-of", "2").stderr)
+	if len(since) != 1 {
+		t.Fatalf("the earlier ResourceId as of scan 2 has the commands %q, want one", since)
+	}
+	wantMatch(t, "stdout", i.inShell(since[0]), `^ResourceId +fake:123456789012:machine/renamed\n`)
 	for _, id := range []string{machineId, renamedId, "m-1"} {
 		wantMatch(t, "stdout", i.want(0, "resource", "show", id, "--history").stdout, `^Scan 2  \S+Z  Renamed
   ResourceId  fake:123456789012:machine/1 -> fake:123456789012:machine/renamed
@@ -232,7 +237,11 @@ func TestShowAResourceAsOfAScanCutShort(t *testing.T) {
 	if run := i.want(0, "resource", "show", id, "--as-of", "1"); strings.Count(run.stderr, "\n") != 1 {
 		t.Errorf("scan 1 ran to its end, and stderr has %q", run.stderr)
 	}
-	wantMatch(t, "stderr", i.want(0, "resource", "show", id, "--as-of", "2").stderr, `\nnote: scan 2 has not run to its end`)
+	run := i.want(0, "resource", "show", id, "--as-of", "2")
+	wantMatch(t, "stderr", run.stderr, `\nnote: scan 2 has not run to its end`)
+	if strings.Count(run.stderr, "\n") != 2 {
+		t.Errorf("scan 2 was cut short, and stderr has more than the two notes: %q", run.stderr)
+	}
 }
 
 // The same section: a scan that was refused some reads can have left an older state.
@@ -241,8 +250,12 @@ func TestShowAResourceAsOfAScanWithGaps(t *testing.T) {
 
 	i := install(t)
 	i.want(0, "scan", "start", "fake", "--regions", "2")
-	i.want(0, "scan", "start", "fake", "--regions", "2", "--profile", profileDenied)
 	const id = "fake:fake-region-2:123456789012:thing/0"
+	if run := i.want(0, "resource", "show", id); run.stderr != "" {
+		t.Errorf("the last scan read all, and stderr has %q", run.stderr)
+	}
+	i.want(0, "scan", "start", "fake", "--regions", "2", "--profile", profileDenied)
+	wantMatch(t, "stderr", i.want(0, "resource", "show", id).stderr, `^note: scan 2 did not read all .* disco scan show 2 `)
 	if run := i.want(0, "resource", "show", id, "--as-of", "1"); strings.Count(run.stderr, "\n") != 1 {
 		t.Errorf("scan 1 read all, and stderr has %q", run.stderr)
 	}

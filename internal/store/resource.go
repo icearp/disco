@@ -17,14 +17,6 @@ type Known struct {
 
 	// DeletedScanId is the scan that found it gone, and 0 while it exists.
 	DeletedScanId int64
-
-	// NextResourceId is the ResourceId that it has since it was renamed or moved. It is
-	// empty for a resource that was neither.
-	NextResourceId string
-
-	// PreviousResourceId is the ResourceId that it had before that, for one that has its
-	// ResourceId since it was renamed or moved.
-	PreviousResourceId string
 }
 
 // ExistedAt reports whether the inventory had the resource once a scan had ended.

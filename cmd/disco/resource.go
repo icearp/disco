@@ -116,9 +116,24 @@ func otherEnd() []column[app.Row] {
 	}
 }
 
-// scanAsOf returns the number of the scan that --as-of names, and app.Latest without it.
+// scanAsOf returns the number of the scan that --as-of names, and app.Latest without it. It
+// notes what the state of a resource as of that scan can lack.
 func (p *program) scanAsOf(ctx context.Context, database *app.Database, asOf string) (int64, error) {
+	gaps, err := database.WithGaps(ctx, "")
+	if err != nil {
+		return 0, fmt.Errorf("find the scans that did not read all: %w", err)
+	}
+	noteGap := func(scanId int64) {
+		p.say("note: scan %d did not read all that it was to read, so the state can be that of an earlier scan; disco scan show %d says more", scanId, scanId)
+	}
 	if asOf == "" {
+		scans, scansErr := database.Scans(ctx)
+		if scansErr != nil {
+			return 0, scansErr //nolint:wrapcheck // it says what was read
+		}
+		if len(scans) > 0 && slices.Contains(gaps, scans[0].ScanId) {
+			noteGap(scans[0].ScanId)
+		}
 		return app.Latest, nil
 	}
 	scan, err := database.AsOf(ctx, asOf)
@@ -127,12 +142,8 @@ func (p *program) scanAsOf(ctx context.Context, database *app.Database, asOf str
 	}
 	p.say("note: this is the state as of scan %d, which began at %s", scan.ScanId, timeText(scan.ScanStart))
 	p.noteUnfinished(scan)
-	gaps, err := database.WithGaps(ctx, "")
-	if err != nil {
-		return 0, fmt.Errorf("find the scans that did not read all: %w", err)
-	}
 	if scan.State == app.ScanEnded && slices.Contains(gaps, scan.ScanId) {
-		p.say("note: scan %d did not read all that it was to read, so the state can be that of an earlier scan; disco scan show %d says more", scan.ScanId, scan.ScanId)
+		noteGap(scan.ScanId)
 	}
 	return scan.ScanId, nil
 }
@@ -159,14 +170,18 @@ func withCommands(err error, flags *pflag.FlagSet) error {
 			show(gone.ResourceId, "--as-of", fmt.Sprint(gone.LastScanId)), show(gone.ResourceId, "--history"))
 	case gone != nil:
 		return fmt.Errorf("%w. To see what changed in it:%s", err, show(gone.ResourceId, "--history"))
-	case errors.As(err, &notThen) && notThen.ThenResourceId != "":
-		return fmt.Errorf("%w. To see it:%s", err, show(notThen.ThenResourceId, "--as-of", fmt.Sprint(notThen.ScanId)))
-	case notThen != nil:
-		var histories strings.Builder
-		for _, resourceId := range notThen.Resources {
-			histories.WriteString(show(resourceId, "--history"))
+	case errors.As(err, &notThen):
+		var commands strings.Builder
+		for _, resourceId := range notThen.Then {
+			commands.WriteString(show(resourceId, "--as-of", fmt.Sprint(notThen.ScanId)))
 		}
-		return fmt.Errorf("%w. To see when it was:%s", err, histories.String())
+		if commands.Len() > 0 {
+			return fmt.Errorf("%w. To see it:%s", err, commands.String())
+		}
+		for _, resourceId := range notThen.Known {
+			commands.WriteString(show(resourceId, "--history"))
+		}
+		return fmt.Errorf("%w. To see when it was:%s", err, commands.String())
 	}
 	return err
 }
