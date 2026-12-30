@@ -50,7 +50,7 @@ func (p *program) resourceShow() *cobra.Command {
 			}
 			resource, err := database.Resource(ctx, args[0], scanId)
 			if err != nil {
-				return withCommands(err, args[0], show.Flags())
+				return withCommands(err, show.Flags())
 			}
 			return p.showResource(resource)
 		}),
@@ -76,7 +76,7 @@ func (p *program) relationshipList() *cobra.Command {
 			}
 			related, err := database.Related(ctx, string(resource), app.RelatedFilter{Out: direction.value != "in", In: direction.value != "out"})
 			if err != nil {
-				return withCommands(err, string(resource), list.Flags())
+				return withCommands(err, list.Flags())
 			}
 			if err := p.noteLatest(ctx, database); err != nil {
 				return err
@@ -127,12 +127,19 @@ func (p *program) scanAsOf(ctx context.Context, database *app.Database, asOf str
 	}
 	p.say("note: this is the state as of scan %d, which began at %s", scan.ScanId, timeText(scan.ScanStart))
 	p.noteUnfinished(scan)
+	gaps, err := database.WithGaps(ctx, "")
+	if err != nil {
+		return 0, fmt.Errorf("find the scans that did not read all: %w", err)
+	}
+	if scan.State == app.ScanEnded && slices.Contains(gaps, scan.ScanId) {
+		p.say("note: scan %d did not read all that it was to read, so the state can be that of an earlier scan; disco scan show %d says more", scan.ScanId, scan.ScanId)
+	}
 	return scan.ScanId, nil
 }
 
 // withCommands adds to an error about a resource that is not there now, or was not there
 // then, the commands that show what the database has of it.
-func withCommands(err error, id string, flags *pflag.FlagSet) error {
+func withCommands(err error, flags *pflag.FlagSet) error {
 	show := func(resourceId string, more ...string) string {
 		words := append([]string{"resource", "show", resourceId}, more...)
 		for _, name := range []string{"db", "config"} {
@@ -143,14 +150,23 @@ func withCommands(err error, id string, flags *pflag.FlagSet) error {
 		return "\n  " + app.CommandLine(words...)
 	}
 	var gone *app.GoneError
+	var notThen *app.NotThenError
 	switch {
 	case errors.As(err, &gone) && gone.NextResourceId != "":
 		return fmt.Errorf("%w. To see it:%s", err, show(gone.NextResourceId))
 	case errors.As(err, &gone) && gone.LastScanId != 0:
 		return fmt.Errorf("%w. To see its last state, and what changed in it:%s%s", err,
 			show(gone.ResourceId, "--as-of", fmt.Sprint(gone.LastScanId)), show(gone.ResourceId, "--history"))
-	case gone != nil, errors.Is(err, app.ErrNotThen):
-		return fmt.Errorf("%w. To see what changed in it:%s", err, show(id, "--history"))
+	case gone != nil:
+		return fmt.Errorf("%w. To see what changed in it:%s", err, show(gone.ResourceId, "--history"))
+	case errors.As(err, &notThen) && notThen.ThenResourceId != "":
+		return fmt.Errorf("%w. To see it:%s", err, show(notThen.ThenResourceId, "--as-of", fmt.Sprint(notThen.ScanId)))
+	case notThen != nil:
+		var histories strings.Builder
+		for _, resourceId := range notThen.Resources {
+			histories.WriteString(show(resourceId, "--history"))
+		}
+		return fmt.Errorf("%w. To see when it was:%s", err, histories.String())
 	}
 	return err
 }
@@ -301,6 +317,8 @@ func printChange(to io.Writer, change app.Row) error {
 			what = "added    " + shownValue(entry.Path, entry.After)
 		case entry.After == nil:
 			what = "removed  " + shownValue(entry.Path, entry.Before)
+		case entry.Before.Kind() != entry.After.Kind():
+			what = cut(string(entry.Before)) + " -> " + cut(string(entry.After)) // "5" and 5 look the same without quotes
 		default:
 			what = shownValue(entry.Path, entry.Before) + " -> " + shownValue(entry.Path, entry.After)
 		}
@@ -310,8 +328,8 @@ func printChange(to io.Writer, change app.Row) error {
 }
 
 // shownValue returns a value of a Diff for a table: a relationship as its property and its
-// target, a text without its quotes, and any other value as its JSON. All but a
-// relationship are cut where they are long.
+// target, a text without its quotes, and any other value as its JSON. A relationship is not
+// cut, because a part of a ResourceId names nothing.
 func shownValue(path string, value jsontext.Value) string {
 	var edge struct{ PropertyPath, TargetResourceId string }
 	if path == "Relationships[*]" && json.Unmarshal(value, &edge) == nil {
@@ -321,6 +339,11 @@ func shownValue(path string, value jsontext.Value) string {
 	if text == "" {
 		text = string(value) // null, or a text with nothing in it
 	}
+	return cut(text)
+}
+
+// cut returns a text as a table shows it where it is long.
+func cut(text string) string {
 	if utf8.RuneCountInString(text) <= longestValue {
 		return text
 	}

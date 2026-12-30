@@ -1,11 +1,13 @@
 package app_test
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -133,6 +135,12 @@ func TestTheResourceThatAnIdNames(t *testing.T) {
 		}
 	}
 
+	_, err := database.Resource(t.Context(), "b", 2)
+	for _, provider := range []string{"Fake", "Other"} {
+		if err == nil || !strings.Contains(err.Error(), "\n  b  of "+provider) {
+			t.Errorf("the ResourceId of two providers gave the error %v, want one that names %s", err, provider)
+		}
+	}
 	history, err := database.History(t.Context(), "u-1")
 	if err != nil {
 		t.Fatalf("History gave the error %v", err)
@@ -143,6 +151,99 @@ func TestTheResourceThatAnIdNames(t *testing.T) {
 	}
 	if want := []string{`"Fake""Deleted"`, `"Fake""Renamed"`, `"Fake""Discovered"`}; !slices.Equal(got, want) {
 		t.Errorf("the history is %v, want %v", got, want)
+	}
+}
+
+// The same section: a ResourceId that was used again is that of the resource that had it
+// last, also where that one was renamed. The last state is that of the scan before the one
+// that found it gone, also where that one had seen it first.
+func TestAResourceIdUsedAgainThatIsGone(t *testing.T) {
+	t.Parallel()
+
+	database := inventoryOf(
+		t,
+		sighting{1, "Fake", [][2]string{{"a", "u-1"}, {"dropped", "u-3"}}},
+		sighting{2, "Fake", [][2]string{{"dropped", "u-3"}}},
+		sighting{2, "Fake", nil},
+		sighting{3, "Fake", [][2]string{{"a", "u-2"}}},
+		sighting{4, "Fake", [][2]string{{"c", "u-2"}}},
+	)
+	for id, want := range map[string]app.GoneError{
+		"a":       {ResourceId: "a", DeletedScanId: 4, LastScanId: 3, NextResourceId: "c"},
+		"dropped": {ResourceId: "dropped", DeletedScanId: 2, LastScanId: 1},
+	} {
+		_, err := database.Resource(t.Context(), id, app.Latest)
+		var gone *app.GoneError
+		if !errors.As(err, &gone) || *gone != want {
+			t.Errorf("%s gave the error %+v, want %+v", id, err, want)
+		}
+	}
+}
+
+// The same section: a resource that has its ResourceId since a rename is named by the one
+// that it had at the scan, also after several renames there and back.
+func TestTheEarlierIdOfARenamedResource(t *testing.T) {
+	t.Parallel()
+
+	var renames []sighting
+	for at, id := range []string{"a", "b", "a", "c", "a", "d"} {
+		renames = append(renames, sighting{int64(at + 2), "Fake", [][2]string{{id, "u-1"}}})
+	}
+	database := inventoryOf(t, append([]sighting{{1, "Fake", nil}}, renames...)...)
+	for scanId, want := range map[int64]string{1: "", 2: "a", 3: "b", 4: "a", 5: "c", 6: "a"} {
+		_, err := database.Resource(t.Context(), "d", scanId)
+		var notThen *app.NotThenError
+		if !errors.As(err, &notThen) || !errors.Is(err, app.ErrNotThen) || notThen.ThenResourceId != want {
+			t.Errorf("d as of scan %d gave the error %v, want the earlier ResourceId %q", scanId, err, want)
+		}
+	}
+}
+
+// changing is a store in which a scan takes out the resources between two reads.
+type changing struct {
+	store.Store
+
+	change func()
+}
+
+func (c changing) Known(ctx context.Context, id string) ([]store.Known, error) {
+	found, err := c.Store.Known(ctx, id)
+	c.change()
+	return found, err
+}
+
+// A resource that a scan takes out while it is read is no resource without relationships.
+func TestAResourceThatGoesWhileItIsRead(t *testing.T) {
+	t.Parallel()
+
+	for name, read := range map[string]func(*app.Database) error{
+		"Resource": func(d *app.Database) error { _, err := d.Resource(t.Context(), "a", app.Latest); return err },
+		"Related": func(d *app.Database) error {
+			_, err := d.Related(t.Context(), "a", app.RelatedFilter{Out: true, In: true})
+			return err
+		},
+	} {
+		written, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "disco.db"))
+		if err != nil {
+			t.Fatalf("Open gave the error %v", err)
+		}
+		at := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+		scanId, err := written.BeginScan(t.Context(), store.NewScan{Started: at})
+		if err != nil {
+			t.Fatalf("BeginScan gave the error %v", err)
+		}
+		sighting{scanId, "Fake", [][2]string{{"a", "u-1"}}}.into(t, written, at)
+		var once sync.Once
+		database := app.NewDatabase(changing{written, func() {
+			once.Do(func() { sighting{scanId, "Fake", nil}.into(t, written, at.Add(time.Minute)) })
+		}})
+		var gone *app.GoneError
+		if err := read(database); !errors.As(err, &gone) {
+			t.Errorf("%s gave the error %v, want a GoneError", name, err)
+		}
+		if err := written.Close(); err != nil {
+			t.Errorf("Close gave the error %v", err)
+		}
 	}
 }
 

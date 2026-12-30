@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/icearp/disco/internal/redact"
+	"github.com/icearp/disco/internal/store"
 	"github.com/icearp/disco/internal/store/sqlite"
 )
 
@@ -19,7 +20,7 @@ func NewRedactor() Redactor { return redact.None{} }
 // Database is an open database file.
 type Database struct {
 	path  string
-	store *sqlite.Store
+	store store.Store
 }
 
 // OpenDatabase opens the database file at a path, which is made when there is none. The

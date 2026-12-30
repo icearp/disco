@@ -8,18 +8,23 @@ import (
 )
 
 // Known returns the resources that have or had an ID. No index holds the rows of those
-// that are gone, so it reads every row of Resource once.
+// that are gone, or a row by the one that follows it, so it reads the whole table for each
+// of the two. That number does not depend on how many resources had the ID.
 func (s *Store) Known(ctx context.Context, id string) (found []store.Known, err error) {
 	if err = s.open(); err != nil {
 		return nil, err
 	}
 	const find = `
-SELECT ResourceKey, ServiceProviderName, ResourceId, FirstSeenScanId, LastSeenScanId, COALESCE(DeletedScanId, 0),
-  CASE WHEN DeletedScanId IS NULL THEN ''
-       ELSE COALESCE((SELECT n.ResourceId FROM Resource n WHERE n.PreviousResourceKey = r.ResourceKey), '') END
-FROM Resource r
-WHERE (ResourceId = ?1 OR UniqueId = ?1) AND ResourceType <> 'Quota'
-ORDER BY ResourceKey`
+WITH Found AS MATERIALIZED (
+  SELECT * FROM Resource WHERE (ResourceId = ?1 OR UniqueId = ?1) AND ResourceType <> 'Quota'),
+Next AS MATERIALIZED (
+  SELECT PreviousResourceKey, ResourceId FROM Resource WHERE PreviousResourceKey IN (SELECT ResourceKey FROM Found))
+SELECT f.ResourceKey, f.ServiceProviderName, f.ResourceId, f.FirstSeenScanId, f.LastSeenScanId, COALESCE(f.DeletedScanId, 0),
+  COALESCE(n.ResourceId, ''), COALESCE(p.ResourceId, '')
+FROM Found f
+LEFT JOIN Next n ON n.PreviousResourceKey = f.ResourceKey
+LEFT JOIN Resource p ON p.ResourceKey = f.PreviousResourceKey
+ORDER BY f.ResourceKey`
 	rows, err := s.read.QueryContext(ctx, find, id)
 	if err != nil {
 		return nil, fmt.Errorf("look for the resource: %w", err)
@@ -29,7 +34,7 @@ ORDER BY ResourceKey`
 	for rows.Next() {
 		var one store.Known
 		err = rows.Scan(&one.ResourceKey, &one.ServiceProviderName, &one.ResourceId, &one.FirstSeenScanId, &one.LastSeenScanId,
-			&one.DeletedScanId, &one.NextResourceId)
+			&one.DeletedScanId, &one.NextResourceId, &one.PreviousResourceId)
 		if err != nil {
 			return nil, fmt.Errorf("look for the resource: %w", err)
 		}

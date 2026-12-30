@@ -1,13 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"encoding/csv"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/icearp/disco/internal/app"
 )
 
 // related returns a disco that has scanned the resources of ofRelated once at each stage.
@@ -164,17 +169,25 @@ func TestShowAResourceThatIsGone(t *testing.T) {
 	t.Parallel()
 
 	i := install(t)
-	database := filepath.Join(t.TempDir(), "it's here.db")
+	database, config := filepath.Join(t.TempDir(), "it's here.db"), filepath.Join(t.TempDir(), "it's one.toml")
+	if err := os.WriteFile(config, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, stage := range []string{"1", "2", "3"} {
 		i.at(stage)
 		i.want(0, "scan", "start", "fake", "--db", database)
 	}
 	for id, version := range map[string]string{machineId: "2", partId: "1"} {
 		for _, args := range [][]string{{"resource", "show", id}, {"relationship", "list", "--resource", id}} {
-			run := i.want(exitError, append(args, "--db", database)...)
+			run := i.want(exitError, append(args, "--db", database, "--config", config)...)
 			commands := commandsIn(run.stderr)
 			if run.stdout != "" || len(commands) != 2 {
 				t.Fatalf("disco %q printed %q, and on stderr %q", args, run.stdout, run.stderr)
+			}
+			for _, command := range commands {
+				if !strings.Contains(command, ` --config '`) {
+					t.Errorf("the command %q lacks the config file", command)
+				}
 			}
 			wantMatch(t, "stdout", i.inShell(commands[0]), `VersionNumber +`+version+`\n`)
 			wantMatch(t, "stdout", i.inShell(commands[1]), `^Scan \d  \S+Z  Deleted\n`)
@@ -194,6 +207,11 @@ func TestShowAResourceThatWasRenamed(t *testing.T) {
 		t.Fatalf("the earlier ResourceId printed %q, and on stderr %q", run.stdout, run.stderr)
 	}
 	wantMatch(t, "stdout", i.inShell(commands[0]), `^ResourceId +fake:123456789012:machine/renamed\n`)
+	before := commandsIn(i.want(exitError, "resource", "show", renamedId, "--as-of", "1").stderr)
+	if len(before) != 1 {
+		t.Fatalf("the later ResourceId as of scan 1 has the commands %q, want one", before)
+	}
+	wantMatch(t, "stdout", i.inShell(before[0]), `^ResourceId +fake:123456789012:machine/1\n`)
 	for _, id := range []string{machineId, renamedId, "m-1"} {
 		wantMatch(t, "stdout", i.want(0, "resource", "show", id, "--history").stdout, `^Scan 2  \S+Z  Renamed
   ResourceId  fake:123456789012:machine/1 -> fake:123456789012:machine/renamed
@@ -217,6 +235,39 @@ func TestShowAResourceAsOfAScanCutShort(t *testing.T) {
 	wantMatch(t, "stderr", i.want(0, "resource", "show", id, "--as-of", "2").stderr, `\nnote: scan 2 has not run to its end`)
 }
 
+// The same section: a scan that was refused some reads can have left an older state.
+func TestShowAResourceAsOfAScanWithGaps(t *testing.T) {
+	t.Parallel()
+
+	i := install(t)
+	i.want(0, "scan", "start", "fake", "--regions", "2")
+	i.want(0, "scan", "start", "fake", "--regions", "2", "--profile", profileDenied)
+	const id = "fake:fake-region-2:123456789012:thing/0"
+	if run := i.want(0, "resource", "show", id, "--as-of", "1"); strings.Count(run.stderr, "\n") != 1 {
+		t.Errorf("scan 1 read all, and stderr has %q", run.stderr)
+	}
+	wantMatch(t, "stderr", i.want(0, "resource", "show", id, "--as-of", "2").stderr, `\nnote: scan 2 did not read all .* disco scan show 2 `)
+}
+
+// The same section: a value whose type changed is shown so that the two can be told apart.
+func TestTheValuesOfAChange(t *testing.T) {
+	t.Parallel()
+
+	for diff, want := range map[string]string{
+		`{"Path":"P","Before":"5","After":5}`:       `"5" -> 5`,
+		`{"Path":"P","Before":null,"After":"null"}`: `null -> "null"`,
+		`{"Path":"P","Before":"","After":"a"}`:      `"" -> a`,
+		`{"Path":"P","Before":true,"After":false}`:  `true -> false`,
+		`{"Path":"P","After":null}`:                 `added    null`,
+	} {
+		change := app.Row{Columns: []string{"ScanId", "Diff"}, Values: []jsontext.Value{jsontext.Value(`7`), jsontext.Value("[" + diff + "]")}}
+		var stdout bytes.Buffer
+		if err := printChange(&stdout, change); err != nil || !strings.HasSuffix(stdout.String(), "\n  P  "+want+"\n") {
+			t.Errorf("%s is printed as %q with the error %v, want %s", diff, stdout.String(), err, want)
+		}
+	}
+}
+
 // The same section: the unique ID stands for the ResourceId where one resource has it.
 func TestAnIdThatIsOfNoOneResource(t *testing.T) {
 	t.Parallel()
@@ -229,6 +280,17 @@ func TestAnIdThatIsOfNoOneResource(t *testing.T) {
 	} {
 		run := i.want(exitError, args...)
 		wantMatch(t, "stderr", run.stderr, `\n  fake:1:twin\n  fake:2:twin\n$`)
+	}
+	i.env = append(i.env, relatedVariable+"=")
+	i.want(0, "scan", "start", "fake", "--db", i.data+"/twins.db")
+	i.at("1")
+	i.want(0, "scan", "start", "fake", "--db", i.data+"/twins.db")
+	commands := commandsIn(i.want(exitError, "resource", "show", "twin", "--as-of", "1", "--db", i.data+"/twins.db").stderr)
+	if len(commands) != 2 {
+		t.Fatalf("the twins as of scan 1 have the commands %q, want two", commands)
+	}
+	for _, command := range commands {
+		wantMatch(t, "stdout", i.inShell(command), `^Scan 2 `)
 	}
 	for _, args := range [][]string{
 		{"resource", "show"},

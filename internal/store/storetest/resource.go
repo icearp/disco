@@ -95,7 +95,7 @@ func knownResources(t *testing.T, p *played) {
 	b := store.Known{ServiceProviderName: provider, ResourceId: "thing/b", FirstSeenScanId: one, LastSeenScanId: one, DeletedScanId: two}
 	again := store.Known{ServiceProviderName: provider, ResourceId: "thing/b", FirstSeenScanId: two, LastSeenScanId: two}
 	c := store.Known{ServiceProviderName: provider, ResourceId: "thing/c", FirstSeenScanId: one, LastSeenScanId: one, DeletedScanId: two}
-	d := store.Known{ServiceProviderName: provider, ResourceId: "thing/d", FirstSeenScanId: two, LastSeenScanId: two}
+	d := store.Known{ServiceProviderName: provider, ResourceId: "thing/d", FirstSeenScanId: two, LastSeenScanId: two, PreviousResourceId: "thing/a"}
 	p.complete(two, &run{collector: "z.quota", types: []string{store.QuotaType}, records: []store.Record{p.quota("q", `"QuotaLimit":5`)}})
 	for id, want := range map[string][]store.Known{
 		"quota/q": {},
@@ -301,7 +301,9 @@ func relatedOfTwoProviders(t *testing.T, p *played) {
 	}
 	one := p.scan()
 	p.complete(one, &run{records: records(`{"Size":1}`)})
-	p.complete(one, &run{provider: "Other", records: append(records(`{"Size":2}`), p.thing("thing/far", `{}`, refersTo("Far", "thing/only")))})
+	others := append(records(`{"Size":2}`), p.thing("thing/far", `{}`, refersTo("Far", "thing/only")))
+	others[0].ResourceType = "T::Other"
+	p.complete(one, &run{provider: "Other", types: []string{"T::Thing", "T::Other"}, records: others})
 	p.complete(one, &run{collector: "z.other", records: []store.Record{p.thing("thing/only", `{}`, ofType("T::Other"))}})
 
 	for _, hub := range p.known("thing/hub", 2) {
@@ -309,6 +311,14 @@ func relatedOfTwoProviders(t *testing.T, p *played) {
 		want := []string{"in " + hub.ServiceProviderName + " thing/user", "child " + hub.ServiceProviderName + " thing/part"}
 		if got := rows(listed, "Direction", "ServiceProviderName", "ResourceId"); err != nil || !slices.Equal(got, want) {
 			t.Errorf("the relationships in %s are %v with the error %v, want %v", hub.ServiceProviderName, got, err, want)
+		}
+	}
+	for _, user := range p.known("thing/user", 2) {
+		asOf, err := p.store.ResourceAsOf(t.Context(), user.ResourceKey, one)
+		resourceType := map[string]string{provider: "T::Thing", "Other": "T::Other"}[user.ServiceProviderName]
+		want := []string{"[{PropertyPath:Hub,RelationshipType:References,TargetResourceId:thing/hub,TargetResourceType:" + resourceType + "}]"}
+		if got := rows(asOf, "Relationships"); err != nil || !slices.Equal(got, want) {
+			t.Errorf("the edges in %s are %v with the error %v, want %v", user.ServiceProviderName, got, err, want)
 		}
 	}
 	listed, err := p.store.Related(t.Context(), p.known("thing/only", 1)[0].ResourceKey, store.RelatedFilter{In: true})
@@ -327,13 +337,20 @@ func resourceHistory(t *testing.T, p *played) {
 	p.complete(p.scan(), &run{records: []store.Record{p.thing("thing/b", `{"Size":3}`, withUniqueId("u-1")), p.thing("thing/x", `{}`, withUniqueId("u-8"))}})
 	p.complete(p.scan(), &run{records: []store.Record{p.thing("thing/c", `{"Size":3}`, withUniqueId("u-1"))}})
 
+	five := p.scan()
+	p.complete(five, &run{records: []store.Record{}})
+	p.complete(five, &run{region: "r-2", records: []store.Record{p.thing("thing/m", `{"Size":3}`, withUniqueId("u-1"))}})
+
 	for id, want := range map[string][]string{
+		"thing/m": {
+			"5 Moved thing/m thing/c", "4 Renamed thing/c thing/b", "3 Modified thing/b -", "3 Renamed thing/b thing/a", "2 Modified thing/a -", "1 Discovered thing/a -",
+		},
 		"thing/a": {"3 Renamed thing/b thing/a", "2 Modified thing/a -", "1 Discovered thing/a -"},
 		"thing/b": {
 			"4 Renamed thing/c thing/b", "3 Modified thing/b -", "3 Renamed thing/b thing/a", "2 Modified thing/a -", "1 Discovered thing/a -",
 		},
 		"thing/c": {
-			"4 Renamed thing/c thing/b", "3 Modified thing/b -", "3 Renamed thing/b thing/a", "2 Modified thing/a -", "1 Discovered thing/a -",
+			"5 Moved thing/m thing/c", "4 Renamed thing/c thing/b", "3 Modified thing/b -", "3 Renamed thing/b thing/a", "2 Modified thing/a -", "1 Discovered thing/a -",
 		},
 		"thing/x": {"4 Deleted thing/x -", "2 Replaced thing/x -", "1 Discovered thing/x -"},
 		"nobody":  {},
