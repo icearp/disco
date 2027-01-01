@@ -72,20 +72,46 @@ func (s *Store) known(ctx context.Context, query string, args ...any) (map[int64
 	return found, nil
 }
 
+// targetKey returns SQL for the key of the resource that an edge leads to, which is null for
+// none. The edge is a row e with a TargetResourceId, and r is the row of its source. from is
+// the table or the query that has the resources which exist.
+//
+// The target is the resource with that ResourceId: that of the source's own service provider
+// before that of another one. Else it is the one with that unique ID, in the source's service
+// provider and Region: a provider can name a resource by that ID alone, as vpc-1, which says
+// neither the Region nor the account. Of several with that ID it is none, because nothing says
+// which one is meant.
+func targetKey(from, exists string) string {
+	return `COALESCE(
+    (SELECT t.ResourceKey FROM ` + from + ` t
+     WHERE t.ServiceProviderName = r.ServiceProviderName AND t.ResourceId = e.TargetResourceId AND ` + exists + `),
+    (SELECT t.ResourceKey FROM ` + from + ` t
+     WHERE t.ResourceId = e.TargetResourceId AND ` + exists + `
+     ORDER BY t.ServiceProviderName LIMIT 1),
+    (SELECT CASE WHEN count(*) = 1 THEN max(t.ResourceKey) END FROM ` + from + ` t
+     WHERE t.ServiceProviderName = r.ServiceProviderName AND t.UniqueId = e.TargetResourceId
+       AND COALESCE(t.RegionId, '') = COALESCE(r.RegionId, '') AND t.ResourceType <> 'Quota' AND ` + exists + `))`
+}
+
 // ResourceAsOf returns a resource as it was once a scan had ended. Its columns are those of
 // the view CurrentResource, which cannot be used: it holds only the current versions, and
 // reads all of them to find one ResourceId.
 func (s *Store) ResourceAsOf(ctx context.Context, resourceKey, scanId int64) (store.List, error) {
-	const find = `
+	find := `
 WITH Version AS MATERIALIZED (
   SELECT * FROM ResourceVersion
   WHERE ResourceKey = ?1 AND ValidFromScanId <= ?2 AND (ValidToScanId IS NULL OR ValidToScanId > ?2)),
 Edge AS MATERIALIZED (
   SELECT e.* FROM Version v JOIN Relationship e ON e.ResourceKey = v.ResourceKey AND e.VersionNumber = v.VersionNumber),
 Target AS MATERIALIZED (
-  SELECT ServiceProviderName, ResourceId, ResourceType FROM Resource
-  WHERE ResourceId IN (SELECT TargetResourceId FROM Edge)
-    AND FirstSeenScanId <= ?2 AND (DeletedScanId IS NULL OR DeletedScanId > ?2))
+  SELECT ResourceKey, ServiceProviderName, RegionId, ResourceId, UniqueId, ResourceType FROM Resource
+  WHERE (ResourceId IN (SELECT TargetResourceId FROM Edge) OR UniqueId IN (SELECT TargetResourceId FROM Edge))
+    AND FirstSeenScanId <= ?2 AND (DeletedScanId IS NULL OR DeletedScanId > ?2)),
+Resolved AS MATERIALIZED (
+  SELECT e.PropertyPath, e.RelationshipType, COALESCE(t.ResourceId, e.TargetResourceId) AS TargetResourceId,
+    t.ResourceType AS TargetResourceType
+  FROM Edge e JOIN Resource r ON r.ResourceKey = e.ResourceKey
+  LEFT JOIN Resource t ON t.ResourceKey = ` + targetKey("Target", "TRUE") + `)
 SELECT
   r.ServiceProviderName, COALESCE(r.HostProviderName, r.ServiceProviderName) AS HostProviderName, NULL AS PartitionId,
   NULL AS BillingAccountId, r.SubAccountId, NULL AS SubAccountName, r.RegionId, NULL AS RegionName, v.AvailabilityZone,
@@ -95,11 +121,9 @@ SELECT
   l.ScanId AS LastSeenScanId, l.ScanStart AS LastSeenTime,
   (SELECT json_group_array(json_object(
       'PropertyPath', e.PropertyPath, 'RelationshipType', e.RelationshipType, 'TargetResourceId', e.TargetResourceId,
-      'TargetResourceType',
-      (SELECT t.ResourceType FROM Target t WHERE t.ResourceId = e.TargetResourceId
-       ORDER BY t.ServiceProviderName <> r.ServiceProviderName, t.ServiceProviderName LIMIT 1))
+      'TargetResourceType', e.TargetResourceType)
       ORDER BY e.PropertyPath, e.TargetResourceId)
-   FROM Edge e) AS Relationships
+   FROM Resolved e) AS Relationships
 FROM Resource r
 JOIN Version v ON v.ResourceKey = r.ResourceKey
 JOIN CollectorSchema s ON s.CollectorSchemaKey = v.CollectorSchemaKey
@@ -113,7 +137,7 @@ WHERE r.ResourceKey = ?1`
 // resolved as the view CurrentRelationship does it, and an edge to another provider's
 // resource with the same ResourceId is left out.
 func (s *Store) Related(ctx context.Context, resourceKey int64, filter store.RelatedFilter) (store.List, error) {
-	const find = `
+	find := `
 WITH Self AS (SELECT * FROM Resource WHERE ResourceKey = ?1 AND DeletedScanId IS NULL),
 Related AS (
   SELECT 1 AS Place, 'parent' AS Direction, ResourceKey, NULL AS RelationshipType, NULL AS PropertyPath,
@@ -128,7 +152,7 @@ Related AS (
   UNION ALL
   SELECT 3, 'in', e.ResourceKey, e.RelationshipType, e.PropertyPath, e.TargetResourceId
   FROM Self
-  JOIN Relationship e ON e.TargetResourceId = Self.ResourceId
+  JOIN Relationship e ON e.TargetResourceId IN (Self.ResourceId, Self.UniqueId)
   JOIN ResourceVersion v ON v.ResourceKey = e.ResourceKey AND v.VersionNumber = e.VersionNumber AND v.ValidToScanId IS NULL
   WHERE ?3
   UNION ALL
@@ -137,21 +161,16 @@ Related AS (
   JOIN Resource c ON c.ParentResourceId = Self.ResourceId AND c.DeletedScanId IS NULL
   WHERE ?3),
 Resolved AS (
-  SELECT d.*, COALESCE(
-    (SELECT t.ResourceKey FROM Resource t
-     WHERE t.ServiceProviderName = r.ServiceProviderName AND t.ResourceId = d.TargetResourceId AND t.DeletedScanId IS NULL),
-    (SELECT t.ResourceKey FROM Resource t
-     WHERE t.ResourceId = d.TargetResourceId AND t.DeletedScanId IS NULL
-     ORDER BY t.ServiceProviderName LIMIT 1)) AS TargetKey
-  FROM Related d JOIN Resource r ON r.ResourceKey = d.ResourceKey)
+  SELECT e.*, ` + targetKey("Resource", "t.DeletedScanId IS NULL") + ` AS TargetKey
+  FROM Related e JOIN Resource r ON r.ResourceKey = e.ResourceKey)
 SELECT d.Direction, r.ServiceProviderName, r.SubAccountId, r.RegionId, r.ResourceId, r.ResourceType,
-  d.RelationshipType, d.PropertyPath, d.TargetResourceId, t.ResourceType AS TargetResourceType
+  d.RelationshipType, d.PropertyPath, COALESCE(t.ResourceId, d.TargetResourceId) AS TargetResourceId, t.ResourceType AS TargetResourceType
 FROM Resolved d
 JOIN Resource r ON r.ResourceKey = d.ResourceKey
 LEFT JOIN Resource t ON t.ResourceKey = d.TargetKey
 WHERE d.Place <= 2 OR d.TargetKey = ?1
 ORDER BY d.Place, CASE WHEN d.Place <= 2 THEN t.ResourceType ELSE r.ResourceType END,
-  CASE WHEN d.Place <= 2 THEN d.TargetResourceId ELSE r.ResourceId END, d.PropertyPath, r.ServiceProviderName`
+  CASE WHEN d.Place <= 2 THEN COALESCE(t.ResourceId, d.TargetResourceId) ELSE r.ResourceId END, d.PropertyPath, r.ServiceProviderName`
 	return s.list(ctx, "the relationships", find, resourceKey, filter.Out, filter.In)
 }
 

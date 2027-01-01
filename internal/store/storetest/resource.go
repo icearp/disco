@@ -23,6 +23,7 @@ func resourceTests() map[string]func(*testing.T, *played) {
 		"TheRelationshipsOfAResource":   relatedResources,
 		"TheHistoryOfAResource":         resourceHistory,
 		"ProvidersShareAnIdInRelations": relatedOfTwoProviders,
+		"TheRelationshipsByUniqueId":    relatedByUniqueId,
 		"AResourceReadAfterClose":       resourceAfterClose,
 	}
 }
@@ -327,6 +328,97 @@ func relatedOfTwoProviders(t *testing.T, p *played) {
 	if got, want := rows(listed, "Direction", "ServiceProviderName", "ResourceId"), []string{"in Other thing/far"}; err != nil || !slices.Equal(got, want) {
 		t.Errorf("the edge from another provider is %v with the error %v, want %v", got, err, want)
 	}
+}
+
+// relatedByUniqueId covers an edge that names its target by the unique ID alone: it leads to
+// the one resource with that ID in the source's service provider and Region, at the scan
+// that is asked for. Where there is none, or there are several, the ID stays as it is.
+func relatedByUniqueId(t *testing.T, p *played) {
+	t.Helper()
+
+	user := func(resourceId string) store.Record {
+		return p.thing(resourceId, `{}`, refersTo("A", "u-hub", "B", "u-twin", "C", "u-none", "D", "u-far", "E", "u-quota", "F", "thing/hub"))
+	}
+	play := func(hub ...store.Record) int64 {
+		scanId := p.scan()
+		p.complete(scanId, &run{region: "r-1", records: append(hub, user("thing/user"),
+			p.thing("thing/twin-1", `{}`, withUniqueId("u-twin")), p.thing("thing/twin-2", `{}`, withUniqueId("u-twin")))})
+		p.complete(scanId, &run{region: "r-2", records: []store.Record{user("thing/user-2"), p.thing("thing/far", `{}`, withUniqueId("u-far"))}})
+		p.complete(scanId, &run{region: "r-1", provider: "Other", records: []store.Record{user("thing/user-3")}})
+		quota := p.quota("q", `"QuotaLimit":5`)
+		quota.UniqueId = "u-quota"
+		p.complete(scanId, &run{region: "r-1", collector: "z.quota", types: []string{store.QuotaType}, records: []store.Record{quota}})
+		return scanId
+	}
+	hubId := "thing/hub"
+	p.complete(p.scan(), &run{records: []store.Record{p.thing("thing/global", `{}`, refersTo("A", "u-world")), p.thing("thing/world", `{}`, withUniqueId("u-world"))}})
+	if got := p.edgesAsOf(p.known("thing/global", 1)[0].ResourceKey, store.Latest); !slices.Equal(got, []string{"A thing/world T::Thing"}) {
+		t.Errorf("the edge between two resources in no Region is %v, want thing/world", got)
+	}
+	p.complete(p.scan(), &run{region: "r-9", records: []store.Record{
+		p.thing("thing/sorted", `{}`, refersTo("A", "a-id", "A", "z-id")), p.thing("thing/last", `{}`, withUniqueId("a-id")), p.thing("thing/first", `{}`, withUniqueId("z-id")),
+	}})
+	if got, want := p.edgesAsOf(p.known("thing/sorted", 1)[0].ResourceKey, store.Latest), []string{"A thing/first T::Thing", "A thing/last T::Thing"}; !slices.Equal(got, want) {
+		t.Errorf("the edges are %v, want %v: the order is that of the ResourceIds", got, want)
+	}
+	one := play(p.thing(hubId, `{}`, withUniqueId("u-hub")), p.thing("thing/misled", `{}`, withUniqueId(hubId)))
+	two := play()
+	three := play(p.thing("thing/new", `{}`, withUniqueId("u-hub")))
+
+	targets := func(hub, byId string) []string {
+		return []string{"A " + hub, "B u-twin -", "C u-none -", "D u-far -", "E u-quota -", "F " + byId}
+	}
+	const found, absent = "thing/hub T::Thing", "u-hub -"
+	userKey := p.known("thing/user", 1)[0].ResourceKey
+	for scanId, want := range map[int64][]string{
+		one: targets(found, found), two: targets(absent, "thing/hub -"), three: targets("thing/new T::Thing", "thing/hub -"),
+		store.Latest: targets("thing/new T::Thing", "thing/hub -"),
+	} {
+		if got := p.edgesAsOf(userKey, scanId); !slices.Equal(got, want) {
+			t.Errorf("as of scan %d the edges are %v, want %v", scanId, got, want)
+		}
+	}
+	for id, want := range map[string][]string{
+		"thing/user":   {"out A thing/new T::Thing", "out B u-twin -", "out C u-none -", "out D u-far -", "out E u-quota -", "out F thing/hub -"},
+		"thing/user-2": {"out A u-hub -", "out B u-twin -", "out C u-none -", "out D thing/far T::Thing", "out E u-quota -", "out F thing/hub -"},
+		"thing/user-3": {"out A u-hub -", "out B u-twin -", "out C u-none -", "out D u-far -", "out E u-quota -", "out F thing/hub -"},
+		"thing/new":    {"in A thing/new T::Thing"},
+		"thing/twin-1": {},
+	} {
+		listed, err := p.store.Related(t.Context(), p.known(id, 1)[0].ResourceKey, store.RelatedFilter{Out: true, In: true})
+		got := rows(listed, "Direction", "PropertyPath", "TargetResourceId", "TargetResourceType")
+		slices.Sort(got)
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("the relationships of %s are %v with the error %v, want %v", id, got, err, want)
+		}
+	}
+}
+
+// edgesAsOf returns the edges of a resource as of a scan, each as its path, its target and
+// the target's type.
+func (p *played) edgesAsOf(resourceKey, scanId int64) []string {
+	p.t.Helper()
+
+	asOf, err := p.store.ResourceAsOf(p.t.Context(), resourceKey, scanId)
+	if err != nil || len(asOf.Rows) != 1 {
+		p.t.Fatalf("ResourceAsOf(%d) gave %d resources with the error %v, want one", scanId, len(asOf.Rows), err)
+	}
+	var edges []struct {
+		PropertyPath, TargetResourceId string
+		TargetResourceType             *string
+	}
+	if err := json.Unmarshal(asOf.Rows[0].Value("Relationships"), &edges); err != nil {
+		p.t.Fatalf("read the edges: %v", err)
+	}
+	texts := []string{}
+	for _, edge := range edges {
+		targetType := "-"
+		if edge.TargetResourceType != nil {
+			targetType = *edge.TargetResourceType
+		}
+		texts = append(texts, edge.PropertyPath+" "+edge.TargetResourceId+" "+targetType)
+	}
+	return texts
 }
 
 // resourceHistory covers the changes of a resource: a renamed one has those from under its

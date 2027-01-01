@@ -22,6 +22,7 @@ func unusedTests() map[string]func(*testing.T, *played) {
 		"AMarkedResourceOfAnotherAccount": markedInAnotherSubAccount,
 		"AMarkedResourceThatWasReplaced":  markedAndReplaced,
 		"AMarkedResourceThatIsNamed":      markedAndNamed,
+		"AMarkedTargetByUniqueId":         markedTargetByUniqueId,
 		"DroppingWithoutALock":            dropWithoutALock,
 		"DroppingBesideAnotherScan":       dropBesideAnotherScan,
 		"ANameAtAnotherProvider":          namedAtAnotherProvider,
@@ -112,6 +113,22 @@ func markedAndInUse(t *testing.T, p *played) {
 	if logged := p.periods(scanId); len(logged) != 2 {
 		t.Errorf("the scan logged %v, want two changes", logged)
 	}
+}
+
+// markedTargetByUniqueId covers an edge that names a marked item by its unique ID, where no
+// property has that ID as its whole text. It counts in the item's Region alone.
+func markedTargetByUniqueId(t *testing.T, p *played) {
+	t.Helper()
+
+	scanId := p.scan()
+	p.complete(scanId, &run{region: "west", records: []store.Record{
+		p.thing("thing/used", `{}`, marked, withUniqueId("u-1")), p.thing("thing/far", `{}`, marked, withUniqueId("u-2")),
+	}})
+	p.complete(scanId, &run{region: "west", collector: "t.other", records: []store.Record{p.thing("other/user", `{}`, ofOther, to("u-1"))}})
+	p.complete(scanId, &run{region: "east", collector: "t.other", records: []store.Record{p.thing("other/east", `{}`, ofOther, to("u-2"))}})
+	p.drop(scanId)
+	p.wantStored(true, "thing/used")
+	p.wantStored(false, "thing/far")
 }
 
 // markedAndNamed covers "a record of another type holds its ResourceId or unique ID as a

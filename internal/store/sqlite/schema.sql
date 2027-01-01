@@ -104,6 +104,11 @@ CREATE INDEX Resource_LiveId
   ON Resource (ResourceId)
   WHERE DeletedScanId IS NULL;
 
+-- Finds the resource that an edge names by its unique ID.
+CREATE INDEX Resource_LiveUniqueId
+  ON Resource (ServiceProviderName, UniqueId)
+  WHERE DeletedScanId IS NULL AND UniqueId IS NOT NULL;
+
 -- Finds the other half of a renamed resource.
 CREATE INDEX Resource_UniqueId
   ON Resource (ServiceProviderName, ResourceType, UniqueId)
@@ -130,7 +135,7 @@ CREATE TABLE Relationship (
   VersionNumber    INTEGER NOT NULL,
   RelationshipType TEXT NOT NULL,      -- References only, for now
   PropertyPath     TEXT NOT NULL,      -- the property that holds the reference
-  TargetResourceId TEXT NOT NULL,      -- resolved to a resource as of a scan
+  TargetResourceId TEXT NOT NULL,      -- as the plugin sent it: a ResourceId, or a unique ID alone; resolved as of a scan
   PRIMARY KEY (ResourceKey, VersionNumber, PropertyPath, TargetResourceId),
   FOREIGN KEY (ResourceKey, VersionNumber) REFERENCES ResourceVersion
 ) STRICT;
@@ -199,8 +204,9 @@ WHERE r.ResourceType <> 'Quota';
 
 -- An edge's target is the resource that exists under the target's ResourceId. Where
 -- two service providers each have one, it is that of the edge's own provider, and
--- else that of the provider whose name sorts first. The two lookups are apart because
--- SQLite 3.46.1 refuses a column of the outer query in the ORDER BY of a subquery.
+-- else that of the provider whose name sorts first. Else it is the one resource with that
+-- unique ID in the provider and the Region of the edge's source. The first two lookups are
+-- apart because SQLite 3.46.1 refuses a column of the outer query in the ORDER BY of a subquery.
 CREATE VIEW CurrentRelationship AS
 SELECT
   r.ServiceProviderName,
@@ -210,17 +216,22 @@ SELECT
   r.ResourceType,
   e.RelationshipType,
   e.PropertyPath,
-  e.TargetResourceId,
-  COALESCE(
-    (SELECT t.ResourceType FROM Resource t
-     WHERE t.ServiceProviderName = r.ServiceProviderName AND t.ResourceId = e.TargetResourceId
-       AND t.DeletedScanId IS NULL),
-    (SELECT t.ResourceType FROM Resource t
-     WHERE t.ResourceId = e.TargetResourceId AND t.DeletedScanId IS NULL
-     ORDER BY t.ServiceProviderName LIMIT 1)) AS TargetResourceType
+  COALESCE(target.ResourceId, e.TargetResourceId) AS TargetResourceId,
+  target.ResourceType AS TargetResourceType
 FROM Resource r
 JOIN ResourceVersion v ON v.ResourceKey = r.ResourceKey AND v.ValidToScanId IS NULL
-JOIN Relationship e ON e.ResourceKey = v.ResourceKey AND e.VersionNumber = v.VersionNumber;
+JOIN Relationship e ON e.ResourceKey = v.ResourceKey AND e.VersionNumber = v.VersionNumber
+LEFT JOIN Resource target ON target.ResourceKey = COALESCE(   -- the rule of targetKey in resource.go
+    (SELECT t.ResourceKey FROM Resource t
+     WHERE t.ServiceProviderName = r.ServiceProviderName AND t.ResourceId = e.TargetResourceId
+       AND t.DeletedScanId IS NULL),
+    (SELECT t.ResourceKey FROM Resource t
+     WHERE t.ResourceId = e.TargetResourceId AND t.DeletedScanId IS NULL
+     ORDER BY t.ServiceProviderName LIMIT 1),
+    (SELECT CASE WHEN count(*) = 1 THEN max(t.ResourceKey) END FROM Resource t
+     WHERE t.ServiceProviderName = r.ServiceProviderName AND t.UniqueId = e.TargetResourceId
+       AND COALESCE(t.RegionId, '') = COALESCE(r.RegionId, '') AND t.ResourceType <> 'Quota'
+       AND t.DeletedScanId IS NULL));
 
 -- A quota is a row of Resource, with what the provider says of it in Properties.
 CREATE VIEW CurrentQuota AS
