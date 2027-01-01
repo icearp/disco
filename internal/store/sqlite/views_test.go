@@ -87,7 +87,7 @@ func viewed(t *testing.T) string {
 			last,
 			{"Test", "Test Service 2", "t.thing", "T::Thing", []store.Record{
 				thing("thing/a", "web-2", 2, described,
-					edges("Target", "thing/b", "Gone", "thing/c", "Elsewhere", "thing/none", "Absent", "thing/absent")),
+					edges("Target", "thing/b", "Gone", "thing/c", "Elsewhere", "thing/none", "Absent", "thing/absent", "Short", "u-d")),
 				thing("thing/b", "db", 1), thing("thing/e", "x-2", 1, unique("u-d")), thing("thing/f", "", 1),
 				thing("thing/g", "r", 1, unique("u-g-2")),
 			}},
@@ -216,6 +216,7 @@ func TestCurrentViews(t *testing.T) {
 				"Test|111122223333|us-east-1|thing/a|T::Thing|References|Absent|thing/absent|∅",
 				"Test|111122223333|us-east-1|thing/a|T::Thing|References|Elsewhere|thing/none|O::Thing",
 				"Test|111122223333|us-east-1|thing/a|T::Thing|References|Gone|thing/c|∅",
+				"Test|111122223333|us-east-1|thing/a|T::Thing|References|Short|thing/e|T::Thing",
 				"Test|111122223333|us-east-1|thing/a|T::Thing|References|Target|thing/b|T::Thing",
 			},
 		},
@@ -232,6 +233,53 @@ func TestCurrentViews(t *testing.T) {
 		if got := tableRows(t, path, view.query); !slices.Equal(got, view.want) {
 			t.Errorf("%s gives\n%s\nwant\n%s", view.query, strings.Join(got, "\n"), strings.Join(view.want, "\n"))
 		}
+	}
+}
+
+// TestCurrentRelationshipByUniqueId covers when the view leaves a unique ID as it is: the
+// resource with that ID is not the only one, is in another Region, is of another provider, is
+// gone, or is a quota. TestCurrentViews has the case in which it finds the resource.
+func TestCurrentRelationshipByUniqueId(t *testing.T) {
+	t.Parallel()
+
+	for name, edit := range map[string]string{
+		"two resources":    "UPDATE Resource SET UniqueId = 'u-d' WHERE ServiceProviderName = 'Test' AND ResourceId = 'thing/f'",
+		"another Region":   "UPDATE Resource SET RegionId = 'us-west-2' WHERE ResourceId = 'thing/e'",
+		"no Region":        "UPDATE Resource SET RegionId = NULL WHERE ResourceId = 'thing/e'",
+		"another provider": "UPDATE Resource SET ServiceProviderName = 'Other' WHERE ResourceId = 'thing/e'",
+		"gone":             "UPDATE Resource SET DeletedScanId = 2 WHERE ResourceId = 'thing/e'",
+		"a quota":          "UPDATE Resource SET ResourceType = 'Quota' WHERE ResourceId = 'thing/e'",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			path := viewed(t)
+			execute(t, path, edit)
+			const short = "SELECT TargetResourceId, TargetResourceType FROM CurrentRelationship WHERE PropertyPath = 'Short'"
+			if got, want := tableRows(t, path, short), []string{"u-d|∅"}; !slices.Equal(got, want) {
+				t.Errorf("the edge is %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// execute runs a statement that changes one row on a database file.
+func execute(t *testing.T, path, statement string) {
+	t.Helper()
+
+	file, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open the file with the driver: %v", err)
+	}
+	result, err := file.ExecContext(t.Context(), statement)
+	if err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+	if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+		t.Fatalf("%s changed %d rows with the error %v, want 1", statement, changed, err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatalf("close the file: %v", err)
 	}
 }
 
@@ -300,8 +348,8 @@ func TestCurrentRelationshipFindsItsTargetsByIndex(t *testing.T) {
 			t.Errorf("the view reads every resource to find the target of an edge:\n%s", strings.Join(plan, "\n"))
 		}
 	}
-	if len(lookups) != 2 || searches != 2 {
-		t.Errorf("the plan of the view has %d lookups of a target and %d searches of an index, want 2 of each:\n%s",
+	if len(lookups) != 3 || searches != 3 {
+		t.Errorf("the plan of the view has %d lookups of a target and %d searches of an index, want 3 of each:\n%s",
 			len(lookups), searches, strings.Join(plan, "\n"))
 	}
 }

@@ -418,8 +418,10 @@ type Store interface {
 
 	// ResourceAsOf returns a resource as the inventory had it once a scan had ended, or as
 	// it is now for Latest: one row with the columns of CurrentResource and the column
-	// Relationships, which holds the edges of that version, each with the type of its target
-	// at that time. There is no row where the resource did not exist then. The columns that
+	// Relationships, which holds the edges of that version, each with its target at that
+	// time. An edge that names its target by the unique ID has the ResourceId of the one
+	// resource with that ID in the source's provider and Region. Where there is none, or
+	// there are several, it has the unique ID. There is no row where the resource did not exist then. The columns that
 	// are not of a version are as they are now. LastSeenScanId and LastSeenTime are null
 	// where they are of a later scan.
 	ResourceAsOf(ctx context.Context, resourceKey, scanId int64) (List, error)
@@ -429,7 +431,7 @@ type Store interface {
 	// for an edge of the resource, in for an edge to it, parent for its parent and child for
 	// a resource that has it as its parent. Of parent and child, the ResourceId is the
 	// child's and the TargetResourceId the parent's, and the RelationshipType and the
-	// PropertyPath are null. The order is parent, out, in, child, and then that of the type
+	// PropertyPath are null. The target of an edge is as in ResourceAsOf. The order is parent, out, in, child, and then that of the type
 	// and the ResourceId at the other end, and of the PropertyPath.
 	Related(ctx context.Context, resourceKey int64, filter RelatedFilter) (List, error)
 

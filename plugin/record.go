@@ -124,7 +124,9 @@ type Relationship struct {
 	// an index.
 	PropertyPath string `json:"PropertyPath,omitempty"`
 
-	// TargetResourceId is the fully qualified ResourceId the edge points to.
+	// TargetResourceId is the fully qualified ResourceId the edge points to. Where the
+	// provider gives only the target's unique ID, as vpc-1, it is that ID: the core finds
+	// the resource with it, in the same Region, when it reads the edge.
 	TargetResourceId string `json:"TargetResourceId,omitempty"`
 }
 
