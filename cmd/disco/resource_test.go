@@ -181,7 +181,7 @@ func TestShowAResourceThatIsGone(t *testing.T) {
 		i.want(0, "scan", "start", "fake", "--db", database)
 	}
 	for id, version := range map[string]string{machineId: "2", partId: "1"} {
-		for _, args := range [][]string{{"resource", "show", id}, {"relationship", "list", "--resource", id}} {
+		for _, args := range [][]string{{"resource", "show", id}, {"relationship", "list", id}} {
 			run := i.want(exitError, append(args, "--db", database, "--config", config)...)
 			commands := commandsIn(run.stderr)
 			if run.stdout != "" || len(commands) != 2 {
@@ -307,7 +307,7 @@ func TestAnIdThatIsOfNoOneResource(t *testing.T) {
 	for _, args := range [][]string{
 		{"resource", "show", "twin"},
 		{"resource", "show", "twin", "--history"},
-		{"relationship", "list", "--resource", "twin"},
+		{"relationship", "list", "twin"},
 	} {
 		run := i.want(exitError, args...)
 		wantMatch(t, "stderr", run.stderr, `\n  fake:1:twin\n  fake:2:twin\n$`)
@@ -331,10 +331,10 @@ func TestAnIdThatIsOfNoOneResource(t *testing.T) {
 		{"resource", "show", "nobody", "--history"},
 		{"resource", "show", machineId, "--output", "csv"},
 		{"relationship", "list"},
-		{"relationship", "list", "extra", "--resource", netId},
-		{"relationship", "list", "--resource", ""},
-		{"relationship", "list", "--resource", "nobody"},
-		{"relationship", "list", "--resource", netId, "--direction", "up"},
+		{"relationship", "list", "extra", netId},
+		{"relationship", "list", ""},
+		{"relationship", "list", "nobody"},
+		{"relationship", "list", netId, "--direction", "up"},
 	} {
 		if run := i.want(exitError, args...); run.stdout != "" || run.stderr == "" {
 			t.Errorf("disco %q printed %q, and on stderr %q", args, run.stdout, run.stderr)
@@ -387,17 +387,17 @@ func TestTheListOfRelationships(t *testing.T) {
 	i := related(t, "1")
 	in := `in +Fake::Machine +fake:123456789012:machine/1 +Net\nchild +Fake::Part +disco:Fake::Part;Name=it's@fake:123456789012:net/1 +-\n`
 	const header = `^Direction +RelatedResourceType +RelatedResourceId +PropertyPath\n`
-	wantMatch(t, "stdout", i.want(0, "relationship", "list", "--resource", "net-1").stdout, header+in+`$`)
-	wantMatch(t, "stdout", i.want(0, "relationship", "list", "--resource", netId, "--direction", "in").stdout, header+in+`$`)
-	wantMatch(t, "stdout", i.want(0, "relationship", "list", "--resource", machineId, "--direction", "OUT").stdout, header+`out +Fake::Net +fake:123456789012:net/1 +Net\n$`)
-	wantMatch(t, "stdout", i.want(0, "relationship", "list", "--resource", partId).stdout, header+`parent +Fake::Net +fake:123456789012:net/1 +-\n$`)
+	wantMatch(t, "stdout", i.want(0, "relationship", "list", "net-1").stdout, header+in+`$`)
+	wantMatch(t, "stdout", i.want(0, "relationship", "list", netId, "--direction", "in").stdout, header+in+`$`)
+	wantMatch(t, "stdout", i.want(0, "relationship", "list", machineId, "--direction", "OUT").stdout, header+`out +Fake::Net +fake:123456789012:net/1 +Net\n$`)
+	wantMatch(t, "stdout", i.want(0, "relationship", "list", partId).stdout, header+`parent +Fake::Net +fake:123456789012:net/1 +-\n$`)
 
-	none := i.want(0, "relationship", "list", "--resource", netId, "--direction", "out", "--output", "json")
+	none := i.want(0, "relationship", "list", netId, "--direction", "out", "--output", "json")
 	if none.stdout != "[]\n" || !strings.HasPrefix(none.stderr, "note: ") {
 		t.Errorf("no relationship is printed as %q, with %q on stderr", none.stdout, none.stderr)
 	}
 	var rows []map[string]any
-	if err := json.Unmarshal([]byte(i.want(0, "relationship", "list", "--resource", netId, "--output", "json").stdout), &rows); err != nil {
+	if err := json.Unmarshal([]byte(i.want(0, "relationship", "list", netId, "--output", "json").stdout), &rows); err != nil {
 		t.Fatal(err)
 	}
 	place := map[string]any{"ServiceProviderName": "Fake", "SubAccountId": "123456789012", "RegionId": "fake-region-1", "TargetResourceId": netId, "TargetResourceType": "Fake::Net"}
@@ -419,6 +419,6 @@ func TestRelationshipsAfterAScanThatMissedSomething(t *testing.T) {
 
 	i := install(t)
 	i.want(0, "scan", "start", "fake", "--regions", "2", "--profile", profileDenied)
-	run := i.want(0, "relationship", "list", "--resource", "fake:fake-region-1:123456789012:thing/0")
+	run := i.want(0, "relationship", "list", "fake:fake-region-1:123456789012:thing/0")
 	wantMatch(t, "stderr", run.stderr, `(?m)^note: .* were to read: 1; `)
 }

@@ -22,6 +22,9 @@ import (
 // longestValue is how many characters of a value the table of a history shows.
 const longestValue = 80
 
+// uniqueIdToo is the help of a command about one resource on the ID that it takes.
+const uniqueIdToo = "The ResourceId can also be the unique ID that the provider gave the resource, as sg-0123 in AWS."
+
 func (p *program) resourceShow() *cobra.Command {
 	var asOf filterText
 	var history bool
@@ -29,26 +32,27 @@ func (p *program) resourceShow() *cobra.Command {
 	show = &cobra.Command{
 		Use: "show <ResourceId>", Short: "Show a resource, or what changed in it",
 		Long: "Show a resource with its tags, the resources that it refers to, and its properties.\n\n" +
-			"The ResourceId can also be the unique ID that the provider gave the resource, as sg-0123 in AWS.",
+			uniqueIdToo,
 		RunE: p.reads([]string{asTable, asJSON, asJSONLines, asCSV}, func(ctx context.Context, database *app.Database, args []string) error {
-			if len(args) != 1 || args[0] == "" {
-				return errors.New("give the ResourceId of one resource; disco resource list has them")
+			id, err := oneResource(args)
+			if err != nil {
+				return err
 			}
 			if history {
-				changes, err := database.History(ctx, args[0])
-				if err != nil {
-					return err //nolint:wrapcheck // it names the resource
+				changes, historyErr := database.History(ctx, id)
+				if historyErr != nil {
+					return historyErr //nolint:wrapcheck // it names the resource
 				}
 				return p.showHistory(changes)
 			}
-			if err := p.globals.checkOutput(asTable, asJSON); err != nil {
+			if err = p.globals.checkOutput(asTable, asJSON); err != nil {
 				return err
 			}
 			scanId, err := p.scanAsOf(ctx, database, string(asOf))
 			if err != nil {
 				return err
 			}
-			resource, err := database.Resource(ctx, args[0], scanId)
+			resource, err := database.Resource(ctx, id, scanId)
 			if err != nil {
 				return withCommands(err, show.Flags())
 			}
@@ -61,20 +65,29 @@ func (p *program) resourceShow() *cobra.Command {
 	return show
 }
 
+// oneResource returns the ID that a command about one resource was given.
+func oneResource(args []string) (string, error) {
+	if len(args) != 1 || args[0] == "" {
+		return "", errors.New("give the ResourceId of one resource; disco resource list has them")
+	}
+	return args[0], nil
+}
+
 func (p *program) relationshipList() *cobra.Command {
-	var resource filterText
 	direction := oneOf{words: []string{"in", "out"}}
 	var list *cobra.Command
 	list = &cobra.Command{
-		Use: "list --resource <ResourceId>", Short: "List what a resource refers to, and what refers to it", Args: cobra.NoArgs,
+		Use: "list <ResourceId>", Short: "List what a resource refers to, and what refers to it",
 		Long: "List what a resource refers to, what refers to it, its parent and its children.\n\n" +
 			"The Direction is out for a resource that this one refers to, and in for one that refers to this one.\n" +
-			"A child is a resource that the provider lists under its parent, as a bucket policy under its bucket.",
-		RunE: p.reads([]string{asTable, asJSON, asJSONLines, asCSV}, func(ctx context.Context, database *app.Database, _ []string) error {
-			if resource == "" {
-				return errors.New("give --resource with the ResourceId of a resource; disco resource list has them")
+			"A child is a resource that the provider lists under its parent, as a bucket policy under its bucket.\n\n" +
+			uniqueIdToo,
+		RunE: p.reads([]string{asTable, asJSON, asJSONLines, asCSV}, func(ctx context.Context, database *app.Database, args []string) error {
+			id, err := oneResource(args)
+			if err != nil {
+				return err
 			}
-			related, err := database.Related(ctx, string(resource), app.RelatedFilter{Out: direction.value != "in", In: direction.value != "out"})
+			related, err := database.Related(ctx, id, app.RelatedFilter{Out: direction.value != "in", In: direction.value != "out"})
 			if err != nil {
 				return withCommands(err, list.Flags())
 			}
@@ -90,7 +103,6 @@ func (p *program) relationshipList() *cobra.Command {
 			return printRows(p, related)
 		}),
 	}
-	list.Flags().Var(&resource, "resource", "the `ID` of the resource: its ResourceId, or the unique ID that the provider gave it")
 	list.Flags().Var(&direction, "direction", "list only one `DIRECTION`: out for what the resource refers to and its parent, in for what refers to it and its children")
 	return list
 }
@@ -140,7 +152,7 @@ func (p *program) scanAsOf(ctx context.Context, database *app.Database, asOf str
 	if err != nil {
 		return 0, fmt.Errorf("--as-of: %w", err)
 	}
-	p.say("note: this is the state as of scan %d, which began at %s", scan.ScanId, timeText(scan.ScanStart))
+	p.say("note: as of scan %d, which began at %s", scan.ScanId, timeText(scan.ScanStart))
 	p.noteUnfinished(scan)
 	if scan.State == app.ScanEnded && slices.Contains(gaps, scan.ScanId) {
 		noteGap(scan.ScanId)
