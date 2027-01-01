@@ -112,7 +112,7 @@ func (s *Store) list(ctx context.Context, what, query string, args ...any) (stor
 // that JSON, and not a text with JSON in it.
 func cellValue(column string, cell any) (jsontext.Value, error) {
 	text, isText := cell.(string)
-	if isText && slices.Contains([]string{"Tags", "Properties", "Unread", "Diff", "Adjustable"}, column) {
+	if isText && slices.Contains([]string{"Tags", "Properties", "Unread", "Relationships", "Diff", "Adjustable"}, column) {
 		return jsontext.Value(text), nil
 	}
 	value, err := jsonText(cell)

@@ -42,6 +42,15 @@ func StartCommand(key string, request Request, more ...string) string {
 	return strings.Join(words, " ")
 }
 
+// CommandLine returns a disco command with its words, ready to run in a shell.
+func CommandLine(words ...string) string {
+	line := []string{"disco"}
+	for _, word := range words {
+		line = append(line, shellWord(word))
+	}
+	return strings.Join(line, " ")
+}
+
 // shellWord returns a word as a POSIX shell reads it back: as it is when every
 // character is safe there, and in single quotes otherwise. Control characters are left
 // out.

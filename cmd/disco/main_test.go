@@ -47,6 +47,9 @@ const (
 	controlVariable = "DISCOTEST_CONTROL"
 	// quotasVariable has the plugin collect three quotas and no resource.
 	quotasVariable = "DISCOTEST_QUOTAS"
+	// relatedVariable has the plugin collect resources that belong together, as they are at
+	// the stage that it names: 1, 2, 3 or renamed.
+	relatedVariable = "DISCOTEST_RELATED"
 )
 
 // What a scan meets in the second Region, by the value of --profile.
@@ -107,6 +110,9 @@ func TestMain(m *testing.M) {
 		if os.Getenv(quotasVariable) != "" {
 			served = ofQuotas{fakeprovider.New()}
 		}
+		if os.Getenv(relatedVariable) != "" {
+			served = ofRelated{fakeprovider.New()}
+		}
 		if err := plugin.Serve(served); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -157,6 +163,75 @@ func (quotaSession) Collect(_ context.Context, unit plugin.Unit) iter.Seq2[plugi
 				SubAccountId: unit.SubAccountId, RegionId: unit.RegionId, QuotaLimit: 10, QuotaUsage: usage,
 			}
 			if !yield(quota, nil) {
+				return
+			}
+		}
+		yield(plugin.Complete{}, nil)
+	}
+}
+
+// The ResourceIds of ofRelated. The part's is a derived ID, which a shell reads as two
+// commands where it is not quoted.
+const (
+	netId     = "fake:123456789012:net/1"
+	machineId = "fake:123456789012:machine/1"
+	renamedId = "fake:123456789012:machine/renamed"
+	partId    = "disco:Fake::Part;Name=it's@" + netId
+)
+
+// ofRelated is the fake provider with a collector of a net, of a machine and a part that
+// belong to it, and of twins that share a unique ID, in place of its own.
+type ofRelated struct{ plugin.Provider }
+
+func (o ofRelated) Descriptor() plugin.Descriptor {
+	descriptor := o.Provider.Descriptor()
+	descriptor.Collectors = []plugin.Collector{{
+		CollectorId: "fake.related", ServiceName: "Fake Nets", Level: plugin.PerRegion, Fields: []string{"Size", "Net", "Text"},
+		ResourceTypes: []string{"Fake::Net", "Fake::Machine", "Fake::Part", "Fake::Twin"},
+		Replacement:   map[string]string{"Fake::Machine": "UniqueId"},
+	}}
+	return descriptor
+}
+
+func (o ofRelated) Open(ctx context.Context, options map[string]string) (plugin.Session, error) {
+	session, err := o.Provider.Open(ctx, options)
+	return relatedSession{session}, err
+}
+
+type relatedSession struct{ plugin.Session }
+
+// Collect yields every resource at stage 1. At stage 2 the machine has other content, and
+// the part is gone. At stage 3 the machine is gone too, and at stage renamed it has another
+// ResourceId.
+func (relatedSession) Collect(_ context.Context, unit plugin.Unit) iter.Seq2[plugin.Record, error] {
+	stage := os.Getenv(relatedVariable)
+	records := []plugin.Resource{
+		{ResourceId: netId, ResourceType: "Fake::Net", ResourceName: "net\x1b[31m", UniqueId: "net-1", Properties: jsontext.Value(`{"Text":"\u001b[31m\u009b"}`)},
+		{ResourceId: "fake:1:twin", ResourceType: "Fake::Twin", UniqueId: "twin", Properties: jsontext.Value(`{}`)},
+		{ResourceId: "fake:2:twin", ResourceType: "Fake::Twin", UniqueId: "twin", Properties: jsontext.Value(`{}`)},
+	}
+	machine := plugin.Resource{
+		ResourceId: machineId, ResourceType: "Fake::Machine", ResourceName: "web", UniqueId: "m-1", Tags: map[string]string{"env": "dev", "none": ""},
+		Properties:    jsontext.Value(`{"Net":"net-1","Size":1}`),
+		Relationships: []plugin.Relationship{{PropertyPath: "Net", RelationshipType: "References", TargetResourceId: netId}},
+	}
+	switch stage {
+	case "1":
+		part := plugin.Resource{ResourceId: partId, ResourceType: "Fake::Part", ParentResourceId: netId, Properties: jsontext.Value(`{}`)}
+		records = append(records, machine, part)
+	case "2":
+		machine.Tags = map[string]string{"env": "\x1b[31mprod", "none": ""}
+		machine.Properties = jsontext.Value(`{"Size":2,"Text":"` + strings.Repeat("é", 100) + `"}`)
+		machine.Relationships, machine.Unread = nil, []plugin.Unread{{Operation: "GetNet", Code: "AccessDenied"}}
+		records = append(records, machine)
+	case "renamed":
+		machine.ResourceId = renamedId
+		records = append(records, machine)
+	}
+	return func(yield func(plugin.Record, error) bool) {
+		for _, record := range records {
+			record.SubAccountId, record.RegionId = unit.SubAccountId, unit.RegionId
+			if !yield(record, nil) {
 				return
 			}
 		}

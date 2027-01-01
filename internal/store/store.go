@@ -407,6 +407,37 @@ type Store interface {
 	// are in the order of provider, Sub Account, Region, type and ResourceId.
 	Resources(ctx context.Context, filter ResourceFilter, columns ...string) (List, error)
 
+	// Known returns the resources that have a text as their ResourceId or as their unique
+	// ID, and those that had it and are gone, in the order in which the store got them. A
+	// quota is not among them.
+	Known(ctx context.Context, id string) ([]Known, error)
+
+	// Renames returns for each of the resources the rows that a rename or a move joins with
+	// it, before it and after it, and itself. The first is the one that was renamed first.
+	Renames(ctx context.Context, resourceKeys []int64) (map[int64][]Known, error)
+
+	// ResourceAsOf returns a resource as the inventory had it once a scan had ended, or as
+	// it is now for Latest: one row with the columns of CurrentResource and the column
+	// Relationships, which holds the edges of that version, each with the type of its target
+	// at that time. There is no row where the resource did not exist then. The columns that
+	// are not of a version are as they are now. LastSeenScanId and LastSeenTime are null
+	// where they are of a later scan.
+	ResourceAsOf(ctx context.Context, resourceKey, scanId int64) (List, error)
+
+	// Related returns the relationships that the filter lets through of a resource that
+	// exists, with the column Direction and those of CurrentRelationship. Direction is out
+	// for an edge of the resource, in for an edge to it, parent for its parent and child for
+	// a resource that has it as its parent. Of parent and child, the ResourceId is the
+	// child's and the TargetResourceId the parent's, and the RelationshipType and the
+	// PropertyPath are null. The order is parent, out, in, child, and then that of the type
+	// and the ResourceId at the other end, and of the PropertyPath.
+	Related(ctx context.Context, resourceKey int64, filter RelatedFilter) (List, error)
+
+	// History returns the changes of the resources, and those of each resource that became
+	// one of them by a rename or a move, the latest first, with the columns of ChangeLog. The
+	// change by which one of them became another resource is among them.
+	History(ctx context.Context, resourceKeys []int64) (List, error)
+
 	// Quotas returns the quotas that exist and that the filter lets through, with the named
 	// columns of CurrentQuota, or with all of them where none is named. The one of whose
 	// limit most is used comes first, and those with no usage come last.

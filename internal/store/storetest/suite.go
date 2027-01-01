@@ -70,7 +70,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		"ARecordOfAnotherSubAccount":  otherSubAccount,
 		"ProvidersAreApart":           providersAreApart,
 	}
-	for _, tests := range []map[string]func(*testing.T, *played){unitTests, lockTests(), scanTests(), listTests(), unusedTests(), quotaTests()} {
+	for _, tests := range []map[string]func(*testing.T, *played){unitTests, lockTests(), scanTests(), listTests(), resourceTests(), unusedTests(), quotaTests()} {
 		for name, test := range tests {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
