@@ -351,6 +351,16 @@ func relatedByUniqueId(t *testing.T, p *played) {
 		return scanId
 	}
 	hubId := "thing/hub"
+	p.complete(p.scan(), &run{records: []store.Record{p.thing("thing/global", `{}`, refersTo("A", "u-world")), p.thing("thing/world", `{}`, withUniqueId("u-world"))}})
+	if got := p.edgesAsOf(p.known("thing/global", 1)[0].ResourceKey, store.Latest); !slices.Equal(got, []string{"A thing/world T::Thing"}) {
+		t.Errorf("the edge between two resources in no Region is %v, want thing/world", got)
+	}
+	p.complete(p.scan(), &run{region: "r-9", records: []store.Record{
+		p.thing("thing/sorted", `{}`, refersTo("A", "a-id", "A", "z-id")), p.thing("thing/last", `{}`, withUniqueId("a-id")), p.thing("thing/first", `{}`, withUniqueId("z-id")),
+	}})
+	if got, want := p.edgesAsOf(p.known("thing/sorted", 1)[0].ResourceKey, store.Latest), []string{"A thing/first T::Thing", "A thing/last T::Thing"}; !slices.Equal(got, want) {
+		t.Errorf("the edges are %v, want %v: the order is that of the ResourceIds", got, want)
+	}
 	one := play(p.thing(hubId, `{}`, withUniqueId("u-hub")), p.thing("thing/misled", `{}`, withUniqueId(hubId)))
 	two := play()
 	three := play(p.thing("thing/new", `{}`, withUniqueId("u-hub")))

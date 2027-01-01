@@ -204,8 +204,9 @@ WHERE r.ResourceType <> 'Quota';
 
 -- An edge's target is the resource that exists under the target's ResourceId. Where
 -- two service providers each have one, it is that of the edge's own provider, and
--- else that of the provider whose name sorts first. The two lookups are apart because
--- SQLite 3.46.1 refuses a column of the outer query in the ORDER BY of a subquery.
+-- else that of the provider whose name sorts first. Else it is the one resource with that
+-- unique ID in the provider and the Region of the edge's source. The first two lookups are
+-- apart because SQLite 3.46.1 refuses a column of the outer query in the ORDER BY of a subquery.
 CREATE VIEW CurrentRelationship AS
 SELECT
   r.ServiceProviderName,

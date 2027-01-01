@@ -60,7 +60,8 @@ func (s *Store) DropUnreferenced(ctx context.Context, scanId int64, now time.Tim
 // version that meets the condition.
 //
 // A reference is an edge, a parent, or the unique ID as the whole of a text in the
-// properties of a resource of the same Region: such an ID, as vpc-1, names no Region. The
+// properties of a resource of the same Region: such an ID, as vpc-1, names no Region. That
+// holds for an edge with a unique ID too. The
 // Sub Accounts can differ, because an item that several of them use is stored once. The
 // query reads the properties of a Region that has a marked item once, however many marked
 // items there are.
@@ -73,6 +74,12 @@ WITH RECURSIVE Marked AS MATERIALIZED (
   SELECT m.ResourceKey AS Target, v.ResourceKey AS Source
   FROM Marked m
   JOIN Relationship e ON e.TargetResourceId = m.ResourceId
+  JOIN ResourceVersion v ON v.ResourceKey = e.ResourceKey AND v.VersionNumber = e.VersionNumber AND ` + condition + `
+  UNION
+  SELECT m.ResourceKey, v.ResourceKey
+  FROM Marked m
+  JOIN Relationship e ON e.TargetResourceId = m.UniqueId
+  JOIN Resource r ON r.ResourceKey = e.ResourceKey AND r.ServiceProviderName = m.ServiceProviderName AND COALESCE(r.RegionId, '') = m.RegionId
   JOIN ResourceVersion v ON v.ResourceKey = e.ResourceKey AND v.VersionNumber = e.VersionNumber AND ` + condition + `
   UNION
   SELECT m.ResourceKey, v.ResourceKey
